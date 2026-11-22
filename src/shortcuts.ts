@@ -1,17 +1,29 @@
 import type { Action } from "./ipc";
 
-/** Mirrors `browser::shortcut` in Rust (which handles keys while a page has focus). */
+/**
+ * Shortcuts while the chrome UI has focus. Mirrors `browser::shortcut` in Rust (used while a page
+ * has focus). Reload/back/forward are only needed here: in pages WebView2 handles them natively.
+ */
 export function shortcut(e: KeyboardEvent): Action | null {
-  if (!e.ctrlKey || e.altKey || e.metaKey) return null;
-  const k = e.key.toLowerCase();
-  if (k === "tab") return { type: e.shiftKey ? "prevTab" : "nextTab" };
-  if (e.shiftKey) return null;
-  if (k === "t") return { type: "newTab" };
-  if (k === "k") return { type: "commandBar" };
-  if (k === "l") return { type: "focusOmnibox" };
-  if (k === "w") return { type: "closeTab" };
-  if (k === "s") return { type: "toggleSidebar" };
-  if (k >= "1" && k <= "8") return { type: "selectIndex", index: Number(k) - 1 };
-  if (k === "9") return { type: "selectLast" };
-  return null;
+  if (e.metaKey) return null;
+  if (e.key === "F5") return { type: "reload" };
+  if (e.altKey && !e.ctrlKey) {
+    if (e.key === "ArrowLeft") return { type: "back" };
+    if (e.key === "ArrowRight") return { type: "forward" };
+    return null;
+  }
+  if (!e.ctrlKey || e.altKey) return null;
+  if (e.code === "Tab") return { type: e.shiftKey ? "prevTab" : "nextTab" };
+  if (e.repeat || e.shiftKey) return null;
+  const digit = /^Digit([1-9])$/.exec(e.code);
+  if (digit) return digit[1] === "9" ? { type: "selectLast" } : { type: "selectIndex", index: Number(digit[1]) - 1 };
+  switch (e.code) {
+    case "KeyT": return { type: "newTab" };
+    case "KeyK": return { type: "commandBar" };
+    case "KeyL": return { type: "focusOmnibox" };
+    case "KeyW": return { type: "closeTab" };
+    case "KeyS": return { type: "toggleSidebar" };
+    case "KeyR": return { type: "reload" };
+    default: return null;
+  }
 }

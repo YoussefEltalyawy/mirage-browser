@@ -87,6 +87,7 @@ pub enum Action {
     ToggleSidebar,
     Peek { on: bool },
     FocusOmnibox,
+    FocusContent,
     CommandBar,
 }
 
@@ -106,6 +107,7 @@ enum Effect {
     Close(TabId),
     Navigate(TabId, Url),
     Nav(TabId, Nav),
+    Focus(TabId),
     Relayout,
     /// UI-only action, forwarded to the chrome webview (focusing it first).
     Ui(&'static str),
@@ -114,6 +116,8 @@ enum Effect {
 pub struct Browser {
     data: Mutex<Data>,
     op: async_runtime::Mutex<()>,
+    /// Tabs whose pending `window.open` was approved as a real popup (see webview2::attach).
+    popups: Mutex<std::collections::HashSet<TabId>>,
 }
 
 pub fn label(id: TabId) -> String {
@@ -122,7 +126,11 @@ pub fn label(id: TabId) -> String {
 
 impl Browser {
     pub fn new() -> Self {
-        Self { data: Mutex::new(Data { next_id: 1, ..Default::default() }), op: async_runtime::Mutex::new(()) }
+        Self {
+            data: Mutex::new(Data { next_id: 1, ..Default::default() }),
+            op: async_runtime::Mutex::new(()),
+            popups: Mutex::default(),
+        }
     }
 
     fn data(&self) -> MutexGuard<'_, Data> {
@@ -172,7 +180,7 @@ impl Data {
     }
 
     fn activate(&mut self, id: TabId, fx: &mut Vec<Effect>) {
-        if self.active == Some(id) && self.active_live().is_some() {
+        if self.index_of(id).is_none() || (self.active == Some(id) && self.active_live().is_some()) {
             return;
         }
         let now = Instant::now();
@@ -225,8 +233,15 @@ impl Data {
     fn reduce(&mut self, action: Action) -> Vec<Effect> {
         let mut fx = Vec::new();
         match action {
-            Action::NewTab { url: Some(input) } => self.open(omnibox::resolve(&input), &mut fx),
-            Action::NewTab { url: None } | Action::CommandBar => fx.push(Effect::Ui("new-tab")),
+            Action::NewTab { url: Some(input) } if !input.trim().is_empty() => {
+                self.set_peek(false, &mut fx);
+                self.open(omnibox::resolve(&input), &mut fx)
+            }
+            Action::NewTab { .. } | Action::CommandBar => {
+                self.set_peek(true, &mut fx);
+                fx.push(Effect::Ui("new-tab"))
+            }
+            Action::Navigate { input } if input.trim().is_empty() => {}
             Action::Navigate { input } => match self.active_live() {
                 Some(id) => {
                     let url = omnibox::resolve(&input);
@@ -234,9 +249,13 @@ impl Data {
                         t.url = url.to_string();
                         t.loading = true;
                     }
+                    self.set_peek(false, &mut fx);
                     fx.push(Effect::Navigate(id, url));
                 }
-                None => self.open(omnibox::resolve(&input), &mut fx),
+                None => {
+                    self.set_peek(false, &mut fx);
+                    self.open(omnibox::resolve(&input), &mut fx)
+                }
             },
             Action::Activate { id } => self.activate(id, &mut fx),
             Action::CloseTab { id } => {
@@ -272,15 +291,27 @@ impl Data {
                 self.peek = false;
                 fx.push(Effect::Relayout);
             }
-            Action::Peek { on } => {
-                if self.sidebar_collapsed && self.peek != on {
-                    self.peek = on;
-                    fx.push(Effect::Relayout);
+            Action::Peek { on } => self.set_peek(on, &mut fx),
+            Action::FocusOmnibox => {
+                self.set_peek(true, &mut fx);
+                fx.push(Effect::Ui("focus-omnibox"))
+            }
+            Action::FocusContent => {
+                self.set_peek(false, &mut fx);
+                if let Some(id) = self.active_live() {
+                    fx.push(Effect::Focus(id));
                 }
             }
-            Action::FocusOmnibox => fx.push(Effect::Ui("focus-omnibox")),
         }
         fx
+    }
+
+    /// Temporarily reveals the collapsed sidebar (no-op when it is pinned open).
+    fn set_peek(&mut self, on: bool, fx: &mut Vec<Effect>) {
+        if self.sidebar_collapsed && self.peek != on {
+            self.peek = on;
+            fx.push(Effect::Relayout);
+        }
     }
 
     fn content_left(&self) -> f64 {
@@ -355,12 +386,17 @@ pub async fn dispatch(app: AppHandle, action: Action) {
     let b = app.state::<Browser>();
     let _op = b.op.lock().await;
     let effects = b.data().reduce(action);
-    let structural = effects.iter().any(|e| !matches!(e, Effect::Nav(..) | Effect::Ui(..)));
-    for e in effects {
+    let structural = effects.iter().any(|e| !matches!(e, Effect::Nav(..) | Effect::Ui(..) | Effect::Focus(..)));
+    // UI actions go last so the chrome already has the new state (e.g. revealed sidebar) when it reacts.
+    let (ui, rest): (Vec<_>, Vec<_>) = effects.into_iter().partition(|e| matches!(e, Effect::Ui(..)));
+    for e in rest {
         apply(&app, e);
     }
     if structural {
         emit_state(&app);
+    }
+    for e in ui {
+        apply(&app, e);
     }
 }
 
@@ -407,6 +443,11 @@ fn apply(app: &AppHandle, effect: Effect) {
             #[cfg(not(windows))]
             let _ = (id, nav);
         }
+        Effect::Focus(id) => {
+            if let Some(wv) = webview(id) {
+                let _ = wv.set_focus();
+            }
+        }
         Effect::Relayout => relayout(app),
         Effect::Ui(name) => {
             if let Some(ui) = app.get_webview(UI) {
@@ -419,12 +460,26 @@ fn apply(app: &AppHandle, effect: Effect) {
 
 /// Browser args must be identical for every webview sharing the WebView2 environment.
 pub fn with_args<R: tauri::Runtime>(b: tauri::webview::WebviewBuilder<R>) -> tauri::webview::WebviewBuilder<R> {
-    match std::env::var("MIRAGE_CDP_PORT").ok().filter(|p| p.parse::<u16>().is_ok()) {
-        Some(port) => b.additional_browser_args(&format!(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port={port}"
-        )),
-        None => b,
+    let mut args = String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection");
+    // Remote debugging is a QA aid only; never honour it in release builds.
+    if cfg!(debug_assertions) {
+        if let Some(port) = std::env::var("MIRAGE_CDP_PORT").ok().filter(|p| p.parse::<u16>().is_ok()) {
+            args.push_str(&format!(" --remote-debugging-port={port}"));
+        }
     }
+    b.additional_browser_args(&args)
+}
+
+/// The chrome UI's own origin. Tabs must never load it (it would expose the UI's IPC surface).
+pub fn is_app_url(url: &Url) -> bool {
+    url.scheme() == "tauri"
+        || url.host_str() == Some("tauri.localhost")
+        || (cfg!(debug_assertions) && url.host_str() == Some("localhost") && url.port() == Some(1430))
+}
+
+/// Records whether the next `window.open` from tab `id` may become a real popup window.
+pub fn allow_popup(app: &AppHandle, id: TabId) {
+    app.state::<Browser>().popups.lock().unwrap_or_else(|e| e.into_inner()).insert(id);
 }
 
 fn create_tab(app: &AppHandle, id: TabId, url: Url) -> tauri::Result<()> {
@@ -437,9 +492,16 @@ fn create_tab(app: &AppHandle, id: TabId, url: Url) -> tauri::Result<()> {
     let builder = with_args(tauri::webview::WebviewBuilder::new(label(id), WebviewUrl::External(url)))
         .focused(true)
         .zoom_hotkeys_enabled(true)
-        .on_new_window(move |url, _features| {
-            spawn(&opener, Action::NewTab { url: Some(url.to_string()) });
-            tauri::webview::NewWindowResponse::Deny
+        .on_navigation(|url| !is_app_url(url))
+        // The policy decision (block / new tab / popup) is made synchronously in webview2::attach,
+        // which runs before this deferred callback. Here we only honour approved popups.
+        .on_new_window(move |_, _| {
+            let approved = opener.state::<Browser>().popups.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            if approved {
+                tauri::webview::NewWindowResponse::Allow
+            } else {
+                tauri::webview::NewWindowResponse::Deny
+            }
         });
     let wv = window.add_child(builder, pos, sz)?;
     #[cfg(windows)]
@@ -528,6 +590,24 @@ mod tests {
         let fx = d.reduce(Action::Activate { id: 1 });
         assert!(matches!(fx[..], [Effect::Hide(2), Effect::Create(1, _)]));
         assert_eq!(d.tab_mut(1).unwrap().life, Life::Live);
+    }
+
+    #[test]
+    fn activating_unknown_tab_is_a_noop() {
+        let mut d = data_with(2);
+        assert!(d.reduce(Action::Activate { id: 999 }).is_empty());
+        assert_eq!(d.active, Some(2));
+    }
+
+    #[test]
+    fn keyboard_reveal_peeks_collapsed_sidebar() {
+        let mut d = data_with(1);
+        d.reduce(Action::ToggleSidebar);
+        let fx = d.reduce(Action::NewTab { url: None });
+        assert!(d.peek);
+        assert!(matches!(fx[..], [Effect::Relayout, Effect::Ui("new-tab")]));
+        d.reduce(Action::NewTab { url: Some("a.com".into()) });
+        assert!(!d.peek);
     }
 
     #[test]

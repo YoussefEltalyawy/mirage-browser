@@ -38,6 +38,7 @@ export type Action =
   | { type: "toggleSidebar" }
   | { type: "peek"; on: boolean }
   | { type: "focusOmnibox" }
+  | { type: "focusContent" }
   | { type: "commandBar" };
 
 export type UiAction = "new-tab" | "focus-omnibox";

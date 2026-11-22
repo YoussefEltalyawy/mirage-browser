@@ -1,6 +1,6 @@
-import { createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createSignal, onCleanup, Show } from "solid-js";
 import { act, backend } from "../ipc";
-import { activeTab } from "../store";
+import { activeTab, state } from "../store";
 import { IconLock, IconSearch } from "./icons";
 
 function displayHost(url: string): string {
@@ -26,17 +26,15 @@ export default function Omnibox() {
     input.select();
   };
 
-  onMount(async () => {
-    const off = await backend.onUiAction((a) => open(a === "new-tab" || !activeTab()));
-    onCleanup(off);
-  });
+  const off = backend.onUiAction((a) => open(a === "new-tab" || !activeTab()));
+  onCleanup(() => void off.then((f) => f()));
 
   const submit = (e: Event) => {
     e.preventDefault();
     const text = value().trim();
     if (!text) return;
+    setFocused(false);
     act(newTab() || !activeTab() ? { type: "newTab", url: text } : { type: "navigate", input: text });
-    input.blur();
   };
 
   const secure = () => activeTab()?.url.startsWith("https://") ?? false;
@@ -50,7 +48,7 @@ export default function Omnibox() {
         ref={input}
         spellcheck={false}
         autocomplete="off"
-        placeholder="Search or enter URL"
+        placeholder={newTab() ? "Open a new tab…" : "Search or enter URL"}
         value={focused() ? value() : displayHost(activeTab()?.url ?? "")}
         onInput={(e) => setValue(e.currentTarget.value)}
         onFocus={() => {
@@ -61,11 +59,18 @@ export default function Omnibox() {
         onBlur={() => {
           setFocused(false);
           setNewTab(false);
+          if (state.peek && !document.querySelector(".sidebar-wrap:hover")) act({ type: "peek", on: false });
         }}
         onKeyDown={(e) => {
-          if (e.key === "Escape") input.blur();
+          if (e.key !== "Escape") return;
+          e.preventDefault();
+          input.blur();
+          act({ type: "focusContent" });
         }}
       />
+      <Show when={focused() && newTab()}>
+        <span class="omni-chip">New tab</span>
+      </Show>
       <span class="omni-progress" />
     </form>
   );

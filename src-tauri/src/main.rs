@@ -10,11 +10,6 @@ use tauri::webview::WebviewBuilder;
 use tauri::window::{Effect, WindowBuilder};
 use tauri::{LogicalPosition, WebviewUrl, WindowEvent};
 
-fn is_app_url(url: &tauri::Url) -> bool {
-    matches!(url.scheme(), "tauri" | "asset")
-        || matches!(url.host_str(), Some("tauri.localhost") | Some("localhost"))
-}
-
 fn main() {
     tauri::Builder::default()
         .manage(browser::Browser::new())
@@ -36,9 +31,11 @@ fn main() {
             let ui = WebviewBuilder::new(browser::UI, WebviewUrl::App("index.html".into()))
                 .transparent(true)
                 .auto_resize()
-                .on_navigation(is_app_url)
+                .on_navigation(browser::is_app_url)
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
-            window.add_child(browser::with_args(ui), LogicalPosition::new(0.0, 0.0), size)?;
+            let ui = window.add_child(browser::with_args(ui), LogicalPosition::new(0.0, 0.0), size)?;
+            #[cfg(windows)]
+            webview2::disable_browser_keys(&ui);
 
             let handle = app.handle().clone();
             window.on_window_event(move |event| {

@@ -31,6 +31,10 @@ pub fn search(query: &str) -> Url {
 /// `Some(true)` for local hosts (served over http), `Some(false)` for public hosts, `None` if not a host.
 fn host_kind(s: &str) -> Option<bool> {
     let authority = s.split(['/', '?', '#']).next()?;
+    if let Some(rest) = authority.strip_prefix('[') {
+        let ip = rest.split_once(']')?.0.parse::<std::net::Ipv6Addr>().ok()?;
+        return Some(ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local());
+    }
     let host = match authority.rsplit_once(':') {
         Some((h, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => h,
         Some(_) => return None,
@@ -42,11 +46,12 @@ fn host_kind(s: &str) -> Option<bool> {
     if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
         return Some(ip.is_loopback() || ip.is_private() || ip.is_link_local());
     }
+    let host = host.strip_suffix('.').unwrap_or(host);
     let tld = host.rsplit_once('.')?.1;
-    let valid = tld.len() >= 2
-        && tld.bytes().all(|b| b.is_ascii_alphabetic())
-        && host.split('.').all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
-    valid.then_some(false)
+    let valid = tld.chars().count() >= 2
+        && (tld.chars().all(char::is_alphabetic) || tld.starts_with("xn--"))
+        && host.split('.').all(|l| !l.is_empty() && l.chars().all(|c| c.is_alphanumeric() || c == '-'));
+    valid.then(|| tld.eq_ignore_ascii_case("local") || tld.eq_ignore_ascii_case("test"))
 }
 
 #[cfg(test)]
@@ -66,6 +71,10 @@ mod tests {
         assert_eq!(r("192.168.1.1"), "http://192.168.1.1/");
         assert_eq!(r("8.8.8.8"), "https://8.8.8.8/");
         assert_eq!(r("about:blank"), "about:blank");
+        assert_eq!(r("münchen.de"), "https://xn--mnchen-3ya.de/");
+        assert_eq!(r("[::1]:8080"), "http://[::1]:8080/");
+        assert_eq!(r("printer.local"), "http://printer.local/");
+        assert_eq!(r("example.com."), "https://example.com./");
     }
 
     #[test]

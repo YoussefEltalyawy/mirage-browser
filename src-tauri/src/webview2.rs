@@ -7,7 +7,7 @@ use webview2_com::{
     AcceleratorKeyPressedEventHandler, DocumentTitleChangedEventHandler, FaviconChangedEventHandler,
     GetFaviconCompletedHandler, HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
     Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    SourceChangedEventHandler,
+    NewWindowRequestedEventHandler, SourceChangedEventHandler,
 };
 use windows::core::{Interface, BOOL, PWSTR};
 use windows::Win32::Foundation::HWND;
@@ -75,6 +75,36 @@ unsafe fn attach_inner(
         &mut token,
     )?;
 
+    // Popup policy. Wry's own handler runs first but defers its decision, so this runs before
+    // `on_new_window` in browser.rs and can tell it whether to allow a real popup.
+    let a = app.clone();
+    core.add_NewWindowRequested(
+        &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut user = BOOL(0);
+            args.IsUserInitiated(&mut user)?;
+            let mut p = PWSTR::null();
+            args.Uri(&mut p)?;
+            let uri = take(p);
+            let web = uri.starts_with("https://") || uri.starts_with("http://") || uri == "about:blank";
+            if !user.as_bool() || !web {
+                return Ok(());
+            }
+            let mut sized = BOOL(0);
+            if let Ok(f) = args.WindowFeatures() {
+                f.HasSize(&mut sized)?;
+            }
+            if sized.as_bool() {
+                // Sized `window.open` (OAuth, payments): keep a real popup so `window.opener` works.
+                browser::allow_popup(&a, id);
+            } else if uri != "about:blank" {
+                browser::spawn(&a, browser::Action::NewTab { url: Some(uri) });
+            }
+            Ok(())
+        })),
+        &mut token,
+    )?;
+
     let a = app.clone();
     core.add_SourceChanged(
         &SourceChangedEventHandler::create(Box::new(move |wv, _| {
@@ -82,6 +112,9 @@ unsafe fn attach_inner(
             let mut p = PWSTR::null();
             wv.Source(&mut p)?;
             let url = take(p);
+            if url.is_empty() {
+                return Ok(());
+            }
             browser::update_tab(&a, id, |t| t.url != url && { t.url = url; true });
             Ok(())
         })),
@@ -184,14 +217,19 @@ unsafe fn attach_inner(
     Ok(())
 }
 
+const MAX_FAVICON: usize = 64 * 1024;
+
 fn read_stream(stream: &IStream) -> Vec<u8> {
     let mut out = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
         let mut read = 0u32;
         let hr = unsafe { stream.Read(chunk.as_mut_ptr().cast(), chunk.len() as u32, Some(&mut read)) };
-        if hr.is_err() || read == 0 || out.len() > 512 * 1024 {
+        if hr.is_err() || read == 0 {
             break;
+        }
+        if out.len() > MAX_FAVICON {
+            return Vec::new();
         }
         out.extend_from_slice(&chunk[..read as usize]);
     }
@@ -206,6 +244,13 @@ pub fn nav(webview: &Webview, nav: Nav) {
             Nav::Reload => core.Reload(),
             Nav::Stop => core.Stop(),
         }
+    });
+}
+
+/// Stops WebView2's built-in browser shortcuts (F5, Ctrl+R/F/P, zoom...) acting on the chrome UI.
+pub fn disable_browser_keys(webview: &Webview) {
+    with_core(webview, |_, core| unsafe {
+        core.Settings()?.cast::<ICoreWebView2Settings3>()?.SetAreBrowserAcceleratorKeysEnabled(false)
     });
 }
 
