@@ -394,15 +394,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "proto"
-version = "0.0.0"
-dependencies = [
- "webview2-com",
- "windows",
- "windows-core",
-]
-
-[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
