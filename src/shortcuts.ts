@@ -14,8 +14,12 @@ export function shortcut(e: KeyboardEvent): Action | null {
   }
   if (!e.ctrlKey || e.altKey) return null;
   if (e.code === "Tab") return { type: e.shiftKey ? "prevTab" : "nextTab" };
-  if (e.repeat || e.shiftKey) return null;
+  if (e.repeat) return null;
   const digit = /^Digit([1-9])$/.exec(e.code);
+  if (e.shiftKey) {
+    if (digit) return { type: "switchSpaceIndex", index: Number(digit[1]) - 1 };
+    return e.code === "KeyT" ? { type: "reopenClosed" } : null;
+  }
   if (digit) return digit[1] === "9" ? { type: "selectLast" } : { type: "selectIndex", index: Number(digit[1]) - 1 };
   switch (e.code) {
     case "KeyT": return { type: "newTab" };
@@ -24,6 +28,7 @@ export function shortcut(e: KeyboardEvent): Action | null {
     case "KeyW": return { type: "closeTab" };
     case "KeyS": return { type: "toggleSidebar" };
     case "KeyR": return { type: "reload" };
+    case "KeyD": return { type: "togglePin" };
     default: return null;
   }
 }

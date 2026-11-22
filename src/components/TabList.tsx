@@ -1,7 +1,8 @@
-import { For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { act, type Tab } from "../ipc";
-import { state } from "../store";
+import { pinnedTabs, state, todayTabs, currentSpace } from "../store";
 import { IconClose, IconGlobe, IconPlus, IconSpeaker } from "./icons";
+import { openMenu, type MenuItem } from "./Menu";
 
 function tabTitle(t: Tab): string {
   if (t.title) return t.title;
@@ -12,20 +13,94 @@ function tabTitle(t: Tab): string {
   }
 }
 
-function TabRow(p: { tab: Tab }) {
-  const active = () => state.active === p.tab.id;
+function tabMenu(t: Tab): MenuItem[] {
+  const others = state.spaces.filter((s) => s.id !== t.space);
+  return [
+    { label: t.pinned ? "Unpin" : "Pin", hint: "Ctrl+D", onSelect: () => act({ type: "togglePin", id: t.id }) },
+    { label: "Duplicate", onSelect: () => act({ type: "duplicate", id: t.id }) },
+    ...(t.pinned && t.pinnedUrl && t.pinnedUrl !== t.url
+      ? [{ label: "Back to pinned URL", onSelect: () => act({ type: "resetPinned", id: t.id }) }]
+      : []),
+    { label: "Copy link", onSelect: () => void navigator.clipboard.writeText(t.url) },
+    ...(others.length
+      ? ([{ separator: true }, { heading: "Move to space" }] as MenuItem[]).concat(
+          others.map((s) => ({ label: s.name, onSelect: () => act({ type: "moveToSpace", id: t.id, space: s.id }) })),
+        )
+      : []),
+    { separator: true },
+    { label: t.pinned ? "Unload" : "Close", hint: "Ctrl+W", danger: !t.pinned, onSelect: () => act({ type: "closeTab", id: t.id }) },
+  ];
+}
+
+interface Drop {
+  before: number | null;
+  pinned: boolean;
+  y: number;
+}
+
+const [dragging, setDragging] = createSignal<number | null>(null);
+const [drop, setDrop] = createSignal<Drop | null>(null);
+
+function computeDrop(x: number, y: number, list: HTMLElement): Drop | null {
+  const el = document.elementFromPoint(x, y);
+  const section = el?.closest<HTMLElement>("[data-section]");
+  if (!section) return null;
+  const pinned = section.dataset.section === "pinned";
+  const top = list.getBoundingClientRect().top - list.scrollTop;
+  const rows = [...section.querySelectorAll<HTMLElement>("[data-tab-id]")];
+  for (const row of rows) {
+    const r = row.getBoundingClientRect();
+    if (y < r.top + r.height / 2) return { before: Number(row.dataset.tabId), pinned, y: r.top - top - 1 };
+  }
+  const last = rows.at(-1)?.getBoundingClientRect();
+  const sr = section.getBoundingClientRect();
+  return { before: null, pinned, y: (last ? last.bottom : sr.top + 2) - top - 1 };
+}
+
+function TabRow(p: { tab: Tab; list: () => HTMLElement }) {
+  const active = () => currentSpace()?.active === p.tab.id;
+
+  const onPointerDown = (e: PointerEvent) => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest(".tab-close")) return;
+    act({ type: "activate", id: p.tab.id });
+    const row = e.currentTarget as HTMLElement;
+    const start = { x: e.clientX, y: e.clientY };
+    row.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => {
+      if (dragging() == null) {
+        if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 5) return;
+        setDragging(p.tab.id);
+      }
+      setDrop(computeDrop(ev.clientX, ev.clientY, p.list()));
+    };
+    const up = () => {
+      row.removeEventListener("pointermove", move);
+      row.removeEventListener("pointerup", up);
+      row.removeEventListener("pointercancel", up);
+      const d = drop();
+      if (dragging() != null && d && d.before !== p.tab.id) {
+        act({ type: "move", id: p.tab.id, before: d.before, pinned: d.pinned });
+      }
+      setDragging(null);
+      setDrop(null);
+    };
+    row.addEventListener("pointermove", move);
+    row.addEventListener("pointerup", up);
+    row.addEventListener("pointercancel", up);
+  };
+
   return (
     <div
       class="tab"
-      classList={{ active: active(), dormant: p.tab.life === "discarded" }}
+      classList={{ active: active(), dormant: p.tab.life === "discarded", dragging: dragging() === p.tab.id }}
       role="tab"
+      data-tab-id={p.tab.id}
       aria-selected={active()}
       title={tabTitle(p.tab)}
-      onMouseDown={(e) => {
-        if (e.button === 0) act({ type: "activate", id: p.tab.id });
-        if (e.button === 1) e.preventDefault();
-      }}
+      onPointerDown={onPointerDown}
+      onMouseDown={(e) => e.button === 1 && e.preventDefault()}
       onAuxClick={(e) => e.button === 1 && act({ type: "closeTab", id: p.tab.id })}
+      onContextMenu={(e) => openMenu(e, tabMenu(p.tab))}
     >
       <span class="tab-icon" classList={{ spinning: p.tab.loading }}>
         <Show when={p.tab.favicon} fallback={<IconGlobe />}>
@@ -38,8 +113,7 @@ function TabRow(p: { tab: Tab }) {
       </Show>
       <button
         class="tab-close"
-        title="Close tab"
-        onMouseDown={(e) => e.stopPropagation()}
+        title={p.tab.pinned ? "Unload tab" : "Close tab"}
         onClick={() => act({ type: "closeTab", id: p.tab.id })}
       >
         <IconClose />
@@ -49,13 +123,32 @@ function TabRow(p: { tab: Tab }) {
 }
 
 export default function TabList() {
+  let list!: HTMLDivElement;
+  const getList = () => list;
   return (
-    <div class="tabs" role="tablist">
+    <div class="tabs" role="tablist" ref={list}>
+      <div class="section" data-section="pinned" classList={{ empty: pinnedTabs().length === 0 }}>
+        <For each={pinnedTabs()}>{(tab) => <TabRow tab={tab} list={getList} />}</For>
+        <Show when={pinnedTabs().length === 0 && dragging() != null}>
+          <div class="drop-hint">Drop here to pin</div>
+        </Show>
+      </div>
+      <div class="divider">
+        <span class="divider-line" />
+        <Show when={todayTabs().length > 0}>
+          <button class="divider-clear" title="Close all Today tabs" onClick={() => act({ type: "clearToday" })}>
+            Clear
+          </button>
+        </Show>
+      </div>
       <button class="tab new-tab" onClick={() => act({ type: "newTab" })}>
         <span class="tab-icon"><IconPlus /></span>
         <span class="tab-title">New Tab</span>
       </button>
-      <For each={state.tabs}>{(tab) => <TabRow tab={tab} />}</For>
+      <div class="section" data-section="today">
+        <For each={todayTabs()}>{(tab) => <TabRow tab={tab} list={getList} />}</For>
+      </div>
+      <Show when={drop()}>{(d) => <div class="drop-line" style={{ top: `${d().y}px` }} />}</Show>
     </div>
   );
 }

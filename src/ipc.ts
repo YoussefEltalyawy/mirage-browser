@@ -5,6 +5,9 @@ export type Life = "live" | "suspended" | "discarded";
 
 export interface Tab {
   id: number;
+  space: number;
+  pinned: boolean;
+  pinnedUrl: string | null;
   url: string;
   title: string;
   favicon: string | null;
@@ -13,13 +16,31 @@ export interface Tab {
   canGoForward: boolean;
   audible: boolean;
   life: Life;
+  lastActive: number;
+}
+
+export interface Space {
+  id: number;
+  name: string;
+  hue: number;
+  active: number | null;
+}
+
+export interface Closed {
+  url: string;
+  title: string;
+  favicon: string | null;
+  space: number;
 }
 
 export interface Snapshot {
+  spaces: Space[];
+  currentSpace: number;
   tabs: Tab[];
-  active: number | null;
+  nextId: number;
   sidebarCollapsed: boolean;
   peek: boolean;
+  closed: Closed[];
 }
 
 export type Action =
@@ -35,6 +56,18 @@ export type Action =
   | { type: "forward" }
   | { type: "reload" }
   | { type: "stop" }
+  | { type: "togglePin"; id?: number | null }
+  | { type: "move"; id: number; before: number | null; pinned: boolean }
+  | { type: "duplicate"; id: number }
+  | { type: "resetPinned"; id: number }
+  | { type: "moveToSpace"; id: number; space: number }
+  | { type: "reopenClosed" }
+  | { type: "clearToday" }
+  | { type: "newSpace"; name?: string | null }
+  | { type: "switchSpace"; id: number }
+  | { type: "switchSpaceIndex"; index: number }
+  | { type: "updateSpace"; id: number; name?: string | null; hue?: number | null }
+  | { type: "deleteSpace"; id: number }
   | { type: "toggleSidebar" }
   | { type: "peek"; on: boolean }
   | { type: "focusOmnibox" }
@@ -63,28 +96,31 @@ const tauriBackend: Backend = {
   onUiAction: (cb) => listen<UiAction>("ui-action", (e) => cb(e.payload)),
 };
 
-/** In-browser stand-in so the chrome can be developed and screenshotted with `npm run dev`. */
+/**
+ * In-browser stand-in so the chrome can be developed and screenshotted with `npm run dev`
+ * (`?demo` seeds sample tabs). Implements only what's needed to render; Rust is the real logic.
+ */
 function mockBackend(): Backend {
   const demo = new URLSearchParams(location.search).has("demo");
-  let next = 1;
-  const mk = (url: string, title: string): Tab => ({
-    id: next++, url, title, favicon: null, loading: false, canGoBack: true,
-    canGoForward: false, audible: false, life: "live",
+  let next = 3;
+  const mk = (url: string, title: string, pinned = false, space = 1): Tab => ({
+    id: next++, space, pinned, pinnedUrl: pinned ? url : null, url, title, favicon: null,
+    loading: false, canGoBack: true, canGoForward: false, audible: false, life: "live", lastActive: 0,
   });
+  const tabs = demo
+    ? [mk("https://mail.google.com/", "Inbox", true), mk("https://calendar.google.com/", "Calendar", true),
+       mk("https://github.com/tauri-apps/tauri", "tauri-apps/tauri: Build smaller, faster apps"),
+       mk("https://news.ycombinator.com/", "Hacker News"),
+       mk("https://developer.mozilla.org/en-US/docs/Web", "Web technology for developers | MDN")]
+    : [];
   const s: Snapshot = {
-    tabs: demo
-      ? [mk("https://github.com/tauri-apps/tauri", "tauri-apps/tauri: Build smaller, faster apps"),
-         mk("https://news.ycombinator.com/", "Hacker News"),
-         mk("https://developer.mozilla.org/en-US/docs/Web", "Web technology for developers | MDN")]
-      : [],
-    active: demo ? 1 : null,
-    sidebarCollapsed: false,
-    peek: false,
+    spaces: [{ id: 1, name: "Personal", hue: 262, active: tabs[2]?.id ?? null }, ...(demo ? [{ id: 2, name: "Work", hue: 200, active: null }] : [])],
+    currentSpace: 1, tabs, nextId: next, sidebarCollapsed: false, peek: false, closed: [],
   };
   const subs = new Set<(s: Snapshot) => void>();
   const ui = new Set<(a: UiAction) => void>();
   const emit = () => subs.forEach((cb) => cb(structuredClone(s)));
-  const idx = () => s.tabs.findIndex((t) => t.id === s.active);
+  const space = () => s.spaces.find((x) => x.id === s.currentSpace)!;
   const self: Backend = {
     getState: async () => structuredClone(s),
     ready: () => {},
@@ -95,23 +131,15 @@ function mockBackend(): Backend {
       switch (a.type) {
         case "newTab":
           if (!a.url) return ui.forEach((cb) => cb("new-tab"));
-          s.tabs.splice(idx() + 1, 0, mk(a.url, a.url));
-          s.active = next - 1;
+          s.tabs.unshift(mk(a.url, a.url, false, s.currentSpace));
+          space().active = next - 1;
           break;
-        case "navigate": {
-          const t = s.tabs[idx()];
-          if (t) t.url = t.title = a.input;
-          else return self.act({ type: "newTab", url: a.input });
-          break;
-        }
-        case "activate": s.active = a.id; break;
-        case "closeTab": {
-          const i = s.tabs.findIndex((t) => t.id === (a.id ?? s.active));
-          if (i < 0) return;
-          s.tabs.splice(i, 1);
-          s.active = (s.tabs[i] ?? s.tabs[i - 1])?.id ?? null;
-          break;
-        }
+        case "activate": space().active = a.id; break;
+        case "closeTab": s.tabs = s.tabs.filter((t) => t.id !== (a.id ?? space().active)); break;
+        case "togglePin": { const t = s.tabs.find((t) => t.id === (a.id ?? space().active)); if (t) t.pinned = !t.pinned; break; }
+        case "switchSpace": s.currentSpace = a.id; break;
+        case "newSpace": s.spaces.push({ id: next++, name: a.name ?? "Space", hue: 152, active: null }); break;
+        case "updateSpace": Object.assign(s.spaces.find((x) => x.id === a.id)!, a.name ? { name: a.name } : {}, a.hue != null ? { hue: a.hue } : {}); break;
         case "toggleSidebar": s.sidebarCollapsed = !s.sidebarCollapsed; s.peek = false; break;
         case "peek": if (s.sidebarCollapsed) s.peek = a.on; break;
         case "focusOmnibox": return ui.forEach((cb) => cb("focus-omnibox"));

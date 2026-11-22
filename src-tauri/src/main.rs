@@ -2,19 +2,25 @@
 
 mod browser;
 mod omnibox;
+mod session;
+mod state;
 #[cfg(windows)]
 mod webview2;
 
 use tauri::utils::config::WindowEffectsConfig;
 use tauri::webview::WebviewBuilder;
 use tauri::window::{Effect, WindowBuilder};
-use tauri::{LogicalPosition, WebviewUrl, WindowEvent};
+use tauri::{LogicalPosition, Manager, RunEvent, WebviewUrl, WindowEvent};
 
 fn main() {
     tauri::Builder::default()
-        .manage(browser::Browser::new())
         .invoke_handler(tauri::generate_handler![browser::get_state, browser::ui_ready, browser::action])
         .setup(|app| {
+            let (save_tx, start_saver) = session::channel();
+            let state = session::load(session::path(app.handle()).as_deref());
+            app.manage(browser::Browser::new(state, save_tx));
+            start_saver(app.handle().clone());
+
             let window = WindowBuilder::new(app, browser::MAIN)
                 .title("Mirage")
                 .inner_size(1280.0, 820.0)
@@ -54,6 +60,11 @@ fn main() {
             });
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Mirage");
+        .build(tauri::generate_context!())
+        .expect("error while building Mirage")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                session::save(app);
+            }
+        });
 }

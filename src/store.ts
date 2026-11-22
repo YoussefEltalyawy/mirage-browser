@@ -1,16 +1,27 @@
 import { createStore, reconcile } from "solid-js/store";
-import { backend, type Snapshot, type Tab } from "./ipc";
+import { backend, type Snapshot, type Space, type Tab } from "./ipc";
 
 const [state, setState] = createStore<Snapshot>({
+  spaces: [],
+  currentSpace: 0,
   tabs: [],
-  active: null,
+  nextId: 0,
   sidebarCollapsed: false,
   peek: false,
+  closed: [],
 });
 
 export { state };
 
-export const activeTab = (): Tab | undefined => state.tabs.find((t) => t.id === state.active);
+export const currentSpace = (): Space | undefined => state.spaces.find((s) => s.id === state.currentSpace);
+
+export const activeTab = (): Tab | undefined => {
+  const id = currentSpace()?.active;
+  return id == null ? undefined : state.tabs.find((t) => t.id === id);
+};
+
+export const pinnedTabs = () => state.tabs.filter((t) => t.space === state.currentSpace && t.pinned);
+export const todayTabs = () => state.tabs.filter((t) => t.space === state.currentSpace && !t.pinned);
 
 export async function initStore() {
   await Promise.all([

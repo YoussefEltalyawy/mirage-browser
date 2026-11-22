@@ -10,6 +10,8 @@ const port = process.env.MIRAGE_CDP_PORT || "9333";
 const [cmd, arg] = process.argv.slice(2);
 const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
 const pages = browser.contexts().flatMap((c) => c.pages());
+// Playwright emulates a light colour scheme on attach; restore the real system preference.
+await Promise.all(pages.map((p) => p.emulateMedia({ colorScheme: null }).catch(() => {})));
 const isUi = async (p) =>
   /localhost:1430|tauri\.localhost/.test(p.url()) &&
   (await p.evaluate(() => !!document.querySelector(".sidebar")).catch(() => false));

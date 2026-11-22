@@ -1,8 +1,9 @@
 import { onCleanup, Show } from "solid-js";
 import { act } from "./ipc";
 import { shortcut } from "./shortcuts";
-import { activeTab, state } from "./store";
+import { activeTab, currentSpace, state } from "./store";
 import Sidebar from "./components/Sidebar";
+import { MenuHost } from "./components/Menu";
 
 /** Hover dwell before the collapsed sidebar peeks, so window-edge resizing doesn't trigger it. */
 const PEEK_DWELL_MS = 220;
@@ -31,7 +32,7 @@ export default function App() {
   };
 
   return (
-    <div class="app" classList={{ collapsed: hidden() }}>
+    <div class="app" classList={{ collapsed: hidden() }} style={{ "--hue": currentSpace()?.hue ?? 262 }}>
       <div class="sidebar-wrap" onMouseLeave={unpeek}>
         <Sidebar />
       </div>
@@ -54,6 +55,7 @@ export default function App() {
           </div>
         </Show>
       </main>
+      <MenuHost />
     </div>
   );
 }

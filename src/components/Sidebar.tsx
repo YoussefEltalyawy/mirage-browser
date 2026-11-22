@@ -3,6 +3,7 @@ import { act } from "../ipc";
 import { activeTab } from "../store";
 import { IconBack, IconForward, IconReload, IconSidebar, IconStop } from "./icons";
 import Omnibox from "./Omnibox";
+import { SpaceBar, SpaceHeader } from "./Spaces";
 import TabList from "./TabList";
 import WindowControls from "./WindowControls";
 
@@ -36,8 +37,10 @@ export default function Sidebar() {
         <WindowControls />
       </div>
       <Omnibox />
+      <SpaceHeader />
       <TabList />
       <div class="sidebar-fill" data-tauri-drag-region />
+      <SpaceBar />
     </aside>
   );
 }

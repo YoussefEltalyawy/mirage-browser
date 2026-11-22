@@ -23,3 +23,9 @@ Fast, minimal, Arc-inspired browser for Windows. Tauri v2 (Rust) + system WebVie
 - Layout constants (INSET, SIDEBAR_WIDTH, RADIUS) are duplicated in `browser.rs` and `src/styles.css`. Keep them in sync.
 - Shortcuts are defined in `browser::shortcut` (used while a page has focus) and mirrored in `src/shortcuts.ts` (used while the chrome has focus).
 - Security: the capability `ui` is scoped to the `ui` webview label only. Tab webviews get no IPC permissions.
+- QA runs should set `MIRAGE_SESSION=G:\Mirage\.shots\qa-session.json` (debug builds only) so they never touch the real session at `%APPDATA%\app.mirage.browser\session.json`.
+- Playwright `connectOverCDP` emulates `prefers-color-scheme: light` on attach. Call `page.emulateMedia({ colorScheme: null })` first (drive.mjs does this), or screenshots will show the wrong theme.
+
+## State model (M2)
+- `src-tauri/src/state.rs` holds the pure reducer: spaces (each with its own active tab), tabs in one global Vec (the sidebar shows a space's pinned tabs, then Today), and the closed-tab stack. Pinned tabs "close" by unloading and resetting to `pinned_url`. New tabs go to the top of Today.
+- `session.rs` writes the whole `State` as JSON, debounced (800ms) on a blocking thread, plus a final save on exit. On restore every tab is `Discarded`. Only the current space's active tab gets a webview, created after `ui_ready`.
