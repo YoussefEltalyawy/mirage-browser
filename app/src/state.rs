@@ -2,7 +2,7 @@
 //! which keeps it unit-testable and lets `browser.rs` apply effects outside the state lock.
 
 use serde::{Deserialize, Serialize};
-use tauri::Url;
+use url::Url;
 
 use crate::omnibox;
 
@@ -58,6 +58,9 @@ pub struct Tab {
     /// Unix ms of the last time this tab was shown or hidden.
     #[serde(default)]
     pub last_active: u64,
+    /// Tab whose `window.open` created this one; closing returns there.
+    #[serde(skip)]
+    pub opener: Option<TabId>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -89,11 +92,6 @@ pub struct State {
     pub next_id: u64,
     #[serde(default)]
     pub sidebar_collapsed: bool,
-    #[serde(skip)]
-    pub peek: bool,
-    /// Command bar is open: the visible tab is hidden behind a snapshot.
-    #[serde(skip)]
-    pub overlay: bool,
     #[serde(default)]
     pub closed: Vec<Closed>,
 }
@@ -106,8 +104,6 @@ impl Default for State {
             tabs: Vec::new(),
             next_id: 2,
             sidebar_collapsed: false,
-            peek: false,
-            overlay: false,
             closed: Vec::new(),
         }
     }
@@ -142,11 +138,9 @@ pub enum Action {
     UpdateSpace { id: SpaceId, name: Option<String>, hue: Option<u16> },
     DeleteSpace { id: SpaceId },
     ToggleSidebar,
-    Peek { on: bool },
     FocusOmnibox,
     FocusContent,
     CommandBar,
-    CloseOverlay,
     /// Hibernation pass (sent by a timer): suspend, then discard, idle background tabs.
     Sweep { now: u64, suspend_after: u64, discard_after: u64 },
 }
@@ -170,8 +164,6 @@ pub enum Effect {
     Focus(TabId),
     /// Freeze a hidden tab's page (WebView2 TrySuspend).
     Suspend(TabId),
-    /// Snapshot the visible tab for the command bar backdrop, then hide it.
-    Capture(TabId),
     Relayout,
     /// UI-only action, forwarded to the chrome webview (focusing it first).
     Ui(&'static str),
@@ -275,7 +267,7 @@ impl State {
     }
 
     pub fn content_left(&self) -> f64 {
-        if self.sidebar_collapsed && !self.peek {
+        if self.sidebar_collapsed {
             INSET
         } else {
             SIDEBAR_WIDTH
@@ -321,10 +313,29 @@ impl State {
                 audible: false,
                 life: Life::Discarded,
                 last_active: now_ms(),
+                opener: None,
             },
         );
         self.activate(id, fx);
         id
+    }
+
+    /// A page or extension opened a new window: it becomes a tab right after its opener (in the
+    /// opener's space). The host adopts the returned Create effect as the new window's webview.
+    pub fn open_popup(&mut self, opener: Option<TabId>, url: &str) -> (TabId, Vec<Effect>) {
+        let mut fx = Vec::new();
+        if let Some(space) = opener.and_then(|o| self.tab(o)).map(|t| t.space) {
+            if space != self.current_space {
+                self.hide_active(&mut fx);
+                self.current_space = space;
+            }
+        }
+        let url = Url::parse(url).unwrap_or_else(|_| Url::parse("about:blank").expect("valid"));
+        let id = self.open_at(url, opener, &mut fx);
+        if let Some(t) = self.tab_mut(id) {
+            t.opener = opener;
+        }
+        (id, fx)
     }
 
     fn activate(&mut self, id: TabId, fx: &mut Vec<Effect>) {
@@ -368,7 +379,8 @@ impl State {
     fn close(&mut self, id: TabId, fx: &mut Vec<Effect>) {
         let Some(tab) = self.tab(id).cloned() else { return };
         let was_active = self.spaces.iter().any(|s| s.active == Some(id));
-        let next = if was_active { self.neighbor(id) } else { None };
+        let back = tab.opener.filter(|o| self.tab(*o).is_some_and(|t| t.space == tab.space));
+        let next = if was_active { back.or_else(|| self.neighbor(id)) } else { None };
         if tab.life != Life::Discarded {
             fx.push(Effect::Close(id));
         }
@@ -461,37 +473,9 @@ impl State {
     pub fn reduce(&mut self, action: Action) -> Vec<Effect> {
         let mut fx = Vec::new();
         match action {
-            Action::NewTab { url: None } | Action::CommandBar => {
-                if !self.overlay {
-                    self.overlay = true;
-                    if let Some(id) = self.active_live() {
-                        fx.push(Effect::Capture(id));
-                    }
-                }
-                fx.push(Effect::Ui("command-bar"));
-                return fx;
-            }
-            Action::Peek { on } => {
-                // Peeking resizes the content area, which would distort the frozen snapshot.
-                if !self.overlay {
-                    self.set_peek(on, &mut fx);
-                }
-                return fx;
-            }
+            Action::NewTab { url: None } | Action::CommandBar => fx.push(Effect::Ui("command-bar")),
             Action::Sweep { now, suspend_after, discard_after } => return self.sweep(now, suspend_after, discard_after),
-            _ => {}
-        }
-        // Anything else is a commit: it closes the command bar. If the visible tab didn't
-        // change, bring it back from behind the snapshot.
-        let was_overlay = std::mem::take(&mut self.overlay);
-        let prev = self.active();
-        self.reduce_inner(action, &mut fx);
-        if was_overlay && self.active() == prev {
-            if let Some(id) = self.active_live() {
-                if !fx.contains(&Effect::Show(id)) {
-                    fx.push(Effect::Show(id));
-                }
-            }
+            _ => self.reduce_inner(action, &mut fx),
         }
         fx
     }
@@ -499,17 +483,11 @@ impl State {
     fn reduce_inner(&mut self, action: Action, fx: &mut Vec<Effect>) {
         match action {
             Action::NewTab { url: Some(input) } if !input.trim().is_empty() => {
-                self.set_peek(false, fx);
                 self.open(omnibox::resolve(&input), fx);
             }
-            Action::NewTab { .. }
-            | Action::CommandBar
-            | Action::CloseOverlay
-            | Action::Peek { .. }
-            | Action::Sweep { .. } => {}
+            Action::NewTab { .. } | Action::CommandBar | Action::Sweep { .. } => {}
             Action::Navigate { input } if input.trim().is_empty() => {}
             Action::Navigate { input } => {
-                self.set_peek(false, fx);
                 let url = omnibox::resolve(&input);
                 match self.active_live() {
                     Some(id) => {
@@ -653,15 +631,12 @@ impl State {
             }
             Action::ToggleSidebar => {
                 self.sidebar_collapsed = !self.sidebar_collapsed;
-                self.peek = false;
                 fx.push(Effect::Relayout);
             }
             Action::FocusOmnibox => {
-                self.set_peek(true, fx);
                 fx.push(Effect::Ui("focus-omnibox"));
             }
             Action::FocusContent => {
-                self.set_peek(false, fx);
                 if let Some(id) = self.active_live() {
                     fx.push(Effect::Focus(id));
                 }
@@ -707,13 +682,6 @@ impl State {
         fx
     }
 
-    /// Temporarily reveals the collapsed sidebar (no-op when it is open).
-    fn set_peek(&mut self, on: bool, fx: &mut Vec<Effect>) {
-        if self.sidebar_collapsed && self.peek != on {
-            self.peek = on;
-            fx.push(Effect::Relayout);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -864,39 +832,28 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_reveal_peeks_collapsed_sidebar() {
-        let mut s = with(1);
-        s.reduce(Action::ToggleSidebar);
-        let fx = s.reduce(Action::FocusOmnibox);
-        assert!(s.peek);
-        assert_eq!(fx, vec![Effect::Relayout, Effect::Ui("focus-omnibox")]);
-        s.reduce(Action::NewTab { url: Some("a.com".into()) });
-        assert!(!s.peek);
+    fn overlays_are_ui_only() {
+        let mut s = with(2);
+        assert_eq!(s.reduce(Action::CommandBar), vec![Effect::Ui("command-bar")]);
+        assert_eq!(s.reduce(Action::NewTab { url: None }), vec![Effect::Ui("command-bar")]);
+        assert_eq!(s.reduce(Action::FocusOmnibox), vec![Effect::Ui("focus-omnibox")]);
+        assert_eq!(s.reduce(Action::FocusContent), vec![Effect::Focus(3)]);
+        assert_eq!(s.reduce(Action::ToggleSidebar), vec![Effect::Relayout]);
+        assert_eq!(s.content_left(), INSET);
     }
 
     #[test]
-    fn command_bar_hides_behind_snapshot_and_commits_restore() {
-        let mut s = with(2); // [3, 2], active 3
-        let fx = s.reduce(Action::CommandBar);
-        assert_eq!(fx, vec![Effect::Capture(3), Effect::Ui("command-bar")]);
-        assert!(s.overlay);
-        // Re-opening while open doesn't capture again.
-        assert_eq!(s.reduce(Action::NewTab { url: None }), vec![Effect::Ui("command-bar")]);
-        // Dismiss: the same tab comes back.
-        assert_eq!(s.reduce(Action::CloseOverlay), vec![Effect::Show(3)]);
-        assert!(!s.overlay);
-        // Committing a switch shows the target instead.
-        s.reduce(Action::CommandBar);
-        let fx = s.reduce(Action::Activate { id: 2 });
-        assert_eq!(fx, vec![Effect::Hide(3), Effect::Show(2)]);
-        // Re-activating the same tab still restores it.
-        s.reduce(Action::CommandBar);
-        assert_eq!(s.reduce(Action::Activate { id: 2 }), vec![Effect::Show(2)]);
-        // Peeking would resize the content area under the frozen snapshot: ignored while open.
-        s.reduce(Action::ToggleSidebar);
-        s.reduce(Action::CommandBar);
-        assert!(s.reduce(Action::Peek { on: true }).is_empty());
-        assert!(!s.peek);
+    fn popups_open_next_to_opener_and_return_on_close() {
+        let mut s = with(3); // [4, 3, 2], active 4
+        s.reduce(Action::Activate { id: 2 });
+        let (id, fx) = s.open_popup(Some(2), "https://auth.example/login");
+        assert_eq!(order(&s), vec![4, 3, 2, id]);
+        assert!(matches!(fx[..], [Effect::Hide(2), Effect::Create(i, ref u)] if i == id && u.as_str() == "https://auth.example/login"));
+        // window.close() from the popup goes back to the opener, not the neighbour.
+        s.reduce(Action::Activate { id: 3 });
+        s.reduce(Action::Activate { id });
+        s.reduce(Action::CloseTab { id: Some(id) });
+        assert_eq!(s.active(), Some(2));
     }
 
     #[test]

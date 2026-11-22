@@ -26,7 +26,7 @@ const out = async () => {
     case "eval":
       return ui.evaluate(arg);
     case "act":
-      return ui.evaluate((a) => window.__TAURI_INTERNALS__.invoke("action", { action: JSON.parse(a) }), arg);
+      return ui.evaluate((a) => chrome.webview.postMessage({ kind: "action", action: JSON.parse(a) }), arg);
     case "key":
       await ui.bringToFront();
       return ui.keyboard.press(arg);

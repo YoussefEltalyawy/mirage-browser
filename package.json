@@ -7,16 +7,13 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "tauri": "tauri",
-    "app:dev": "tauri dev",
-    "app:build": "tauri build"
+    "app:dev": "cargo run -p mirage",
+    "app:build": "npm run build && cargo build --release -p mirage"
   },
   "dependencies": {
-    "@tauri-apps/api": "2.12.4",
     "solid-js": "1.9.19"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "2.12.4",
     "playwright-core": "^1.65.1",
     "typescript": "5.9.3",
     "vite": "8.3.8",

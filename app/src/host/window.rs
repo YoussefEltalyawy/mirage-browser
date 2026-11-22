@@ -1,0 +1,338 @@
+//! The top-level window: frameless but fully native (resize borders, Aero Snap, Windows 11
+//! snap layouts on the maximize button, DWM shadow and rounded corners, Mica backdrop).
+
+use windows::core::{w, Result, BOOL, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::Win32::Graphics::DirectComposition::IDCompositionVisual3;
+use windows::core::Interface;
+
+use super::input::WM_MOUSELEAVE;
+use super::{drain, run_posted, with_host, Fullscreen, Host, WM_APP_DRAIN, WM_APP_RUN};
+
+const CLASS: PCWSTR = w!("MirageWindow");
+const MIN_W: i32 = 640;
+const MIN_H: i32 = 420;
+/// Second instances send URLs/commands with this WM_COPYDATA id.
+pub const COPYDATA_OPEN: usize = 0x4D49;
+
+pub fn create() -> Result<HWND> {
+    unsafe {
+        let instance = GetModuleHandleW(None)?;
+        let icon = LoadIconW(Some(instance.into()), PCWSTR(1 as _)).unwrap_or_default();
+        RegisterClassExW(&WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(wndproc),
+            hInstance: instance.into(),
+            lpszClassName: CLASS,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hIcon: icon,
+            hIconSm: icon,
+            ..Default::default()
+        });
+        // Size in logical pixels for the primary monitor's DPI, centered.
+        let dpi = GetDpiForSystem() as i32;
+        let (w, h) = ((1280 * dpi / 96), (820 * dpi / 96));
+        let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        let hwnd = CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP,
+            CLASS,
+            w!("Mirage"),
+            WS_OVERLAPPEDWINDOW,
+            (sw - w).max(0) / 2,
+            (sh - h).max(0) / 2,
+            w,
+            h,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )?;
+        super::set_main_hwnd(hwnd);
+        apply_theme(hwnd);
+        // Extend the DWM frame over the whole client area: the Mica backdrop shows wherever the
+        // chrome UI is transparent, and DWM keeps the shadow and rounded corners.
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 });
+        let backdrop = DWMSBT_MAINWINDOW;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop as *const _ as _, std::mem::size_of_val(&backdrop) as u32);
+        // Recompute the frame now that WM_NCCALCSIZE removes the caption.
+        let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+        Ok(hwnd)
+    }
+}
+
+fn dark_mode() -> bool {
+    use windows::Win32::System::Registry::*;
+    let mut value = 1u32;
+    let mut size = 4u32;
+    unsafe {
+        let _ = RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut value as *mut _ as _),
+            Some(&mut size),
+        );
+    }
+    value == 0
+}
+
+pub fn apply_theme(hwnd: HWND) {
+    let dark: BOOL = dark_mode().into();
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
+    }
+}
+
+fn frame_thickness(hwnd: HWND) -> (i32, i32) {
+    unsafe {
+        let dpi = GetDpiForWindow(hwnd);
+        let pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        (GetSystemMetricsForDpi(SM_CXFRAME, dpi) + pad, GetSystemMetricsForDpi(SM_CYFRAME, dpi) + pad)
+    }
+}
+
+fn contains(r: &[f64; 4], x: f64, y: f64) -> bool {
+    x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]
+}
+
+impl Host {
+    fn hit_test(&self, x: i32, y: i32) -> u32 {
+        if self.fullscreen.is_some() {
+            return HTCLIENT;
+        }
+        let maximized = unsafe { IsZoomed(self.hwnd).as_bool() };
+        let (w, h) = self.client;
+        if !maximized {
+            let (bx, by) = frame_thickness(self.hwnd);
+            let (l, r, t, b) = (x < bx, x >= w - bx, y < by, y >= h - by);
+            match (l, r, t, b) {
+                (true, _, true, _) => return HTTOPLEFT,
+                (_, true, true, _) => return HTTOPRIGHT,
+                (true, _, _, true) => return HTBOTTOMLEFT,
+                (_, true, _, true) => return HTBOTTOMRIGHT,
+                (true, ..) => return HTLEFT,
+                (_, true, ..) => return HTRIGHT,
+                (_, _, true, _) => return HTTOP,
+                (_, _, _, true) => return HTBOTTOM,
+                _ => {}
+            }
+        }
+        if self.regions.modal || self.popup.is_some() {
+            return HTCLIENT;
+        }
+        let (lx, ly) = (x as f64 / self.scale, y as f64 / self.scale);
+        if self.regions.max.is_some_and(|r| contains(&r, lx, ly)) {
+            return HTMAXBUTTON;
+        }
+        if self.regions.drag.iter().any(|r| contains(r, lx, ly)) {
+            return HTCAPTION;
+        }
+        HTCLIENT
+    }
+
+    pub fn on_resize(&mut self) {
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut rc);
+            self.scale = GetDpiForWindow(self.hwnd) as f64 / 96.0;
+        }
+        self.client = (rc.right, rc.bottom);
+        self.layout(false);
+        self.emit_window();
+    }
+
+    pub fn window_op(&mut self, op: &str) {
+        unsafe {
+            match op {
+                "minimize" => {
+                    let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
+                }
+                "toggleMaximize" => {
+                    let _ = ShowWindow(self.hwnd, if IsZoomed(self.hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
+                }
+                "close" => {
+                    let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn enter_fullscreen(&mut self) {
+        if self.fullscreen.is_some() {
+            return;
+        }
+        unsafe {
+            let mut placement = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            let _ = GetWindowPlacement(self.hwnd, &mut placement);
+            let style = GetWindowLongW(self.hwnd, GWL_STYLE);
+            let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(monitor, &mut mi);
+            self.fullscreen = Some(Fullscreen { placement, style });
+            SetWindowLongW(self.hwnd, GWL_STYLE, style & !(WS_OVERLAPPEDWINDOW.0 as i32) | WS_POPUP.0 as i32);
+            let r = mi.rcMonitor;
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+            if let Ok(v3) = self.ui_layer.cast::<IDCompositionVisual3>() { let _ = v3.SetOpacity2(0.0); }
+        }
+        self.on_resize();
+    }
+
+    pub fn exit_fullscreen(&mut self) {
+        let Some(fs) = self.fullscreen.take() else { return };
+        unsafe {
+            SetWindowLongW(self.hwnd, GWL_STYLE, fs.style);
+            let _ = SetWindowPlacement(self.hwnd, &fs.placement);
+            let _ = SetWindowPos(self.hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+            if let Ok(v3) = self.ui_layer.cast::<IDCompositionVisual3>() { let _ = v3.SetOpacity2(1.0); }
+        }
+        // Tell the page it left fullscreen (e.g. the user pressed Esc in our UI or switched tabs).
+        if let Some(v) = self.state.active().and_then(|id| self.views.get(&id)) {
+            unsafe {
+                let _ = v.core.ExecuteScript(windows::core::w!("document.fullscreenElement && document.exitFullscreen()"), None);
+            }
+        }
+        self.on_resize();
+    }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_NCCALCSIZE if wparam.0 != 0 => {
+            // Client area = whole window (no caption). When maximized Windows positions the
+            // window past the monitor edges by the frame thickness; pull the client back in.
+            if IsZoomed(hwnd).as_bool() {
+                let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+                let (fx, fy) = frame_thickness(hwnd);
+                params.rgrc[0].left += fx;
+                params.rgrc[0].right -= fx;
+                params.rgrc[0].top += fy;
+                params.rgrc[0].bottom -= fy;
+            }
+            LRESULT(0)
+        }
+        WM_NCHITTEST => {
+            let mut pt = POINT { x: (lparam.0 & 0xffff) as i16 as i32, y: ((lparam.0 >> 16) & 0xffff) as i16 as i32 };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            match with_host(|h| h.hit_test(pt.x, pt.y)) {
+                Some(hit) => LRESULT(hit as isize),
+                None => LRESULT(HTCLIENT as isize),
+            }
+        }
+        // The maximize button is HTMAXBUTTON (for snap layouts), so it gets non-client messages.
+        WM_NCLBUTTONDOWN if wparam.0 as u32 == HTMAXBUTTON => LRESULT(0),
+        WM_NCLBUTTONUP if wparam.0 as u32 == HTMAXBUTTON => {
+            with_host(|h| h.window_op("toggleMaximize"));
+            LRESULT(0)
+        }
+        WM_NCMOUSEMOVE => {
+            let over = wparam.0 as u32 == HTMAXBUTTON;
+            with_host(|h| h.send(serde_json::json!({ "kind": "maxHover", "on": over })));
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        0x02A2 /* WM_NCMOUSELEAVE */ => {
+            with_host(|h| h.send(serde_json::json!({ "kind": "maxHover", "on": false })));
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_SIZE => {
+            if with_host(|h| h.on_resize()).is_none() {
+                super::defer(|h| h.on_resize());
+            }
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            let r = &*(lparam.0 as *const RECT);
+            let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            LRESULT(0)
+        }
+        WM_GETMINMAXINFO => {
+            let info = &mut *(lparam.0 as *mut MINMAXINFO);
+            let dpi = GetDpiForWindow(hwnd) as i32;
+            info.ptMinTrackSize = POINT { x: (MIN_W * dpi / 96), y: (MIN_H * dpi / 96) };
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP
+        | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_MBUTTONDBLCLK | WM_XBUTTONDOWN | WM_XBUTTONUP
+        | WM_XBUTTONDBLCLK | WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            with_host(|h| h.route_mouse(msg, wparam, lparam));
+            if matches!(msg, WM_XBUTTONDOWN | WM_XBUTTONUP | WM_XBUTTONDBLCLK) {
+                LRESULT(1)
+            } else {
+                LRESULT(0)
+            }
+        }
+        WM_MOUSELEAVE => {
+            with_host(|h| h.mouse_left_window());
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            with_host(|h| h.capture_lost());
+            LRESULT(0)
+        }
+        WM_SETCURSOR if (lparam.0 & 0xffff) as u32 == HTCLIENT => {
+            if with_host(|h| h.set_cursor()).unwrap_or(false) {
+                LRESULT(1)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_SETFOCUS => {
+            super::defer(|h| h.focus(h.input.focus));
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            let active = (wparam.0 & 0xffff) != 0;
+            super::defer(move |h| h.send(serde_json::json!({ "kind": "active", "on": active })));
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_SETTINGCHANGE => {
+            apply_theme(hwnd);
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_TIMER => {
+            let id = wparam.0;
+            super::defer(move |h| h.on_timer(id));
+            LRESULT(0)
+        }
+        WM_COPYDATA => {
+            let cds = &*(lparam.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT);
+            if cds.dwData == COPYDATA_OPEN && !cds.lpData.is_null() {
+                let bytes = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
+                let args = String::from_utf8_lossy(bytes).into_owned();
+                super::defer(move |h| h.open_args(&args));
+                return LRESULT(1);
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            if let Some(h) = super::uninstall() {
+                let mut h = h;
+                h.shutdown();
+            }
+            let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        WM_APP_DRAIN => {
+            drain();
+            LRESULT(0)
+        }
+        WM_APP_RUN => {
+            run_posted(lparam);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}

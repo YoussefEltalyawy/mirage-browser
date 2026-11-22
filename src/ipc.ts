@@ -1,5 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+// Bridge to the native host over WebView2 web messages (window.chrome.webview).
+// In a normal browser (npm run dev) a small mock stands in so the chrome can be developed.
 
 export type Life = "live" | "suspended" | "discarded";
 
@@ -29,7 +29,6 @@ export interface Space {
 export interface Closed {
   url: string;
   title: string;
-  favicon: string | null;
   space: number;
 }
 
@@ -37,11 +36,17 @@ export interface Snapshot {
   spaces: Space[];
   currentSpace: number;
   tabs: Tab[];
-  nextId: number;
   sidebarCollapsed: boolean;
-  peek: boolean;
-  overlay: boolean;
   closed: Closed[];
+}
+
+export interface Extension {
+  id: string;
+  name: string;
+  icon: string | null;
+  enabled: boolean;
+  popup: boolean;
+  options: boolean;
 }
 
 export type Action =
@@ -70,91 +75,107 @@ export type Action =
   | { type: "updateSpace"; id: number; name?: string | null; hue?: number | null }
   | { type: "deleteSpace"; id: number }
   | { type: "toggleSidebar" }
-  | { type: "peek"; on: boolean }
   | { type: "focusOmnibox" }
   | { type: "focusContent" }
-  | { type: "commandBar" }
-  | { type: "closeOverlay" };
+  | { type: "commandBar" };
 
-export type UiAction = "command-bar" | "focus-omnibox";
-
-export const isTauri = "__TAURI_INTERNALS__" in window;
-
-interface Backend {
-  getState(): Promise<Snapshot>;
-  act(action: Action): Promise<void>;
-  ready(): void;
-  onState(cb: (s: Snapshot) => void): Promise<UnlistenFn>;
-  onTab(cb: (t: Tab) => void): Promise<UnlistenFn>;
-  onUiAction(cb: (a: UiAction) => void): Promise<UnlistenFn>;
+/** Messages from the host, keyed by `kind`. */
+export interface HostMessages {
+  state: { state: Snapshot };
+  tab: { tab: Tab };
+  "ui-action": { name: "command-bar" | "focus-omnibox" };
+  window: { maximized: boolean; fullscreen: boolean };
+  maxHover: { on: boolean };
+  active: { on: boolean };
+  link: { url: string };
+  extensions: { list: Extension[] };
+  install: { phase: "loading" | "confirm" | "installing" | "done" | "error" | "cancelled"; id?: string; name?: string; icon?: string | null; permissions?: string[]; update?: boolean; error?: string };
+  popup: { rect: [number, number, number, number] | null };
 }
 
-const tauriBackend: Backend = {
-  getState: () => invoke<Snapshot>("get_state"),
-  act: (action) => invoke("action", { action }),
-  ready: () => void invoke("ui_ready"),
-  onState: (cb) => listen<Snapshot>("state", (e) => cb(e.payload)),
-  onTab: (cb) => listen<Tab>("tab", (e) => cb(e.payload)),
-  onUiAction: (cb) => listen<UiAction>("ui-action", (e) => cb(e.payload)),
+type Kind = keyof HostMessages;
+type Handler<K extends Kind> = (msg: HostMessages[K]) => void;
+
+const webview = (window as unknown as { chrome?: { webview?: { postMessage(m: unknown): void; addEventListener(t: "message", f: (e: { data: unknown }) => void): void } } }).chrome?.webview;
+export const isNative = !!webview;
+
+const handlers = new Map<string, Set<(m: never) => void>>();
+
+export function on<K extends Kind>(kind: K, f: Handler<K>): () => void {
+  let set = handlers.get(kind);
+  if (!set) handlers.set(kind, (set = new Set()));
+  set.add(f as (m: never) => void);
+  return () => set!.delete(f as (m: never) => void);
+}
+
+function dispatch(msg: { kind: string }) {
+  handlers.get(msg.kind)?.forEach((f) => (f as (m: unknown) => void)(msg));
+}
+
+webview?.addEventListener("message", (e) => dispatch(e.data as { kind: string }));
+
+export function send(msg: { kind: string; [k: string]: unknown }) {
+  if (webview) webview.postMessage(msg);
+  else mock(msg);
+}
+
+export const act = (action: Action) => send({ kind: "action", action });
+export const windowOp = (op: "minimize" | "toggleMaximize" | "close") => send({ kind: "window", op });
+export const extensionOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "extension", op, ...extra });
+
+// ---------------------------------------------------------------- in-browser mock
+
+const demo = new URLSearchParams(location.search).has("demo");
+let nextId = 3;
+const mk = (url: string, title: string, pinned = false, space = 1): Tab => ({
+  id: nextId++, space, pinned, pinnedUrl: pinned ? url : null, url, title, favicon: null,
+  loading: false, canGoBack: true, canGoForward: false, audible: false, life: "live", lastActive: Date.now() - nextId * 1000,
+});
+const tabs = demo
+  ? [mk("https://mail.google.com/", "Inbox", true), mk("https://calendar.google.com/", "Calendar", true),
+     mk("https://github.com/tauri-apps/tauri", "tauri-apps/tauri: Build smaller, faster apps"),
+     mk("https://news.ycombinator.com/", "Hacker News"), mk("https://developer.mozilla.org/en-US/docs/Web", "Web technology for developers | MDN")]
+  : [];
+const mockState: Snapshot = {
+  spaces: [{ id: 1, name: "Personal", hue: 262, active: tabs[2]?.id ?? null }, ...(demo ? [{ id: 2, name: "Work", hue: 200, active: null }] : [])],
+  currentSpace: 1, tabs, sidebarCollapsed: false, closed: [],
 };
 
-/**
- * In-browser stand-in so the chrome can be developed and screenshotted with `npm run dev`
- * (`?demo` seeds sample tabs). Implements only what's needed to render; Rust is the real logic.
- */
-function mockBackend(): Backend {
-  const demo = new URLSearchParams(location.search).has("demo");
-  let next = 3;
-  const mk = (url: string, title: string, pinned = false, space = 1): Tab => ({
-    id: next++, space, pinned, pinnedUrl: pinned ? url : null, url, title, favicon: null,
-    loading: false, canGoBack: true, canGoForward: false, audible: false, life: "live", lastActive: 0,
-  });
-  const tabs = demo
-    ? [mk("https://mail.google.com/", "Inbox", true), mk("https://calendar.google.com/", "Calendar", true),
-       mk("https://github.com/tauri-apps/tauri", "tauri-apps/tauri: Build smaller, faster apps"),
-       mk("https://news.ycombinator.com/", "Hacker News"),
-       mk("https://developer.mozilla.org/en-US/docs/Web", "Web technology for developers | MDN")]
-    : [];
-  const s: Snapshot = {
-    spaces: [{ id: 1, name: "Personal", hue: 262, active: tabs[2]?.id ?? null }, ...(demo ? [{ id: 2, name: "Work", hue: 200, active: null }] : [])],
-    currentSpace: 1, tabs, nextId: next, sidebarCollapsed: false, peek: false, overlay: false, closed: [],
-  };
-  const subs = new Set<(s: Snapshot) => void>();
-  const ui = new Set<(a: UiAction) => void>();
-  const emit = () => subs.forEach((cb) => cb(structuredClone(s)));
-  const space = () => s.spaces.find((x) => x.id === s.currentSpace)!;
-  const self: Backend = {
-    getState: async () => structuredClone(s),
-    ready: () => {},
-    onState: async (cb) => (subs.add(cb), () => subs.delete(cb)),
-    onTab: async () => () => {},
-    onUiAction: async (cb) => (ui.add(cb), () => ui.delete(cb)),
-    act: async (a) => {
-      switch (a.type) {
-        case "newTab":
-          if (!a.url) { s.overlay = true; emit(); return ui.forEach((cb) => cb("command-bar")); }
-          s.overlay = false;
-          s.tabs.unshift(mk(a.url, a.url, false, s.currentSpace));
-          space().active = next - 1;
-          break;
-        case "activate": space().active = a.id; s.overlay = false; break;
-        case "closeTab": s.tabs = s.tabs.filter((t) => t.id !== (a.id ?? space().active)); break;
-        case "togglePin": { const t = s.tabs.find((t) => t.id === (a.id ?? space().active)); if (t) t.pinned = !t.pinned; break; }
-        case "switchSpace": s.currentSpace = a.id; break;
-        case "newSpace": s.spaces.push({ id: next++, name: a.name ?? "Space", hue: 152, active: null }); break;
-        case "updateSpace": Object.assign(s.spaces.find((x) => x.id === a.id)!, a.name ? { name: a.name } : {}, a.hue != null ? { hue: a.hue } : {}); break;
-        case "toggleSidebar": s.sidebarCollapsed = !s.sidebarCollapsed; s.peek = false; break;
-        case "peek": if (s.sidebarCollapsed) s.peek = a.on; break;
-        case "focusOmnibox": return ui.forEach((cb) => cb("focus-omnibox"));
-        case "commandBar": s.overlay = true; emit(); return ui.forEach((cb) => cb("command-bar"));
-        case "closeOverlay": s.overlay = false; break;
-        default: return;
-      }
-      emit();
-    },
-  };
-  return self;
+function mock(msg: { kind: string; [k: string]: unknown }) {
+  const emit = () => dispatch({ kind: "state", state: structuredClone(mockState) } as never);
+  const space = () => mockState.spaces.find((s) => s.id === mockState.currentSpace)!;
+  if (msg.kind === "ready") {
+    emit();
+    dispatch({ kind: "window", maximized: false, fullscreen: false } as never);
+    dispatch({ kind: "extensions", list: demo ? [{ id: "ddkjiahejlhfcafbddmgiahcphecmpfh", name: "uBlock Origin Lite", icon: null, enabled: true, popup: true, options: true }] : [] } as never);
+    return;
+  }
+  if (msg.kind !== "action") return;
+  const a = msg.action as Action;
+  switch (a.type) {
+    case "newTab":
+      if (!a.url) return dispatch({ kind: "ui-action", name: "command-bar" } as never);
+      mockState.tabs.splice(mockState.tabs.findIndex((t) => !t.pinned) + 0, 0, mk(a.url, a.url, false, mockState.currentSpace));
+      space().active = nextId - 1;
+      break;
+    case "commandBar": return dispatch({ kind: "ui-action", name: "command-bar" } as never);
+    case "focusOmnibox": return dispatch({ kind: "ui-action", name: "focus-omnibox" } as never);
+    case "activate": space().active = a.id; break;
+    case "closeTab": mockState.tabs = mockState.tabs.filter((t) => t.id !== (a.id ?? space().active)); break;
+    case "togglePin": { const t = mockState.tabs.find((t) => t.id === (a.id ?? space().active)); if (t) t.pinned = !t.pinned; break; }
+    case "move": {
+      const i = mockState.tabs.findIndex((t) => t.id === a.id);
+      const [t] = mockState.tabs.splice(i, 1);
+      t.pinned = a.pinned;
+      const j = a.before == null ? mockState.tabs.length : mockState.tabs.findIndex((x) => x.id === a.before);
+      mockState.tabs.splice(j < 0 ? mockState.tabs.length : j, 0, t);
+      break;
+    }
+    case "switchSpace": mockState.currentSpace = a.id; break;
+    case "newSpace": mockState.spaces.push({ id: nextId++, name: a.name ?? "Space", hue: 152, active: null }); break;
+    case "updateSpace": Object.assign(mockState.spaces.find((x) => x.id === a.id)!, a.name ? { name: a.name } : {}, a.hue != null ? { hue: a.hue } : {}); break;
+    case "toggleSidebar": mockState.sidebarCollapsed = !mockState.sidebarCollapsed; break;
+    default: return;
+  }
+  emit();
 }
-
-export const backend: Backend = isTauri ? tauriBackend : mockBackend();
-export const act = (action: Action) => backend.act(action);

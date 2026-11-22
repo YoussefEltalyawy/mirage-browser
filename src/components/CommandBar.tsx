@@ -1,7 +1,6 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
-import { listen } from "@tauri-apps/api/event";
-import { act, backend, isTauri, type Action, type Tab } from "../ipc";
-import { activeTab, currentSpace, state } from "../store";
+import { createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
+import { act, on, type Action, type Tab } from "../ipc";
+import { activeTab, commandOpen, currentSpace, setCommandOpen, state } from "../store";
 import { IconGlobe, IconPlus, IconSearch } from "./icons";
 
 interface Item {
@@ -13,7 +12,10 @@ interface Item {
   run: () => void;
 }
 
-const run = (a: Action) => () => void act(a);
+const run = (a: Action) => () => {
+  setCommandOpen(false);
+  act(a);
+};
 
 const looksLikeUrl = (q: string) =>
   /^[a-z][\w+.-]*:\/\//i.test(q) || /^(localhost|\[[\da-f:]+\])(:\d+)?(\/|$)/i.test(q) || /^[^\s/]+\.[^\s/.]{2,}(\/\S*)?$/.test(q);
@@ -51,7 +53,7 @@ function commands(): Item[] {
              c("dup", "Duplicate tab", { type: "duplicate", id: t.id }),
              c("close", "Close tab", { type: "closeTab", id: t.id }, "Ctrl+W"),
              c("reload", "Reload", { type: "reload" }, "Ctrl+R"),
-             { key: "copy", title: "Copy URL", kind: "command" as const, run: () => void navigator.clipboard.writeText(t.url).finally(() => act({ type: "closeOverlay" })) }]
+             { key: "copy", title: "Copy URL", kind: "command" as const, run: () => void navigator.clipboard.writeText(t.url).finally(() => { setCommandOpen(false); act({ type: "focusContent" }); }) }]
         : []),
     c("reopen", "Reopen closed tab", { type: "reopenClosed" }, "Ctrl+Shift+T"),
     c("sidebar", "Toggle sidebar", { type: "toggleSidebar" }, "Ctrl+S"),
@@ -67,32 +69,23 @@ export default function CommandBar() {
   let input!: HTMLInputElement;
   const [query, setQuery] = createSignal("");
   const [sel, setSel] = createSignal(0);
-  const [snap, setSnap] = createSignal<string | null>(null);
-  const [snapLoaded, setSnapLoaded] = createSignal(false);
-  const showSnap = (url: string | null) => {
-    setSnapLoaded(false);
-    setSnap(url);
-  };
-  // Never reuse a previous opening's image (it may be another tab or scroll position).
-  createEffect(() => state.overlay || showSnap(null));
+  const [closing, setClosing] = createSignal(false);
 
-  const offUi = backend.onUiAction((a) => {
-    if (a !== "command-bar") return;
-    if (!state.overlay) showSnap(null);
-    setQuery("");
-    setSel(0);
-    requestAnimationFrame(() => input?.focus());
-  });
-  const offSnap = isTauri
-    ? listen<number | null>("snapshot", (e) => showSnap(e.payload ? `http://snap.localhost/${e.payload}` : null))
-    : Promise.resolve(() => {});
-  onCleanup(() => {
-    offUi.then((f) => f());
-    offSnap.then((f) => f());
-  });
+  onCleanup(
+    on("ui-action", (m) => {
+      if (m.name !== "command-bar") return;
+      setClosing(false);
+      if (!commandOpen()) {
+        setQuery("");
+        setSel(0);
+      }
+      setCommandOpen(true);
+      requestAnimationFrame(() => input?.focus());
+    }),
+  );
 
   const items = createMemo<Item[]>(() => {
-    if (!state.overlay) return [];
+    if (!commandOpen()) return [];
     const q = query().trim();
     const ql = q.toLowerCase();
     const spaceName = (id: number) => (id === state.currentSpace ? undefined : state.spaces.find((s) => s.id === id)?.name);
@@ -141,7 +134,16 @@ export default function CommandBar() {
     return [open, ...top];
   });
 
-  const close = () => act({ type: "closeOverlay" });
+  /** Dismiss: animate out, then give the page its focus back. */
+  const close = () => {
+    if (closing()) return;
+    setClosing(true);
+    setTimeout(() => {
+      setClosing(false);
+      setCommandOpen(false);
+      act({ type: "focusContent" });
+    }, 110);
+  };
   const choose = (i: number) => items()[i]?.run();
 
   const onKey = (e: KeyboardEvent) => {
@@ -162,24 +164,8 @@ export default function CommandBar() {
   };
 
   return (
-    <Show when={state.overlay}>
-      <div class="cmd-backdrop" onPointerDown={(e) => e.target === e.currentTarget && close()}>
-        <Show when={snap() && activeTab()}>
-          <img
-            class="cmd-snapshot"
-            classList={{ loaded: snapLoaded() }}
-            src={snap()!}
-            alt=""
-            draggable={false}
-            onLoad={(e) => {
-              // The JPEG is in physical pixels; draw it 1:1 with the page it replaced.
-              const img = e.currentTarget;
-              img.style.width = `${img.naturalWidth / devicePixelRatio}px`;
-              img.style.height = `${img.naturalHeight / devicePixelRatio}px`;
-              setSnapLoaded(true);
-            }}
-          />
-        </Show>
+    <Show when={commandOpen()}>
+      <div class="cmd-backdrop" classList={{ closing: closing(), empty: !activeTab() }} onPointerDown={(e) => e.target === e.currentTarget && close()}>
         <div class="cmd" role="dialog" aria-label="Command bar">
           <div class="cmd-input">
             <IconSearch />
@@ -194,7 +180,7 @@ export default function CommandBar() {
                 setSel(0);
               }}
               onKeyDown={onKey}
-              onBlur={() => requestAnimationFrame(() => state.overlay && document.activeElement === document.body && input.focus())}
+              onBlur={() => requestAnimationFrame(() => commandOpen() && document.activeElement === document.body && input.focus())}
             />
           </div>
           <Show when={items().length}>

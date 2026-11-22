@@ -1,6 +1,6 @@
 # Captures the Mirage window (including WebView2 content) to a PNG.
 # Usage: powershell -ExecutionPolicy Bypass -File scripts/shot.ps1 [-Out .shots/name.png] [-Title Mirage]
-param([string]$Out = ".shots/mirage.png", [string]$Title = "Mirage")
+param([string]$Out = ".shots/mirage.png", [string]$Title = "Mirage", [string]$Proc = "mirage")
 
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
@@ -15,7 +15,7 @@ public static class W {
 }
 "@
 [W]::SetProcessDPIAware() | Out-Null
-$p = Get-Process -Name mirage -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq $Title } | Select-Object -First 1
+$p = Get-Process -Name $Proc -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq $Title } | Select-Object -First 1
 $h = if ($p) { $p.MainWindowHandle } else { [IntPtr]::Zero }
 if ($h -eq [IntPtr]::Zero) { Write-Error "window '$Title' not found"; exit 1 }
 $r = New-Object W+RECT

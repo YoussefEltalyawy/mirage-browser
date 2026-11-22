@@ -1,5 +1,5 @@
 //! Session persistence: one JSON file, written atomically by a debounced background thread.
-//! The thread blocks on a channel, so there are no idle wakeups.
+//! The UI thread serializes the state and hands bytes over a channel, so nothing is shared.
 //!
 //! Durability: each write goes to a temp file, is fsynced, the previous good file is kept as
 //! `.bak`, then the temp file is renamed into place. A corrupt file is set aside, never overwritten.
@@ -8,9 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager};
 
-use crate::browser::Browser;
 use crate::state::State;
 
 /// Quiet period that ends a burst of changes...
@@ -20,13 +18,19 @@ const MAX_DELAY: Duration = Duration::from_secs(3);
 
 static WRITE: Mutex<()> = Mutex::new(());
 
-pub fn path(app: &AppHandle) -> Option<PathBuf> {
+/// `%LOCALAPPDATA%\Mirage` (or `MIRAGE_DATA` in debug builds, for QA isolation).
+pub fn data_dir() -> PathBuf {
     if cfg!(debug_assertions) {
-        if let Ok(p) = std::env::var("MIRAGE_SESSION") {
-            return Some(PathBuf::from(p));
+        if let Ok(p) = std::env::var("MIRAGE_DATA") {
+            return PathBuf::from(p);
         }
     }
-    Some(app.path().app_data_dir().ok()?.join("session.json"))
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    base.join("Mirage")
+}
+
+pub fn path() -> PathBuf {
+    data_dir().join("session.json")
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
@@ -42,14 +46,11 @@ fn parse(path: &Path) -> Result<Option<State>, ()> {
     }
 }
 
-pub fn load(path: Option<&Path>) -> State {
-    let Some(path) = path else { return State::default() };
+pub fn load(path: &Path) -> State {
     let state = match parse(path) {
-        Ok(Some(s)) => Some(s),
-        Ok(None) => None,
+        Ok(s) => s,
         Err(()) => {
-            let ts = crate::state::now_ms();
-            let aside = sibling(path, &format!(".corrupt-{ts}"));
+            let aside = sibling(path, &format!(".corrupt-{}", crate::state::now_ms()));
             eprintln!("[mirage] session file is corrupt; moved to {}", aside.display());
             let _ = std::fs::rename(path, aside);
             None
@@ -61,16 +62,8 @@ pub fn load(path: Option<&Path>) -> State {
         .unwrap_or_default()
 }
 
-pub fn save(app: &AppHandle) {
-    let Some(path) = path(app) else { return };
-    let Ok(json) = serde_json::to_vec(&*app.state::<Browser>().state()) else { return };
-    let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Err(e) = write_atomic(&path, &json) {
-        eprintln!("[mirage] failed to save session: {e}");
-    }
-}
-
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -85,29 +78,57 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
-/// Returns the sender that marks the session dirty, and a function starting the writer thread.
-pub fn channel() -> (mpsc::Sender<()>, impl FnOnce(AppHandle)) {
-    let (tx, rx) = mpsc::channel::<()>();
-    let start = move |app: AppHandle| {
+pub struct Writer {
+    tx: mpsc::Sender<Vec<u8>>,
+    path: PathBuf,
+}
+
+impl Writer {
+    pub fn spawn(path: PathBuf) -> Self {
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let target = path.clone();
         std::thread::Builder::new()
             .name("mirage-session".into())
             .spawn(move || {
-                while rx.recv().is_ok() {
+                while let Ok(mut latest) = rx.recv() {
                     let deadline = Instant::now() + MAX_DELAY;
                     loop {
                         let wait = DEBOUNCE.min(deadline.saturating_duration_since(Instant::now()));
                         match rx.recv_timeout(wait) {
-                            Ok(()) if Instant::now() < deadline => continue,
-                            Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => break,
-                            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                            Ok(bytes) => {
+                                latest = bytes;
+                                if Instant::now() >= deadline {
+                                    break;
+                                }
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => break,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         }
                     }
-                    save(&app);
+                    if let Err(e) = write_atomic(&target, &latest) {
+                        eprintln!("[mirage] failed to save session: {e}");
+                    }
                 }
             })
             .expect("spawn session thread");
-    };
-    (tx, start)
+        Self { tx, path }
+    }
+
+    /// Debounced save.
+    pub fn save(&self, state: &State) {
+        if let Ok(bytes) = serde_json::to_vec(state) {
+            let _ = self.tx.send(bytes);
+        }
+    }
+
+    /// Synchronous save (on exit).
+    pub fn flush(&self, state: &State) {
+        if let Ok(bytes) = serde_json::to_vec(state) {
+            if let Err(e) = write_atomic(&self.path, &bytes) {
+                eprintln!("[mirage] failed to save session: {e}");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -124,7 +145,7 @@ mod tests {
         write_atomic(&path, &serde_json::to_vec(&good).unwrap()).unwrap();
         write_atomic(&path, &serde_json::to_vec(&good).unwrap()).unwrap(); // creates .bak
         std::fs::write(&path, b"{\"spaces\":[{\"id\":1,").unwrap();
-        let loaded = load(Some(&path));
+        let loaded = load(&path);
         assert_eq!(loaded.spaces[0].name, "Kept");
         assert!(!path.exists(), "corrupt file must be moved aside, not overwritten");
         assert!(std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains("corrupt")));

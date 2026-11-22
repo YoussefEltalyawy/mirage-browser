@@ -3,6 +3,9 @@
   --inset: 8px;
   --sidebar-w: 248px;
   --radius: 8px;
+  /* Keep in sync with SIDEBAR_MS in app/src/host/mod.rs (the page slides on the GPU in step). */
+  --motion-sidebar: 220ms;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 
   --fg: #1d1b22;
   --fg-2: rgba(29, 27, 34, 0.64);
@@ -73,6 +76,8 @@ input:focus-visible {
   /* Per-space colour; --hue is set inline from the current space. */
   --tint: hsl(var(--hue) 70% 62% / 0.09);
   --accent: hsl(var(--hue) 72% 58%);
+  --accent-strong: hsl(var(--hue) 62% 50%);
+  --peek-bg: hsl(var(--hue) 30% 97%);
   position: fixed;
   inset: 0;
   background: var(--tint);
@@ -82,13 +87,30 @@ input:focus-visible {
   .app {
     --tint: hsl(var(--hue) 60% 55% / 0.08);
     --accent: hsl(var(--hue) 85% 72%);
+    --accent-strong: hsl(var(--hue) 55% 52%);
+    --peek-bg: hsl(var(--hue) 14% 13%);
   }
 }
 
 .sidebar-wrap {
   position: absolute;
   inset: 0 auto 0 0;
+  z-index: 5;
   width: var(--sidebar-w);
+  transition: transform var(--motion-sidebar) var(--ease), background-color 160ms, box-shadow 160ms;
+}
+
+/* Collapsed: the sidebar slides away and the page slides over to fill the space. */
+.app.collapsed .sidebar-wrap {
+  transform: translateX(calc(-100% - 2px));
+}
+
+/* Peek: the collapsed sidebar slides back in *over* the page (the UI is composited above it). */
+.app.collapsed.peeking .sidebar-wrap {
+  transform: none;
+  background: var(--peek-bg);
+  border-radius: 0 12px 12px 0;
+  box-shadow: 0 0 0 1px var(--card-edge), 12px 0 40px rgba(0, 0, 0, 0.22);
 }
 
 .content {
@@ -102,6 +124,7 @@ input:focus-visible {
   box-shadow: 0 0 0 1px var(--card-edge);
   display: grid;
   place-items: center;
+  transition: left var(--motion-sidebar) var(--ease);
 }
 
 .app.collapsed .content {
@@ -111,8 +134,9 @@ input:focus-visible {
 .edge {
   position: absolute;
   inset: 0 auto 0 0;
-  width: var(--inset);
-  z-index: 2;
+  /* The outer pixels are the window resize border, so the hover strip extends over the page edge. */
+  width: calc(var(--inset) + 8px);
+  z-index: 6;
 }
 
 /* ---------- sidebar ---------- */
@@ -410,10 +434,6 @@ kbd {
 
 /* ---------- collapsed / live states ---------- */
 
-.app.collapsed .sidebar-wrap {
-  display: none;
-}
-
 .drag-top {
   position: absolute;
   inset: 0 0 auto 0;
@@ -689,44 +709,42 @@ kbd {
 /* ---------- command bar ---------- */
 
 .cmd-backdrop {
-  position: absolute;
+  position: fixed;
   inset: 0;
-  z-index: 3;
-  border-radius: var(--radius);
-  overflow: hidden;
+  z-index: 20;
+  animation: fade-in 120ms var(--ease);
 }
 
-/* The frozen page: native webviews can't be overlaid, so the live tab is hidden behind this. */
-.cmd-snapshot {
-  /* Sized 1:1 in JS on load: if the content area changes while open, crop rather than distort. */
-  position: absolute;
-  left: 0;
-  top: 0;
-  max-width: none;
-  pointer-events: none;
-  opacity: 0;
+.cmd-backdrop.closing {
+  animation: fade-out 110ms var(--ease) forwards;
 }
 
-.cmd-snapshot.loaded {
-  opacity: 1;
+.cmd-backdrop.closing .cmd {
+  animation: pop-out 110ms var(--ease) forwards;
 }
 
+/* Dims the live page underneath (the page keeps running behind the bar). */
 .cmd-backdrop::before {
   content: "";
   position: absolute;
   inset: 0;
   z-index: 1;
-  background: rgba(10, 8, 20, 0.22);
+  background: rgba(10, 8, 20, 0.28);
   pointer-events: none;
+}
+
+.cmd-backdrop.empty::before {
+  background: rgba(10, 8, 20, 0.12);
 }
 
 .cmd {
   position: absolute;
   z-index: 2;
   top: 14%;
-  left: 50%;
+  left: calc(50% + var(--content-shift, 0px));
   transform: translateX(-50%);
   width: min(620px, calc(100% - 48px));
+  animation: pop-in 160ms var(--ease);
   border-radius: 14px;
   background: var(--card);
   box-shadow: 0 0 0 1px var(--card-edge), 0 18px 48px rgba(0, 0, 0, 0.28);
@@ -818,4 +836,307 @@ kbd {
   flex: none;
   color: var(--fg-3);
   font-size: 12px;
+}
+
+/* ---------- motion ---------- */
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-6px) scale(0.98);
+  }
+}
+
+@keyframes pop-out {
+  to {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-4px) scale(0.985);
+  }
+}
+
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+
+.menu {
+  transform-origin: top left;
+  animation: menu-in 120ms var(--ease);
+}
+
+.tab {
+  transition: background-color 120ms, box-shadow 120ms;
+}
+
+.tab.lifted {
+  position: relative;
+  z-index: 3;
+  background: var(--selected);
+  box-shadow: 0 0 0 1px var(--selected-edge), 0 8px 24px rgba(0, 0, 0, 0.18);
+  transition: none;
+}
+
+.tab.lifted.dragging {
+  opacity: 0.96;
+}
+
+.app.collapsed .content,
+.app .content {
+  will-change: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+/* ---------- toolbar extras ---------- */
+
+.omni-row {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.omni-row .omnibox {
+  flex: 1;
+  min-width: 0;
+}
+
+.ext-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+}
+
+.cap.hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.app.inactive .sidebar {
+  opacity: 0.86;
+}
+
+/* ---------- link preview (hovered link URL over the page) ---------- */
+
+.link-pill {
+  position: fixed;
+  z-index: 15;
+  left: calc(var(--sidebar-w) + 6px);
+  bottom: calc(var(--inset) + 6px);
+  max-width: min(60vw, 640px);
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--fg-2);
+  background: var(--card);
+  box-shadow: 0 0 0 1px var(--card-edge), 0 4px 14px rgba(0, 0, 0, 0.12);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  animation: fade-in 100ms var(--ease);
+}
+
+.app.collapsed .link-pill {
+  left: calc(var(--inset) + 6px);
+}
+
+/* ---------- extension popup shadow (the popup itself is a composited webview above) ---------- */
+
+.popup-shadow {
+  position: fixed;
+  z-index: 18;
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--card-edge), 0 14px 40px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+  animation: fade-in 120ms var(--ease);
+}
+
+/* ---------- extensions menu ---------- */
+
+.ext-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ext-row.off {
+  opacity: 0.5;
+}
+
+.ext-main {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px;
+  border-radius: 6px;
+  text-align: left;
+}
+
+.ext-main:hover:not(:disabled),
+.ext-more:hover {
+  background: var(--hover);
+}
+
+.ext-icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 4px;
+}
+
+.ext-icon.placeholder {
+  background: var(--hover);
+}
+
+.ext-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ext-more {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--fg-2);
+}
+
+/* ---------- dialogs & toasts ---------- */
+
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  background: rgba(10, 8, 20, 0.3);
+  animation: fade-in 120ms var(--ease);
+}
+
+.dialog {
+  width: min(420px, calc(100vw - 48px));
+  padding: 20px;
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: 0 0 0 1px var(--card-edge), 0 24px 60px rgba(0, 0, 0, 0.3);
+  animation: menu-in 160ms var(--ease);
+}
+
+.dialog-head {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+
+.dialog-icon {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: 9px;
+}
+
+.dialog-icon.placeholder {
+  background: var(--hover);
+}
+
+.dialog-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.dialog-text {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--fg-3);
+  user-select: text;
+}
+
+.dialog-label {
+  margin: 16px 0 6px;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+
+.dialog-perms {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--fg-2);
+  line-height: 1.6;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.btn {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 8px;
+  background: var(--hover);
+  font-weight: 500;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--press);
+}
+
+.btn.primary {
+  color: #fff;
+  background: var(--accent-strong);
+}
+
+.btn.primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.btn:disabled {
+  opacity: 0.6;
+}
+
+.toast {
+  position: fixed;
+  z-index: 40;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  padding: 9px 16px;
+  border-radius: 10px;
+  font-size: 13px;
+  color: var(--fg);
+  background: var(--card);
+  box-shadow: 0 0 0 1px var(--card-edge), 0 10px 30px rgba(0, 0, 0, 0.2);
+  pointer-events: none;
+  animation: pop-in 160ms var(--ease);
 }

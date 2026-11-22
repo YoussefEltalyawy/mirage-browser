@@ -1,7 +1,7 @@
-use tauri::Url;
+use url::Url;
 
 const SEARCH: &str = "https://www.google.com/search";
-const SCHEMES: &[&str] = &["http", "https", "file", "about", "data", "mailto", "view-source", "edge"];
+const SCHEMES: &[&str] = &["http", "https", "file", "about", "data", "mailto", "view-source", "edge", "chrome-extension"];
 
 /// Turns whatever the user typed into a URL: a full URL, a bare host, or a search.
 pub fn resolve(input: &str) -> Url {

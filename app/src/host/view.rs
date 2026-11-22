@@ -1,0 +1,168 @@
+//! A WebView2 hosted as a DirectComposition visual ("visual hosting"). Unlike windowed
+//! WebViews, visuals can be clipped with anti-aliased rounded corners, layered under or over
+//! other visuals (the chrome UI draws over pages), faded and moved on the GPU.
+
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::CreateCoreWebView2CompositionControllerCompletedHandler;
+use windows::core::{Interface, Result, HSTRING};
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::DirectComposition::*;
+
+pub struct View {
+    pub ctl: ICoreWebView2Controller,
+    pub comp: ICoreWebView2CompositionController,
+    pub core: ICoreWebView2,
+    pub visual: IDCompositionVisual2,
+    clip: IDCompositionRectangleClip,
+    /// Position in window client coordinates, physical pixels.
+    pub rect: RECT,
+    pub visible: bool,
+}
+
+/// Creates a composition controller asynchronously; `done` runs on the UI thread.
+pub fn create(
+    env: &ICoreWebView2Environment,
+    hwnd: HWND,
+    profile: Option<&str>,
+    done: impl FnOnce(Result<ICoreWebView2CompositionController>) + 'static,
+) -> Result<()> {
+    let mut done = Some(done);
+    let handler = CreateCoreWebView2CompositionControllerCompletedHandler::create(Box::new(move |res, comp| {
+        if let Some(done) = done.take() {
+            done(res.and_then(|()| comp.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))));
+        }
+        Ok(())
+    }));
+    unsafe {
+        let env10: ICoreWebView2Environment10 = env.cast()?;
+        let opts = env10.CreateCoreWebView2ControllerOptions()?;
+        if let Some(name) = profile {
+            opts.SetProfileName(&HSTRING::from(name))?;
+        }
+        env10.CreateCoreWebView2CompositionControllerWithOptions(hwnd, &opts, &handler)
+    }
+}
+
+impl View {
+    /// Wraps a freshly created controller, attaching it to a new visual under `parent`.
+    pub fn new(
+        comp: ICoreWebView2CompositionController,
+        dcomp: &IDCompositionDesktopDevice,
+        parent: &IDCompositionVisual2,
+        transparent: bool,
+    ) -> Result<Self> {
+        unsafe {
+            let visual = dcomp.CreateVisual()?;
+            // NULL reference + insertAbove=FALSE places the visual in front of all siblings.
+            parent.AddVisual(&visual, false, None)?;
+            comp.SetRootVisualTarget(&visual)?;
+            let clip = dcomp.CreateRectangleClip()?;
+            visual.SetClip(&clip)?;
+            let ctl: ICoreWebView2Controller = comp.cast()?;
+            if transparent {
+                ctl.cast::<ICoreWebView2Controller2>()?.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 0, R: 0, G: 0, B: 0 })?;
+            }
+            let core = ctl.CoreWebView2()?;
+            Ok(Self { ctl, comp, core, visual, clip, rect: RECT::default(), visible: true })
+        }
+    }
+
+    /// Positions the view and clips it to a rounded rect (`radius` 0 for square).
+    pub fn set_rect(&mut self, rect: RECT, radius: f32) {
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let resized = (w, h) != (self.rect.right - self.rect.left, self.rect.bottom - self.rect.top);
+        self.rect = rect;
+        unsafe {
+            let _ = self.visual.SetOffsetX2(rect.left as f32);
+            let _ = self.visual.SetOffsetY2(rect.top as f32);
+            if resized {
+                let _ = self.ctl.SetBounds(RECT { left: 0, top: 0, right: w, bottom: h });
+            }
+            self.set_clip(w as f32, h as f32, radius);
+        }
+    }
+
+    unsafe fn set_clip(&self, w: f32, h: f32, r: f32) {
+        let c = &self.clip;
+        let _ = c.SetLeft2(0.0);
+        let _ = c.SetTop2(0.0);
+        let _ = c.SetRight2(w);
+        let _ = c.SetBottom2(h);
+        let _ = c.SetTopLeftRadiusX2(r);
+        let _ = c.SetTopLeftRadiusY2(r);
+        let _ = c.SetTopRightRadiusX2(r);
+        let _ = c.SetTopRightRadiusY2(r);
+        let _ = c.SetBottomLeftRadiusX2(r);
+        let _ = c.SetBottomLeftRadiusY2(r);
+        let _ = c.SetBottomRightRadiusX2(r);
+        let _ = c.SetBottomRightRadiusY2(r);
+    }
+
+    pub fn set_visible(&mut self, visible: bool) {
+        if self.visible != visible {
+            self.visible = visible;
+            unsafe {
+                let _ = self.ctl.SetIsVisible(visible);
+            }
+        }
+    }
+
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        self.visible && x >= self.rect.left && x < self.rect.right && y >= self.rect.top && y < self.rect.bottom
+    }
+
+    pub fn focus(&self) {
+        unsafe {
+            let _ = self.ctl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
+    }
+
+    pub fn close(self, parent: &IDCompositionVisual2) {
+        unsafe {
+            let _ = self.ctl.Close();
+            let _ = parent.RemoveVisual(&self.visual);
+        }
+    }
+
+    /// Moves this view to the top of its parent's z-order.
+    pub fn raise(&self, parent: &IDCompositionVisual2) {
+        unsafe {
+            let _ = parent.RemoveVisual(&self.visual);
+            let _ = parent.AddVisual(&self.visual, false, None);
+        }
+    }
+
+    pub fn fade_in(&self, dcomp: &IDCompositionDesktopDevice, ms: f64) {
+        unsafe {
+            if let Ok(v3) = self.visual.cast::<IDCompositionVisual3>() {
+                if let Some(anim) = ease_out(dcomp, 0.0, 1.0, ms) {
+                    let _ = v3.SetOpacity(&anim);
+                }
+            }
+        }
+    }
+
+    /// Slides horizontally from `from_x` to the current position (GPU only; no page relayout).
+    pub fn slide_from(&self, dcomp: &IDCompositionDesktopDevice, from_x: f32, ms: f64) {
+        if let Some(anim) = ease_out(dcomp, from_x, self.rect.left as f32, ms) {
+            unsafe {
+                let _ = self.visual.SetOffsetX(&anim);
+            }
+        }
+    }
+}
+
+/// Ease-out cubic `from → to` over `ms`: v(t) = from + Δ(3u − 3u² + u³), u = t/d.
+pub fn ease_out(dcomp: &IDCompositionDesktopDevice, from: f32, to: f32, ms: f64) -> Option<IDCompositionAnimation> {
+    unsafe {
+        let anim = dcomp.CreateAnimation().ok()?;
+        let d = ms / 1000.0;
+        let delta = (to - from) as f64;
+        let _ = anim.AddCubic(0.0, from, (3.0 * delta / d) as f32, (-3.0 * delta / (d * d)) as f32, (delta / (d * d * d)) as f32);
+        let _ = anim.End(d, to);
+        Some(anim)
+    }
+}

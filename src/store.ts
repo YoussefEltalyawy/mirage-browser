@@ -1,18 +1,27 @@
+import { createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { backend, type Snapshot, type Space, type Tab } from "./ipc";
+import { on, type Extension, type Snapshot, type Space, type Tab } from "./ipc";
 
 const [state, setState] = createStore<Snapshot>({
   spaces: [],
   currentSpace: 0,
   tabs: [],
-  nextId: 0,
   sidebarCollapsed: false,
-  peek: false,
-  overlay: false,
   closed: [],
 });
 
 export { state };
+
+/** UI-only: the collapsed sidebar is temporarily shown over the page. */
+export const [peek, setPeek] = createSignal(false);
+/** UI-only: the command bar covers the page. */
+export const [commandOpen, setCommandOpen] = createSignal(false);
+export const [maximized, setMaximized] = createSignal(false);
+export const [fullscreen, setFullscreen] = createSignal(false);
+export const [maxHover, setMaxHover] = createSignal(false);
+export const [windowActive, setWindowActive] = createSignal(true);
+export const [hoverLink, setHoverLink] = createSignal("");
+export const [extensions, setExtensions] = createSignal<Extension[]>([]);
 
 export const currentSpace = (): Space | undefined => state.spaces.find((s) => s.id === state.currentSpace);
 
@@ -24,10 +33,29 @@ export const activeTab = (): Tab | undefined => {
 export const pinnedTabs = () => state.tabs.filter((t) => t.space === state.currentSpace && t.pinned);
 export const todayTabs = () => state.tabs.filter((t) => t.space === state.currentSpace && !t.pinned);
 
-export async function initStore() {
-  await Promise.all([
-    backend.onState((s) => setState(reconcile(s, { key: "id" }))),
-    backend.onTab((tab) => setState("tabs", (t) => t.id === tab.id, reconcile(tab))),
-  ]);
-  setState(reconcile(await backend.getState(), { key: "id" }));
+type Hook = { before: () => void; after: () => void };
+const hooks = new Set<Hook>();
+/** Lets views measure the DOM before a state update and animate after it (FLIP). */
+export const stateHooks = {
+  add(h: Hook) {
+    hooks.add(h);
+    return () => hooks.delete(h);
+  },
+};
+
+export function initStore() {
+  on("state", (m) => {
+    hooks.forEach((h) => h.before());
+    setState(reconcile(m.state, { key: "id" }));
+    hooks.forEach((h) => h.after());
+  });
+  on("tab", (m) => setState("tabs", (t) => t.id === m.tab.id, reconcile(m.tab)));
+  on("window", (m) => {
+    setMaximized(m.maximized);
+    setFullscreen(m.fullscreen);
+  });
+  on("maxHover", (m) => setMaxHover(m.on));
+  on("active", (m) => setWindowActive(m.on));
+  on("link", (m) => setHoverLink(m.url));
+  on("extensions", (m) => setExtensions(m.list));
 }

@@ -1,0 +1,518 @@
+//! Native browser host: one Win32 window, a DirectComposition visual tree, and WebView2
+//! controllers in visual-hosting mode (pages and the chrome UI are GPU layers we composite).
+//!
+//! Threading: everything lives on the UI thread. WebView2 callbacks and window messages can be
+//! re-entrant (a COM call may synchronously raise an event), so callbacks never touch `Host`
+//! directly: they `defer` a job that runs from the message loop with exclusive access.
+
+pub mod input;
+pub mod tabs;
+pub mod ui;
+pub mod view;
+pub mod window;
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicIsize, Ordering};
+
+use serde_json::{json, Value};
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::DirectComposition::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::ext::Extensions;
+use crate::session::Writer;
+use crate::state::{Action, Effect, Nav, State, TabId, INSET, RADIUS};
+use view::View;
+
+pub const WM_APP_DRAIN: u32 = WM_APP + 1;
+pub const WM_APP_RUN: u32 = WM_APP + 2;
+const TIMER_SWEEP: usize = 1;
+const FIRST_ONESHOT_TIMER: usize = 100;
+/// Tab switch cross-fade.
+pub const FADE_MS: f64 = 140.0;
+/// Sidebar collapse/expand; keep in sync with `--motion-sidebar` in styles.css.
+pub const SIDEBAR_MS: f64 = 220.0;
+
+type Job = Box<dyn FnOnce(&mut Host)>;
+
+thread_local! {
+    static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
+    static QUEUE: RefCell<VecDeque<Job>> = RefCell::new(VecDeque::new());
+    static DRAIN_POSTED: Cell<bool> = const { Cell::new(false) };
+}
+static HWND_MAIN: AtomicIsize = AtomicIsize::new(0);
+
+pub fn main_hwnd() -> HWND {
+    HWND(HWND_MAIN.load(Ordering::Relaxed) as _)
+}
+
+/// Runs `f` with the host after the current callback returns (UI thread only).
+pub fn defer(f: impl FnOnce(&mut Host) + 'static) {
+    QUEUE.with(|q| q.borrow_mut().push_back(Box::new(f)));
+    // Before the window exists, just queue; `install` kicks the first drain.
+    if main_hwnd().0.is_null() {
+        return;
+    }
+    if !DRAIN_POSTED.with(|p| p.replace(true)) {
+        unsafe {
+            let _ = PostMessageW(Some(main_hwnd()), WM_APP_DRAIN, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Runs `f` with the host on the UI thread, from any thread.
+pub fn post(f: impl FnOnce(&mut Host) + Send + 'static) {
+    let job: Box<Box<dyn FnOnce(&mut Host) + Send>> = Box::new(Box::new(f));
+    let ptr = Box::into_raw(job) as isize;
+    unsafe {
+        if PostMessageW(Some(main_hwnd()), WM_APP_RUN, WPARAM(0), LPARAM(ptr)).is_err() {
+            drop(Box::from_raw(ptr as *mut Box<dyn FnOnce(&mut Host) + Send>));
+        }
+    }
+}
+
+pub(crate) fn run_posted(lparam: LPARAM) {
+    let job = unsafe { Box::from_raw(lparam.0 as *mut Box<dyn FnOnce(&mut Host) + Send>) };
+    defer(move |h| job(h));
+    drain();
+}
+
+/// Executes queued jobs. Jobs may queue more jobs; those run in the same drain.
+pub(crate) fn drain() {
+    DRAIN_POSTED.with(|p| p.set(false));
+    loop {
+        let Some(job) = QUEUE.with(|q| q.borrow_mut().pop_front()) else { break };
+        let ran = HOST.with(|h| match h.try_borrow_mut() {
+            Ok(mut guard) => {
+                if let Some(host) = guard.as_mut() {
+                    job(host);
+                }
+                None
+            }
+            Err(_) => Some(job),
+        });
+        if let Some(job) = ran {
+            // Re-entered while the host is borrowed: retry from the message loop.
+            QUEUE.with(|q| q.borrow_mut().push_front(job));
+            if !DRAIN_POSTED.with(|p| p.replace(true)) {
+                unsafe {
+                    let _ = PostMessageW(Some(main_hwnd()), WM_APP_DRAIN, WPARAM(0), LPARAM(0));
+                }
+            }
+            break;
+        }
+    }
+}
+
+/// Borrow the host from window-procedure code; `None` when re-entered.
+pub(crate) fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> {
+    HOST.with(|h| h.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+}
+
+pub(crate) fn set_main_hwnd(hwnd: HWND) {
+    HWND_MAIN.store(hwnd.0 as isize, Ordering::Relaxed);
+}
+
+pub(crate) fn install(host: Host) {
+    set_main_hwnd(host.hwnd);
+    HOST.with(|h| *h.borrow_mut() = Some(host));
+    DRAIN_POSTED.with(|p| p.set(false));
+    defer(|_| {});
+}
+
+pub(crate) fn uninstall() -> Option<Host> {
+    HOST.with(|h| h.borrow_mut().take())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Ui,
+    Tab(TabId),
+    Popup,
+}
+
+/// Interactive regions reported by the chrome UI, in logical pixels.
+#[derive(Default, Debug, Clone)]
+pub struct Regions {
+    /// Window-drag areas (become HTCAPTION: native drag, snap, double-click maximize).
+    pub drag: Vec<[f64; 4]>,
+    /// The maximize button (HTMAXBUTTON: enables the Windows 11 snap layouts flyout).
+    pub max: Option<[f64; 4]>,
+    /// UI drawn over the page (menus, peeking sidebar, dialogs) that must receive input.
+    pub overlays: Vec<[f64; 4]>,
+    /// A modal overlay (command bar) covers the page: all input goes to the UI.
+    pub modal: bool,
+}
+
+pub struct Fullscreen {
+    pub placement: WINDOWPLACEMENT,
+    pub style: i32,
+}
+
+pub struct Host {
+    pub hwnd: HWND,
+    pub dcomp: IDCompositionDesktopDevice,
+    pub _target: IDCompositionTarget,
+    pub tabs_layer: IDCompositionVisual2,
+    pub ui_layer: IDCompositionVisual2,
+    pub popup_layer: IDCompositionVisual2,
+    pub env: Option<ICoreWebView2Environment>,
+    pub ui: Option<View>,
+    pub ui_ready: bool,
+    pub views: HashMap<TabId, View>,
+    /// Tabs whose controller is being created (Create effect issued, not finished).
+    pub creating: HashMap<TabId, String>,
+    /// New-window requests waiting for their tab's controller (window.open / tabs.create).
+    pub adopt: HashMap<TabId, (ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2Deferral)>,
+    pub state: State,
+    pub writer: Writer,
+    pub scale: f64,
+    pub client: (i32, i32),
+    pub regions: Regions,
+    pub input: input::InputState,
+    pub fullscreen: Option<Fullscreen>,
+    pub ext: Extensions,
+    pub popup: Option<crate::ext::popup::Popup>,
+    timers: HashMap<usize, Job>,
+    next_timer: usize,
+    pub sweep: (u64, u64),
+}
+
+impl Host {
+    pub fn new(hwnd: HWND, state: State, writer: Writer) -> windows::core::Result<Self> {
+        unsafe {
+            let dcomp: IDCompositionDesktopDevice = DCompositionCreateDevice2(None)?;
+            let target = dcomp.CreateTargetForHwnd(hwnd, true)?;
+            let root = dcomp.CreateVisual()?;
+            target.SetRoot(&root)?;
+            // Z-order (back to front): pages, chrome UI (transparent over the content area), popups.
+            let tabs_layer = dcomp.CreateVisual()?;
+            let ui_layer = dcomp.CreateVisual()?;
+            let popup_layer = dcomp.CreateVisual()?;
+            for layer in [&tabs_layer, &ui_layer, &popup_layer] {
+                root.AddVisual(layer, false, None)?;
+            }
+            dcomp.Commit()?;
+            let env = |k: &str, d: u64| {
+                cfg!(debug_assertions).then(|| std::env::var(k).ok().and_then(|v| v.parse().ok())).flatten().unwrap_or(d)
+            };
+            let sweep = (env("MIRAGE_SUSPEND_MS", 2 * 60_000), env("MIRAGE_DISCARD_MS", 15 * 60_000));
+            SetTimer(Some(hwnd), TIMER_SWEEP, env("MIRAGE_SWEEP_MS", 30_000) as u32, None);
+            Ok(Self {
+                hwnd,
+                dcomp,
+                _target: target,
+                tabs_layer,
+                ui_layer,
+                popup_layer,
+                env: None,
+                ui: None,
+                ui_ready: false,
+                views: HashMap::new(),
+                creating: HashMap::new(),
+                adopt: HashMap::new(),
+                state,
+                writer,
+                scale: 1.0,
+                client: (0, 0),
+                regions: Regions::default(),
+                input: input::InputState::default(),
+                fullscreen: None,
+                ext: Extensions::load(),
+                popup: None,
+                timers: HashMap::new(),
+                next_timer: FIRST_ONESHOT_TIMER,
+                sweep,
+            })
+        }
+    }
+
+    pub fn commit(&self) {
+        unsafe {
+            let _ = self.dcomp.Commit();
+        }
+    }
+
+    /// Runs `f` once after `ms`.
+    pub fn after(&mut self, ms: u32, f: impl FnOnce(&mut Host) + 'static) {
+        let id = self.next_timer;
+        self.next_timer += 1;
+        self.timers.insert(id, Box::new(f));
+        unsafe {
+            SetTimer(Some(self.hwnd), id, ms, None);
+        }
+    }
+
+    pub fn on_timer(&mut self, id: usize) {
+        if id == TIMER_SWEEP {
+            let (suspend_after, discard_after) = self.sweep;
+            let fx = self.state.reduce(Action::Sweep { now: crate::state::now_ms(), suspend_after, discard_after });
+            if !fx.is_empty() {
+                self.apply_all(fx);
+                self.emit_state();
+            }
+            return;
+        }
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), id);
+        }
+        if let Some(job) = self.timers.remove(&id) {
+            job(self);
+        }
+    }
+
+    // ---------- layout ----------
+
+    pub fn px(&self, logical: f64) -> i32 {
+        (logical * self.scale).round() as i32
+    }
+
+    /// The page area in physical client pixels.
+    pub fn content_rect(&self) -> RECT {
+        let (w, h) = self.client;
+        if self.fullscreen.is_some() {
+            return RECT { left: 0, top: 0, right: w, bottom: h };
+        }
+        let inset = self.px(INSET);
+        RECT { left: self.px(self.state.content_left()), top: inset, right: w - inset, bottom: h - inset }
+    }
+
+    pub fn radius(&self) -> f32 {
+        if self.fullscreen.is_some() {
+            0.0
+        } else {
+            (RADIUS * self.scale) as f32
+        }
+    }
+
+    /// Repositions all views. `animate_from` slides the visible page from its old x.
+    pub fn layout(&mut self, animate: bool) {
+        let content = self.content_rect();
+        let radius = self.radius();
+        let (w, h) = self.client;
+        if let Some(ui) = self.ui.as_mut() {
+            ui.set_rect(RECT { left: 0, top: 0, right: w, bottom: h }, 0.0);
+        }
+        let active = self.state.active();
+        for (id, v) in self.views.iter_mut() {
+            let old_x = v.rect.left as f32;
+            v.set_rect(content, radius);
+            if animate && Some(*id) == active && (old_x - content.left as f32).abs() > 1.0 {
+                v.slide_from(&self.dcomp, old_x, SIDEBAR_MS);
+            }
+        }
+        if let Some(p) = self.popup.as_mut() {
+            p.clamp(content);
+        }
+        self.commit();
+    }
+
+    // ---------- UI bridge ----------
+
+    pub fn send(&self, msg: Value) {
+        if let Some(ui) = self.ui.as_ref().filter(|_| self.ui_ready) {
+            let json = msg.to_string();
+            unsafe {
+                let _ = ui.core.PostWebMessageAsJson(&windows::core::HSTRING::from(json));
+            }
+        }
+    }
+
+    pub fn emit_state(&self) {
+        let s = &self.state;
+        let closed: Vec<_> = s
+            .closed
+            .iter()
+            .rev()
+            .take(10)
+            .map(|c| json!({ "url": c.url, "title": c.title, "space": c.space }))
+            .collect();
+        self.send(json!({ "kind": "state", "state": {
+            "spaces": s.spaces,
+            "currentSpace": s.current_space,
+            "tabs": s.tabs,
+            "sidebarCollapsed": s.sidebar_collapsed,
+            "closed": closed,
+        }}));
+    }
+
+    pub fn emit_tab(&self, id: TabId) {
+        if let Some(t) = self.state.tab(id) {
+            self.send(json!({ "kind": "tab", "tab": t }));
+        }
+    }
+
+    pub fn emit_window(&self) {
+        let maximized = unsafe { IsZoomed(self.hwnd).as_bool() };
+        self.send(json!({ "kind": "window", "maximized": maximized, "fullscreen": self.fullscreen.is_some() }));
+    }
+
+    // ---------- actions & effects ----------
+
+    pub fn dispatch(&mut self, action: Action) {
+        let persist = !matches!(
+            action,
+            Action::FocusOmnibox
+                | Action::FocusContent
+                | Action::CommandBar
+                | Action::NewTab { url: None }
+                | Action::Back
+                | Action::Forward
+                | Action::Reload
+                | Action::Stop
+                | Action::Sweep { .. }
+        );
+        let fx = self.state.reduce(action);
+        let (ui, rest): (Vec<_>, Vec<_>) = fx.into_iter().partition(|e| matches!(e, Effect::Ui(..)));
+        self.apply_all(rest);
+        self.emit_state();
+        if persist {
+            self.writer.save(&self.state);
+        }
+        self.apply_all(ui);
+    }
+
+    pub fn apply_all(&mut self, effects: Vec<Effect>) {
+        let showing = effects.iter().any(|e| matches!(e, Effect::Show(_) | Effect::Create(..)));
+        for e in effects {
+            self.apply(e, showing);
+        }
+        self.commit();
+    }
+
+    fn apply(&mut self, effect: Effect, crossfade: bool) {
+        match effect {
+            Effect::Create(id, url) => self.create_tab(id, url.to_string()),
+            Effect::Show(id) => {
+                let content = self.content_rect();
+                let radius = self.radius();
+                if let Some(v) = self.views.get_mut(&id) {
+                    v.set_rect(content, radius);
+                    v.raise(&self.tabs_layer);
+                    v.set_visible(true);
+                    tabs::set_background(v, false);
+                    v.fade_in(&self.dcomp, FADE_MS);
+                    self.focus(Target::Tab(id));
+                }
+            }
+            Effect::Hide(id) => {
+                if let Some(v) = self.views.get(&id) {
+                    tabs::set_background(v, true);
+                }
+                // Let the incoming page fade in over this one before hiding it.
+                let hide = move |h: &mut Host| {
+                    if h.state.active() != Some(id) || h.fullscreen.is_some() {
+                        if let Some(v) = h.views.get_mut(&id) {
+                            v.set_visible(false);
+                        }
+                        h.commit();
+                    }
+                };
+                if crossfade {
+                    self.after(FADE_MS as u32 + 30, hide);
+                } else {
+                    hide(self);
+                }
+            }
+            Effect::Close(id) => {
+                self.creating.remove(&id);
+                if let Some((_, deferral)) = self.adopt.remove(&id) {
+                    unsafe {
+                        let _ = deferral.Complete();
+                    }
+                }
+                if let Some(v) = self.views.remove(&id) {
+                    v.close(&self.tabs_layer);
+                }
+                if self.input.focus == Target::Tab(id) {
+                    self.input.focus = Target::Ui;
+                }
+                if self.input.hover == Some(Target::Tab(id)) {
+                    self.input.hover = None;
+                }
+            }
+            Effect::Navigate(id, url) => {
+                if let Some(v) = self.views.get(&id) {
+                    unsafe {
+                        let _ = v.core.Navigate(&windows::core::HSTRING::from(url.as_str()));
+                    }
+                    self.focus(Target::Tab(id));
+                } else if self.creating.contains_key(&id) {
+                    self.creating.insert(id, url.to_string());
+                }
+            }
+            Effect::Nav(id, nav) => {
+                if let Some(v) = self.views.get(&id) {
+                    unsafe {
+                        let _ = match nav {
+                            Nav::Back => v.core.GoBack(),
+                            Nav::Forward => v.core.GoForward(),
+                            Nav::Reload => v.core.Reload(),
+                            Nav::Stop => v.core.Stop(),
+                        };
+                    }
+                }
+            }
+            Effect::Focus(id) => self.focus(Target::Tab(id)),
+            Effect::Suspend(id) => {
+                if let Some(v) = self.views.get(&id) {
+                    tabs::try_suspend(v);
+                }
+            }
+            Effect::Relayout => self.layout(true),
+            Effect::Ui(name) => {
+                self.focus(Target::Ui);
+                self.send(json!({ "kind": "ui-action", "name": name }));
+            }
+        }
+    }
+
+    pub fn focus(&mut self, target: Target) {
+        self.input.focus = target;
+        match target {
+            Target::Ui => {
+                if let Some(ui) = &self.ui {
+                    ui.focus();
+                }
+            }
+            Target::Tab(id) => {
+                if let Some(v) = self.views.get(&id) {
+                    v.focus();
+                }
+            }
+            Target::Popup => {
+                if let Some(p) = &self.popup {
+                    p.view.focus();
+                }
+            }
+        }
+    }
+
+    pub fn view_of(&self, target: Target) -> Option<&View> {
+        match target {
+            Target::Ui => self.ui.as_ref(),
+            Target::Tab(id) => self.views.get(&id),
+            Target::Popup => self.popup.as_ref().map(|p| &p.view),
+        }
+    }
+
+    /// The tab whose page is currently on screen.
+    pub fn visible_tab(&self) -> Option<TabId> {
+        self.state.active().filter(|id| self.views.get(id).is_some_and(|v| v.visible))
+    }
+
+    pub fn shutdown(&mut self) {
+        self.writer.flush(&self.state);
+        if let Some(p) = self.popup.take() {
+            p.view.close(&self.popup_layer);
+        }
+        for (_, v) in self.views.drain() {
+            v.close(&self.tabs_layer);
+        }
+        if let Some(ui) = self.ui.take() {
+            ui.close(&self.ui_layer);
+        }
+    }
+}

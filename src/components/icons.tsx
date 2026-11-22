@@ -52,3 +52,9 @@ export const CapRestore = () => (
   <Cap><rect x="0.5" y="2.5" width="7" height="7" rx="1" /><path d="M2.5 2.5V1.5a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-1" /></Cap>
 );
 export const CapClose = () => <Cap><path d="M0.5 0.5l9 9M9.5 0.5l-9 9" /></Cap>;
+export const IconPuzzle = () => (
+  <Svg><path d="M6.5 2.75a1.5 1.5 0 0 1 3 0V4h2.25c.41 0 .75.34.75.75V7h-1.25a1.5 1.5 0 0 0 0 3h1.25v2.25c0 .41-.34.75-.75.75H9.5v-1.25a1.5 1.5 0 0 0-3 0V13H4.25a.75.75 0 0 1-.75-.75V10h1.25a1.5 1.5 0 0 0 0-3H3.5V4.75c0-.41.34-.75.75-.75H6.5z" /></Svg>
+);
+export const IconMore = () => (
+  <Svg size={14}><circle cx="4" cy="8" r="0.9" fill="currentColor" /><circle cx="8" cy="8" r="0.9" fill="currentColor" /><circle cx="12" cy="8" r="0.9" fill="currentColor" /></Svg>
+);

@@ -1,6 +1,6 @@
 import { createSignal, onCleanup, Show } from "solid-js";
-import { act, backend } from "../ipc";
-import { activeTab, state } from "../store";
+import { act, on } from "../ipc";
+import { activeTab, peek, setPeek, state } from "../store";
 import { IconLock, IconSearch } from "./icons";
 
 function displayHost(url: string): string {
@@ -26,8 +26,13 @@ export default function Omnibox() {
     input.select();
   };
 
-  const off = backend.onUiAction((a) => a === "focus-omnibox" && open(!activeTab()));
-  onCleanup(() => void off.then((f) => f()));
+  onCleanup(
+    on("ui-action", (m) => {
+      if (m.name !== "focus-omnibox") return;
+      if (state.sidebarCollapsed) setPeek(true);
+      requestAnimationFrame(() => open(!activeTab()));
+    }),
+  );
 
   const submit = (e: Event) => {
     e.preventDefault();
@@ -59,7 +64,7 @@ export default function Omnibox() {
         onBlur={() => {
           setFocused(false);
           setNewTab(false);
-          if (state.peek && !document.querySelector(".sidebar-wrap:hover")) act({ type: "peek", on: false });
+          if (peek() && !document.querySelector(".sidebar-wrap:hover")) setPeek(false);
         }}
         onKeyDown={(e) => {
           if (e.key !== "Escape") return;

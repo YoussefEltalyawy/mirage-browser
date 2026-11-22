@@ -17,13 +17,17 @@ const [menu, setMenu] = createSignal<MenuState | null>(null);
 const MENU_W = 208;
 let last = { x: 0, y: 0 };
 
-/** Opens a context menu. It is clamped to the sidebar, since native tab webviews draw above the UI. */
+export const menuOpen = () => menu() !== null;
+
+/** Opens a context menu at the pointer. The chrome is composited over pages, so it may extend over them. */
 export function openMenu(e: MouseEvent, items: MenuItem[]) {
   e.preventDefault();
   e.stopPropagation();
-  const bound = document.querySelector(".sidebar")?.getBoundingClientRect();
-  const maxX = (bound?.right ?? window.innerWidth) - MENU_W - 6;
-  last = { x: Math.max(6, Math.min(e.clientX, maxX)), y: e.clientY };
+  openMenuAt(e.clientX, e.clientY, items);
+}
+
+export function openMenuAt(x: number, y: number, items: MenuItem[]) {
+  last = { x: Math.max(6, Math.min(x, window.innerWidth - MENU_W - 6)), y };
   setMenu({ ...last, items });
 }
 
@@ -63,6 +67,7 @@ export function MenuHost() {
           }}
           class="menu"
           role="menu"
+          data-overlay
           style={{ left: `${m().x}px`, top: `${m().y}px`, width: `${MENU_W}px` }}
         >
           <For each={m().items}>

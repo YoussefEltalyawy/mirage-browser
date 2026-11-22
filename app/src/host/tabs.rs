@@ -1,0 +1,448 @@
+//! Tab webviews: creation, settings and WebView2 event wiring.
+
+use base64::Engine;
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::*;
+use windows::core::{Interface, BOOL, HSTRING, PWSTR};
+use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT};
+
+use super::view::{self, View};
+use super::{defer, Host, Target};
+use crate::state::{Action, TabId};
+
+const MAX_FAVICON: usize = 64 * 1024;
+const STORE_HOST: &str = "chromewebstore.google.com";
+
+fn take(p: PWSTR) -> String {
+    webview2_com::take_pwstr(p)
+}
+
+fn pressed(vk: VIRTUAL_KEY) -> bool {
+    unsafe { GetKeyState(vk.0 as i32) < 0 }
+}
+
+fn host_of(url: &str) -> Option<String> {
+    url::Url::parse(url).ok()?.host_str().map(str::to_owned)
+}
+
+impl Host {
+    pub fn create_tab(&mut self, id: TabId, url: String) {
+        let Some(env) = self.env.clone() else {
+            // Environment not ready yet (very early restore): retry shortly.
+            self.after(50, move |h| {
+                if h.state.tab(id).is_some() && !h.views.contains_key(&id) {
+                    h.create_tab(id, url);
+                }
+            });
+            return;
+        };
+        self.creating.insert(id, url);
+        let res = view::create(&env, self.hwnd, None, move |res| {
+            defer(move |h| match res {
+                Ok(comp) => h.tab_created(id, comp),
+                Err(e) => {
+                    eprintln!("[mirage] tab {id} failed: {e}");
+                    h.creating.remove(&id);
+                    if let Some(t) = h.state.tab_mut(id) {
+                        t.life = crate::state::Life::Discarded;
+                        t.loading = false;
+                    }
+                    h.emit_state();
+                }
+            })
+        });
+        if let Err(e) = res {
+            eprintln!("[mirage] tab {id} failed: {e}");
+        }
+    }
+
+    fn tab_created(&mut self, id: TabId, comp: ICoreWebView2CompositionController) {
+        let Some(url) = self.creating.remove(&id) else {
+            // Closed while being created.
+            unsafe {
+                if let Ok(ctl) = comp.cast::<ICoreWebView2Controller>() {
+                    let _ = ctl.Close();
+                }
+            }
+            return;
+        };
+        let mut v = match View::new(comp, &self.dcomp, &self.tabs_layer, false) {
+            Ok(v) => v,
+            Err(e) => return eprintln!("[mirage] tab {id} setup failed: {e}"),
+        };
+        if let Err(e) = configure(&v, id) {
+            eprintln!("[mirage] tab {id} configure failed: {e}");
+        }
+        let visible = self.state.active() == Some(id);
+        v.set_rect(self.content_rect(), self.radius());
+        v.set_visible(visible);
+        if visible {
+            v.fade_in(&self.dcomp, super::FADE_MS);
+        }
+        unsafe {
+            if let Some((args, deferral)) = self.adopt.remove(&id) {
+                // window.open / tabs.create: this webview *is* the new window (keeps window.opener).
+                let _ = args.SetNewWindow(&v.core);
+                let _ = args.SetHandled(true);
+                let _ = deferral.Complete();
+            } else {
+                let _ = v.core.Navigate(&HSTRING::from(url));
+            }
+        }
+        self.views.insert(id, v);
+        if visible {
+            self.focus(Target::Tab(id));
+        }
+        self.commit();
+    }
+
+    /// A page or extension asked for a new window (already approved by policy).
+    pub fn adopt_new_window(
+        &mut self,
+        opener: Option<TabId>,
+        uri: String,
+        args: ICoreWebView2NewWindowRequestedEventArgs,
+        deferral: ICoreWebView2Deferral,
+    ) {
+        let (id, fx) = self.state.open_popup(opener, &uri);
+        self.adopt.insert(id, (args, deferral));
+        self.apply_all(fx);
+        self.emit_state();
+        self.writer.save(&self.state);
+    }
+
+    pub fn update_tab(&mut self, id: TabId, f: impl FnOnce(&mut crate::state::Tab) -> bool) {
+        let changed = self.state.tab_mut(id).is_some_and(f);
+        if changed {
+            self.emit_tab(id);
+            self.writer.save(&self.state);
+        }
+    }
+
+    pub fn set_fullscreen_from(&mut self, id: TabId, on: bool) {
+        if on && self.state.active() == Some(id) {
+            self.enter_fullscreen();
+        } else if !on {
+            self.exit_fullscreen();
+        }
+    }
+}
+
+pub fn set_background(v: &View, background: bool) {
+    unsafe {
+        if let Ok(core19) = v.core.cast::<ICoreWebView2_19>() {
+            let level = if background {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            };
+            let _ = core19.SetMemoryUsageTargetLevel(level);
+        }
+    }
+}
+
+/// Freezes a hidden page; WebView2 resumes it automatically when shown again.
+pub fn try_suspend(v: &View) {
+    unsafe {
+        if let Ok(core3) = v.core.cast::<ICoreWebView2_3>() {
+            let _ = core3.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))));
+        }
+    }
+}
+
+/// Settings and event handlers for a tab. Handlers only extract data and `defer`.
+fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
+    unsafe {
+        let core = &v.core;
+        let settings = core.Settings()?;
+        settings.SetIsStatusBarEnabled(false)?; // hovered links are shown by our UI instead
+        settings.SetAreHostObjectsAllowed(false)?;
+        settings.SetIsWebMessageEnabled(false)?; // enabled per-navigation for the extension store only
+        settings.SetAreDevToolsEnabled(true)?;
+        if let Ok(s4) = settings.cast::<ICoreWebView2Settings4>() {
+            let _ = s4.SetIsPasswordAutosaveEnabled(true);
+            let _ = s4.SetIsGeneralAutofillEnabled(true);
+        }
+        core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(crate::ext::STORE_SCRIPT), None)?;
+
+        let mut token = 0i64;
+        v.ctl.add_AcceleratorKeyPressed(
+            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                args.KeyEventKind(&mut kind)?;
+                if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN {
+                    return Ok(());
+                }
+                let mut vk = 0u32;
+                args.VirtualKey(&mut vk)?;
+                let Some(action) = crate::shortcuts::shortcut(vk, pressed(VK_CONTROL), pressed(VK_SHIFT), pressed(VK_MENU)) else {
+                    return Ok(());
+                };
+                args.SetHandled(true)?;
+                let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                args.PhysicalKeyStatus(&mut status)?;
+                if !status.WasKeyDown.as_bool() || matches!(action, Action::NextTab | Action::PrevTab) {
+                    defer(move |h| h.dispatch(action));
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        core.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |wv, args| {
+                let (Some(wv), Some(args)) = (wv, args) else { return Ok(()) };
+                let mut p = PWSTR::null();
+                args.Uri(&mut p)?;
+                let uri = take(p);
+                if super::ui::is_app_url(&uri) {
+                    // Tabs must never load the chrome UI (it has privileged messaging).
+                    args.SetCancel(true)?;
+                    return Ok(());
+                }
+                // window.chrome.webview only exists where we need it: the extension store.
+                let store = host_of(&uri).as_deref() == Some(STORE_HOST);
+                wv.Settings()?.SetIsWebMessageEnabled(store)?;
+                defer(move |h| h.update_tab(id, |t| !t.loading && { t.loading = true; true }));
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        v.comp.add_CursorChanged(
+            &CursorChangedEventHandler::create(Box::new(move |_, _| {
+                defer(move |h| h.cursor_changed(Target::Tab(id)));
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        core.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+                defer(move |h| h.update_tab(id, |t| t.loading && { t.loading = false; true }));
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        core.add_SourceChanged(
+            &SourceChangedEventHandler::create(Box::new(move |wv, _| {
+                let Some(wv) = wv else { return Ok(()) };
+                let mut p = PWSTR::null();
+                wv.Source(&mut p)?;
+                let url = take(p);
+                if !url.is_empty() {
+                    defer(move |h| h.update_tab(id, |t| t.url != url && { t.url = url; true }));
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        core.add_HistoryChanged(
+            &HistoryChangedEventHandler::create(Box::new(move |wv, _| {
+                let Some(wv) = wv else { return Ok(()) };
+                let (mut back, mut fwd) = (BOOL(0), BOOL(0));
+                wv.CanGoBack(&mut back)?;
+                wv.CanGoForward(&mut fwd)?;
+                let (back, fwd) = (back.as_bool(), fwd.as_bool());
+                defer(move |h| {
+                    h.update_tab(id, |t| {
+                        let changed = t.can_go_back != back || t.can_go_forward != fwd;
+                        t.can_go_back = back;
+                        t.can_go_forward = fwd;
+                        changed
+                    })
+                });
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        core.add_DocumentTitleChanged(
+            &DocumentTitleChangedEventHandler::create(Box::new(move |wv, _| {
+                let Some(wv) = wv else { return Ok(()) };
+                let mut p = PWSTR::null();
+                wv.DocumentTitle(&mut p)?;
+                let title = take(p);
+                defer(move |h| h.update_tab(id, |t| t.title != title && { t.title = title; true }));
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        if let Ok(core15) = core.cast::<ICoreWebView2_15>() {
+            core15.add_FaviconChanged(
+                &FaviconChangedEventHandler::create(Box::new(move |wv, _| {
+                    let Some(wv) = wv.and_then(|w| w.cast::<ICoreWebView2_15>().ok()) else { return Ok(()) };
+                    let mut p = PWSTR::null();
+                    wv.FaviconUri(&mut p)?;
+                    if take(p).is_empty() {
+                        defer(move |h| h.update_tab(id, |t| t.favicon.take().is_some()));
+                        return Ok(());
+                    }
+                    wv.GetFavicon(
+                        COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+                        &GetFaviconCompletedHandler::create(Box::new(move |hr, stream| {
+                            hr?;
+                            let data = stream.map(|s| read_stream(&s, MAX_FAVICON)).unwrap_or_default();
+                            let icon = (!data.is_empty())
+                                .then(|| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(data)));
+                            defer(move |h| h.update_tab(id, |t| t.favicon != icon && { t.favicon = icon; true }));
+                            Ok(())
+                        })),
+                    )
+                })),
+                &mut token,
+            )?;
+        }
+
+        if let Ok(core8) = core.cast::<ICoreWebView2_8>() {
+            core8.add_IsDocumentPlayingAudioChanged(
+                &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |wv, _| {
+                    let Some(wv) = wv.and_then(|w| w.cast::<ICoreWebView2_8>().ok()) else { return Ok(()) };
+                    let mut playing = BOOL(0);
+                    wv.IsDocumentPlayingAudio(&mut playing)?;
+                    let playing = playing.as_bool();
+                    // Restart the idle clock either way, so a tab that just stopped playing
+                    // isn't discarded immediately for time it spent exempt.
+                    defer(move |h| {
+                        h.update_tab(id, |t| {
+                            t.audible != playing && {
+                                t.audible = playing;
+                                t.last_active = crate::state::now_ms();
+                                true
+                            }
+                        })
+                    });
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
+
+        if let Ok(core12) = core.cast::<ICoreWebView2_12>() {
+            core12.add_StatusBarTextChanged(
+                &StatusBarTextChangedEventHandler::create(Box::new(move |wv, _| {
+                    let Some(wv) = wv.and_then(|w| w.cast::<ICoreWebView2_12>().ok()) else { return Ok(()) };
+                    let mut p = PWSTR::null();
+                    wv.StatusBarText(&mut p)?;
+                    let text = take(p);
+                    defer(move |h| {
+                        if h.visible_tab() == Some(id) {
+                            h.send(serde_json::json!({ "kind": "link", "url": text }));
+                        }
+                    });
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
+
+        core.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |wv, _| {
+                let Some(wv) = wv else { return Ok(()) };
+                let mut on = BOOL(0);
+                wv.ContainsFullScreenElement(&mut on)?;
+                let on = on.as_bool();
+                defer(move |h| h.set_fullscreen_from(id, on));
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        core.add_WindowCloseRequested(
+            &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                defer(move |h| h.dispatch(Action::CloseTab { id: Some(id) }));
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        core.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |wv, args| {
+                let (Some(wv), Some(args)) = (wv, args) else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                args.ProcessFailedKind(&mut kind)?;
+                // A crashed renderer leaves a blank page: reload it (Chrome shows a "sad tab").
+                if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                    let _ = wv.Reload();
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        core.add_NewWindowRequested(
+            &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut p = PWSTR::null();
+                args.Uri(&mut p)?;
+                let uri = take(p);
+                let mut user = BOOL(0);
+                args.IsUserInitiated(&mut user)?;
+                let from_extension = args
+                    .cast::<ICoreWebView2NewWindowRequestedEventArgs3>()
+                    .and_then(|a| a.OriginalSourceFrameInfo())
+                    .and_then(|f| {
+                        let mut p = PWSTR::null();
+                        f.Source(&mut p)?;
+                        Ok(take(p))
+                    })
+                    .is_ok_and(|s| s.starts_with("chrome-extension://"));
+                let web = uri.starts_with("https://") || uri.starts_with("http://") || uri.starts_with("about:blank")
+                    || uri.starts_with("chrome-extension://");
+                // Popup blocker: only user gestures (and extensions) may open windows.
+                if !web || !(user.as_bool() || from_extension) || super::ui::is_app_url(&uri) {
+                    args.SetHandled(true)?;
+                    return Ok(());
+                }
+                let deferral = args.GetDeferral()?;
+                defer(move |h| h.adopt_new_window(Some(id), uri, args, deferral));
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        core.add_WebMessageReceived(
+            &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut p = PWSTR::null();
+                args.Source(&mut p)?;
+                let source = take(p);
+                if host_of(&source).as_deref() != Some(STORE_HOST) {
+                    return Ok(());
+                }
+                let mut p = PWSTR::null();
+                args.WebMessageAsJson(&mut p)?;
+                let json = take(p);
+                defer(move |h| h.on_store_message(id, &json));
+                Ok(())
+            })),
+            &mut token,
+        )?;
+    }
+    Ok(())
+}
+
+pub fn read_stream(stream: &IStream, max: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    unsafe {
+        let _ = stream.Seek(0, STREAM_SEEK_SET, None);
+    }
+    loop {
+        let mut read = 0u32;
+        let hr = unsafe { stream.Read(chunk.as_mut_ptr().cast(), chunk.len() as u32, Some(&mut read)) };
+        if hr.is_err() || read == 0 {
+            break;
+        }
+        if out.len() + read as usize > max {
+            return Vec::new();
+        }
+        out.extend_from_slice(&chunk[..read as usize]);
+    }
+    out
+}

@@ -1,16 +1,19 @@
-import { onCleanup, Show } from "solid-js";
-import { act } from "./ipc";
+import { createSignal, onCleanup, Show } from "solid-js";
+import { act, on } from "./ipc";
 import { shortcut } from "./shortcuts";
-import { activeTab, currentSpace, state } from "./store";
+import { activeTab, commandOpen, currentSpace, fullscreen, hoverLink, peek, setPeek, state, windowActive } from "./store";
+import { trackRegions } from "./regions";
 import Sidebar from "./components/Sidebar";
-import { MenuHost } from "./components/Menu";
+import { MenuHost, menuOpen } from "./components/Menu";
 import CommandBar from "./components/CommandBar";
+import InstallDialog, { installOpen } from "./components/InstallDialog";
 
 /** Hover dwell before the collapsed sidebar peeks, so window-edge resizing doesn't trigger it. */
-const PEEK_DWELL_MS = 220;
+const PEEK_DWELL_MS = 160;
 
 export default function App() {
-  const hidden = () => state.sidebarCollapsed && !state.peek;
+  const collapsed = () => state.sidebarCollapsed;
+  const [popupRect, setPopupRect] = createSignal<[number, number, number, number] | null>(null);
   let dwell: number | undefined;
 
   const onKey = (e: KeyboardEvent) => {
@@ -24,29 +27,28 @@ export default function App() {
     window.removeEventListener("keydown", onKey);
     clearTimeout(dwell);
   });
+  onCleanup(on("popup", (m) => setPopupRect(m.rect)));
 
-  const unpeek = (e: MouseEvent) => {
-    if (!state.peek) return;
-    // Keep the sidebar while the user is typing in it.
-    if ((e.currentTarget as HTMLElement).contains(document.activeElement)) return;
-    act({ type: "peek", on: false });
+  trackRegions(() => commandOpen() || installOpen());
+
+  const unpeek = () => {
+    clearTimeout(dwell);
+    if (!peek() || menuOpen()) return;
+    if (document.querySelector(".sidebar-wrap")?.contains(document.activeElement)) return;
+    setPeek(false);
   };
 
+  // Leaving collapsed mode ends any peek.
+  const peeking = () => collapsed() && peek();
+
   return (
-    <div class="app" classList={{ collapsed: hidden() }} style={{ "--hue": currentSpace()?.hue ?? 262 }}>
-      <div class="sidebar-wrap" onMouseLeave={unpeek}>
-        <Sidebar />
-      </div>
-      <Show when={hidden()}>
-        <div class="drag-top" data-tauri-drag-region />
-        <div
-          class="edge"
-          onMouseEnter={() => (dwell = window.setTimeout(() => act({ type: "peek", on: true }), PEEK_DWELL_MS))}
-          onMouseLeave={() => clearTimeout(dwell)}
-        />
-      </Show>
+    <div
+      class="app"
+      classList={{ collapsed: collapsed(), peeking: peeking(), inactive: !windowActive(), fullscreen: fullscreen() }}
+      style={{ "--hue": currentSpace()?.hue ?? 262 }}
+    >
       <main class="content" classList={{ live: !!activeTab() }}>
-        <Show when={!activeTab() && !state.overlay}>
+        <Show when={!activeTab()}>
           <div class="empty">
             <div class="empty-mark" />
             <p class="empty-title">Mirage</p>
@@ -55,8 +57,31 @@ export default function App() {
             </p>
           </div>
         </Show>
-        <CommandBar />
       </main>
+      <div
+        class="sidebar-wrap"
+        data-overlay={peeking() ? "" : undefined}
+        onMouseLeave={unpeek}
+      >
+        <Sidebar />
+      </div>
+      <Show when={collapsed() && !peek()}>
+        <div class="drag-top" data-drag />
+        <div
+          class="edge"
+          data-overlay
+          onMouseEnter={() => (dwell = window.setTimeout(() => setPeek(true), PEEK_DWELL_MS))}
+          onMouseLeave={() => clearTimeout(dwell)}
+        />
+      </Show>
+      <Show when={hoverLink() && activeTab() && !commandOpen()}>
+        <div class="link-pill">{hoverLink()}</div>
+      </Show>
+      <Show when={popupRect()}>
+        {(r) => <div class="popup-shadow" style={{ left: `${r()[0]}px`, top: `${r()[1]}px`, width: `${r()[2]}px`, height: `${r()[3]}px` }} />}
+      </Show>
+      <CommandBar />
+      <InstallDialog />
       <MenuHost />
     </div>
   );

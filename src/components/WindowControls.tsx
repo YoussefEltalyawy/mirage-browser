@@ -1,34 +1,17 @@
-import { createSignal, onCleanup, Show } from "solid-js";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { isTauri } from "../ipc";
+import { Show } from "solid-js";
+import { windowOp } from "../ipc";
+import { maxHover, maximized } from "../store";
 import { CapClose, CapMax, CapMin, CapRestore } from "./icons";
 
 export default function WindowControls() {
-  const [maximized, setMaximized] = createSignal(false);
-  const win = isTauri ? getCurrentWindow() : null;
-
-  if (win) {
-    let pending = false;
-    const sync = () => {
-      if (pending) return;
-      pending = true;
-      requestAnimationFrame(async () => {
-        pending = false;
-        setMaximized(await win.isMaximized());
-      });
-    };
-    sync();
-    const off = win.onResized(sync);
-    onCleanup(() => void off.then((f) => f()));
-  }
-
   return (
     <div class="caption">
-      <button class="cap" title="Minimize" onClick={() => win?.minimize()}><CapMin /></button>
-      <button class="cap" title={maximized() ? "Restore" : "Maximize"} onClick={() => win?.toggleMaximize()}>
+      <button class="cap" title="Minimize" onClick={() => windowOp("minimize")}><CapMin /></button>
+      {/* data-max: the host reports HTMAXBUTTON here, which enables Windows 11 snap layouts. */}
+      <button class="cap" classList={{ hover: maxHover() }} data-max title={maximized() ? "Restore" : "Maximize"} onClick={() => windowOp("toggleMaximize")}>
         <Show when={maximized()} fallback={<CapMax />}><CapRestore /></Show>
       </button>
-      <button class="cap cap-close" title="Close" onClick={() => win?.close()}><CapClose /></button>
+      <button class="cap cap-close" title="Close" onClick={() => windowOp("close")}><CapClose /></button>
     </div>
   );
 }
