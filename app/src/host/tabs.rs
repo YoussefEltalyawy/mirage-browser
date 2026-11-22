@@ -219,6 +219,20 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
             &mut token,
         )?;
 
+        // Frames can't embed the chrome UI either.
+        core.add_FrameNavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(|_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut p = PWSTR::null();
+                args.Uri(&mut p)?;
+                if super::ui::is_app_url(&take(p)) {
+                    args.SetCancel(true)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
         core.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
                 defer(move |h| h.update_tab(id, |t| t.loading && { t.loading = false; true }));

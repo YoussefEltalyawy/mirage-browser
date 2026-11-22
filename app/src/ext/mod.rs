@@ -158,6 +158,17 @@ fn permissions(zip: &[u8]) -> Vec<String> {
     out
 }
 
+/// "Turn off" when the extension isn't loaded right now: just record the choice.
+fn toggle_locally(id: String) -> impl FnOnce(&mut Host) + 'static {
+    move |h| {
+        if let Some(e) = h.ext.list.iter_mut().find(|e| e.id == id) {
+            e.enabled = !e.enabled;
+        }
+        h.ext.save();
+        h.emit_extensions();
+    }
+}
+
 fn profile_of(core: &ICoreWebView2) -> Option<ICoreWebView2Profile7> {
     unsafe { core.cast::<ICoreWebView2_13>().ok()?.Profile().ok()?.cast().ok() }
 }
@@ -254,7 +265,7 @@ impl Host {
                     self.dispatch(Action::NewTab { url: Some(format!("chrome-extension://{id}/{}", page.trim_start_matches('/'))) });
                 }
             }
-            Some("toggle") => self.with_extension(&id, |h, ext| {
+            Some("toggle") => self.with_extension(&id, toggle_locally(id.clone()), |h, ext| {
                 let on = !h.ext.get(&ext.0).is_some_and(|e| e.enabled);
                 let ext_id = ext.0.clone();
                 unsafe {
@@ -275,7 +286,10 @@ impl Host {
                     );
                 }
             }),
-            Some("remove") => self.with_extension(&id, |_, ext| {
+            Some("remove") => self.with_extension(&id, {
+                let id = id.clone();
+                move |h| h.forget_extension(&id)
+            }, |_, ext| {
                 let ext_id = ext.0.clone();
                 unsafe {
                     let _ = ext.1.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(move |_| {
@@ -300,19 +314,21 @@ impl Host {
         self.emit_extensions();
     }
 
-    /// Finds a loaded extension in the tabs profile and runs `f` with it.
-    fn with_extension(&mut self, id: &str, f: impl FnOnce(&mut Host, (String, ICoreWebView2BrowserExtension)) + 'static) {
+    /// Finds a loaded extension in the tabs profile and runs `f` with it, or `missing` when it
+    /// isn't loaded (or no webview of that profile exists yet).
+    fn with_extension(
+        &mut self,
+        id: &str,
+        missing: impl FnOnce(&mut Host) + 'static,
+        f: impl FnOnce(&mut Host, (String, ICoreWebView2BrowserExtension)) + 'static,
+    ) {
         let Some(profile) = self.tabs_profile() else {
-            // No webview of the tabs profile exists yet: if the extension isn't loaded we can
-            // still forget it locally (removal), otherwise tell the user to open a tab first.
-            if self.ext.get(id).is_some() {
-                let id = id.to_string();
-                self.forget_extension(&id);
-            }
+            missing(self);
             return;
         };
         let id = id.to_string();
         let mut f = Some(f);
+        let mut missing = Some(missing);
         unsafe {
             let _ = profile.GetBrowserExtensions(&ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |hr, list| {
                 hr?;
@@ -328,8 +344,11 @@ impl Host {
                             let id = id.clone();
                             defer(move |h| f(h, (id, ext)));
                         }
-                        break;
+                        return Ok(());
                     }
+                }
+                if let Some(missing) = missing.take() {
+                    defer(missing);
                 }
                 Ok(())
             })));
@@ -366,18 +385,29 @@ impl Host {
         match old {
             Some(old) => {
                 let id = info.id.clone();
-                self.with_extension(&id, move |h, (_, ext)| unsafe {
-                    let old_dir = old.dir.clone();
-                    let profile = profile.clone();
-                    let _ = ext.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(move |_| {
-                        if old_dir != info.dir {
-                            let _ = std::fs::remove_dir_all(&old_dir);
+                // Shared between the "found" and "not loaded" paths; exactly one runs.
+                let pending = std::rc::Rc::new(std::cell::RefCell::new(Some((add, profile, info))));
+                let fallback = pending.clone();
+                self.with_extension(
+                    &id,
+                    move |_| {
+                        if let Some((add, profile, info)) = fallback.borrow_mut().take() {
+                            add(profile, info);
                         }
-                        add(profile, info);
-                        Ok(())
-                    })));
-                    let _ = h;
-                });
+                    },
+                    move |_, (_, ext)| unsafe {
+                        let old_dir = old.dir.clone();
+                        let _ = ext.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(move |_| {
+                            if let Some((add, profile, info)) = pending.borrow_mut().take() {
+                                if old_dir != info.dir {
+                                    let _ = std::fs::remove_dir_all(&old_dir);
+                                }
+                                add(profile, info);
+                            }
+                            Ok(())
+                        })));
+                    },
+                );
             }
             None => add(profile, info),
         }

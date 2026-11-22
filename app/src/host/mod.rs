@@ -122,8 +122,9 @@ pub(crate) fn install(host: Host) {
     defer(|_| {});
 }
 
-pub(crate) fn uninstall() -> Option<Host> {
-    HOST.with(|h| h.borrow_mut().take())
+/// Takes the host out (shutdown). `None` when re-entered while the host is borrowed.
+pub(crate) fn uninstall() -> Option<Option<Host>> {
+    HOST.with(|h| h.try_borrow_mut().ok().map(|mut g| g.take()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,6 +176,9 @@ pub struct Host {
     pub fullscreen: Option<Fullscreen>,
     pub ext: Extensions,
     pub popup: Option<crate::ext::popup::Popup>,
+    /// (token, extension id) of a popup whose controller is still being created.
+    pub popup_pending: Option<(u64, String)>,
+    pub popup_seq: u64,
     timers: HashMap<usize, Job>,
     next_timer: usize,
     pub sweep: (u64, u64),
@@ -222,6 +226,8 @@ impl Host {
                 fullscreen: None,
                 ext: Extensions::load(),
                 popup: None,
+                popup_pending: None,
+                popup_seq: 0,
                 timers: HashMap::new(),
                 next_timer: FIRST_ONESHOT_TIMER,
                 sweep,
@@ -296,15 +302,39 @@ impl Host {
             ui.set_rect(RECT { left: 0, top: 0, right: w, bottom: h }, 0.0);
         }
         let active = self.state.active();
+        let mut settle = Vec::new();
         for (id, v) in self.views.iter_mut() {
-            let old_x = v.rect.left as f32;
-            v.set_rect(content, radius);
-            if animate && Some(*id) == active && (old_x - content.left as f32).abs() > 1.0 {
-                v.slide_from(&self.dcomp, old_x, SIDEBAR_MS);
+            let old = v.rect;
+            let sliding = animate && Some(*id) == active && (old.left - content.left).abs() > 1;
+            if !sliding {
+                v.set_rect(content, radius);
+                continue;
             }
+            let (old_w, old_h) = (old.right - old.left, old.bottom - old.top);
+            if content.right - content.left < old_w {
+                // Getting narrower (sidebar expanding): slide at the old width so no gap opens on
+                // the right, and resize once the slide ends (a single reflow).
+                v.set_rect(RECT { left: content.left, top: content.top, right: content.left + old_w, bottom: content.top + old_h }, radius);
+                settle.push(*id);
+            } else {
+                v.set_rect(content, radius);
+            }
+            v.slide_from(&self.dcomp, old.left as f32, SIDEBAR_MS);
         }
+        if !settle.is_empty() {
+            self.after(SIDEBAR_MS as u32 + 10, move |h| {
+                let (content, radius) = (h.content_rect(), h.radius());
+                for id in &settle {
+                    if let Some(v) = h.views.get_mut(id) {
+                        v.set_rect(content, radius);
+                    }
+                }
+                h.commit();
+            });
+        }
+        let (scale, client) = (self.scale, self.client);
         if let Some(p) = self.popup.as_mut() {
-            p.clamp(content);
+            p.clamp(scale, client);
         }
         self.commit();
     }

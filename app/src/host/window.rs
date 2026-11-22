@@ -112,7 +112,10 @@ impl Host {
         let maximized = unsafe { IsZoomed(self.hwnd).as_bool() };
         let (w, h) = self.client;
         if !maximized {
-            let (bx, by) = frame_thickness(self.hwnd);
+            let (bx, _) = frame_thickness(self.hwnd);
+            // A thinner top band (no padded border) leaves room to drag by the top edge when
+            // the sidebar is collapsed and only the inset gutter is chrome.
+            let by = unsafe { GetSystemMetricsForDpi(SM_CYFRAME, GetDpiForWindow(self.hwnd)) };
             let (l, r, t, b) = (x < bx, x >= w - bx, y < by, y >= h - by);
             match (l, r, t, b) {
                 (true, _, true, _) => return HTTOPLEFT,
@@ -179,7 +182,8 @@ impl Host {
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(monitor, &mut mi);
             self.fullscreen = Some(Fullscreen { placement, style });
-            SetWindowLongW(self.hwnd, GWL_STYLE, style & !(WS_OVERLAPPEDWINDOW.0 as i32) | WS_POPUP.0 as i32);
+            // Drop WS_MAXIMIZE too, or WM_NCCALCSIZE keeps insetting the client for a maximized frame.
+            SetWindowLongW(self.hwnd, GWL_STYLE, style & !((WS_OVERLAPPEDWINDOW.0 | WS_MAXIMIZE.0) as i32) | WS_POPUP.0 as i32);
             let r = mi.rcMonitor;
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
             if let Ok(v3) = self.ui_layer.cast::<IDCompositionVisual3>() { let _ = v3.SetOpacity2(0.0); }
@@ -190,7 +194,8 @@ impl Host {
     pub fn exit_fullscreen(&mut self) {
         let Some(fs) = self.fullscreen.take() else { return };
         unsafe {
-            SetWindowLongW(self.hwnd, GWL_STYLE, fs.style);
+            // Restore the frame without WS_MAXIMIZE; the placement's showCmd re-maximizes if needed.
+            SetWindowLongW(self.hwnd, GWL_STYLE, fs.style & !(WS_MAXIMIZE.0 as i32));
             let _ = SetWindowPlacement(self.hwnd, &fs.placement);
             let _ = SetWindowPos(self.hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
             if let Ok(v3) = self.ui_layer.cast::<IDCompositionVisual3>() { let _ = v3.SetOpacity2(1.0); }
@@ -314,11 +319,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_CLOSE => {
-            if let Some(h) = super::uninstall() {
-                let mut h = h;
-                h.shutdown();
+            match super::uninstall() {
+                // Re-entered (e.g. during a COM wait): try again from the message loop.
+                None => {
+                    let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                Some(host) => {
+                    if let Some(mut h) = host {
+                        h.shutdown();
+                    }
+                    let _ = DestroyWindow(hwnd);
+                }
             }
-            let _ = DestroyWindow(hwnd);
             LRESULT(0)
         }
         WM_DESTROY => {

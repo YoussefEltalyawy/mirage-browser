@@ -14,8 +14,11 @@ use crate::state::Action;
 const SHIM: &str = include_str!("popup_shim.js");
 const MIN: (i32, i32) = (25, 25);
 const MAX: (i32, i32) = (800, 600);
-const MEASURE: &str = "(() => { const d = document.documentElement, b = document.body; \
-    return [Math.ceil(Math.max(d.scrollWidth, b ? b.scrollWidth : 0)), Math.ceil(Math.max(d.scrollHeight, b ? b.scrollHeight : 0))]; })()";
+const MEASURE: &str = "(() => { const b = document.body, d = document.documentElement; if (!b) return [0, 0]; \
+    const r = b.getBoundingClientRect(), s = getComputedStyle(b); \
+    const w = Math.max(r.width + parseFloat(s.marginLeft) + parseFloat(s.marginRight), b.scrollWidth); \
+    const h = Math.max(r.height + parseFloat(s.marginTop) + parseFloat(s.marginBottom), b.scrollHeight > d.clientHeight ? b.scrollHeight : 0); \
+    return [Math.ceil(w), Math.ceil(h)]; })()";
 
 pub struct Popup {
     pub view: View,
@@ -27,7 +30,9 @@ pub struct Popup {
 
 impl Popup {
     /// Keeps the popup inside the window after resizes.
-    pub fn clamp(&mut self, _content: RECT) {}
+    pub fn clamp(&mut self, scale: f64, client: (i32, i32)) {
+        self.place(scale, client);
+    }
 
     fn place(&mut self, scale: f64, client: (i32, i32)) {
         let (w, h) = ((self.size.0 * scale) as i32, (self.size.1 * scale) as i32);
@@ -39,11 +44,19 @@ impl Popup {
 
 impl Host {
     pub fn open_popup(&mut self, ext_id: &str, x: f64, y: f64) {
-        let toggling = self.popup.as_ref().is_some_and(|p| p.ext == ext_id);
+        let toggling = self.popup.as_ref().map(|p| p.ext.as_str()).or(self.popup_pending.as_ref().map(|p| p.1.as_str())) == Some(ext_id);
         self.close_popup();
         if toggling {
             return;
         }
+        // Keep the page as the extensions' "last focused window" (popups and their background
+        // scripts both ask for the active tab of it); the popup takes focus only when clicked.
+        if let Some(id) = self.visible_tab() {
+            self.focus(Target::Tab(id));
+        }
+        self.popup_seq += 1;
+        let token = self.popup_seq;
+        self.popup_pending = Some((token, ext_id.to_string()));
         let Some(page) = self.ext.get(ext_id).and_then(|e| e.popup.clone()) else { return };
         let Some(env) = self.env.clone() else { return };
         let ext = ext_id.to_string();
@@ -52,7 +65,7 @@ impl Host {
         let target = self.visible_tab().and_then(|id| self.state.tab(id)).map(|t| t.url.clone()).unwrap_or_default();
         let res = view::create(&env, self.hwnd, None, move |res| {
             defer(move |h| match res {
-                Ok(comp) => h.popup_created(comp, ext, url, target, (x, y)),
+                Ok(comp) => h.popup_created(token, comp, ext, url, target, (x, y)),
                 Err(e) => eprintln!("[mirage] popup failed: {e}"),
             })
         });
@@ -61,7 +74,20 @@ impl Host {
         }
     }
 
-    fn popup_created(&mut self, comp: ICoreWebView2CompositionController, ext: String, url: String, target: String, anchor: (f64, f64)) {
+    fn popup_created(&mut self, token: u64, comp: ICoreWebView2CompositionController, ext: String, url: String, target: String, anchor: (f64, f64)) {
+        if self.popup_pending.as_ref().map(|p| p.0) != Some(token) {
+            // Dismissed or replaced while being created.
+            unsafe {
+                if let Ok(ctl) = comp.cast::<ICoreWebView2Controller>() {
+                    let _ = ctl.Close();
+                }
+            }
+            return;
+        }
+        self.popup_pending = None;
+        if let Some(old) = self.popup.take() {
+            old.view.close(&self.popup_layer);
+        }
         let view = match View::new(comp, &self.dcomp, &self.popup_layer, false) {
             Ok(v) => v,
             Err(e) => return eprintln!("[mirage] popup failed: {e}"),
@@ -103,17 +129,23 @@ impl Host {
         let rect = [r.left as f64 / scale, r.top as f64 / scale, (r.right - r.left) as f64 / scale, (r.bottom - r.top) as f64 / scale];
         self.send(json!({ "kind": "popup", "rect": rect }));
         self.commit();
-        // Focus after the shim has captured the page as the "current tab".
+        // Popups change size as their content changes (settings, login): keep following it.
         if first {
-            self.after(80, |h| {
-                if h.popup.is_some() {
-                    h.focus(Target::Popup);
-                }
-            });
+            self.follow_popup_size(p_token(self));
         }
     }
 
+    fn follow_popup_size(&mut self, token: Option<usize>) {
+        self.after(400, move |h| {
+            if let Some(p) = h.popup.as_ref().filter(|p| Some(p as *const _ as usize) == token) {
+                measure(&p.view.core);
+                h.follow_popup_size(token);
+            }
+        });
+    }
+
     pub fn close_popup(&mut self) {
+        self.popup_pending = None;
         if let Some(p) = self.popup.take() {
             p.view.close(&self.popup_layer);
             if self.input.focus == Target::Popup {
@@ -130,6 +162,10 @@ impl Host {
     }
 }
 
+fn p_token(h: &Host) -> Option<usize> {
+    h.popup.as_ref().map(|p| p as *const _ as usize)
+}
+
 fn measure(core: &ICoreWebView2) {
     unsafe {
         let _ = core.ExecuteScript(
@@ -137,7 +173,12 @@ fn measure(core: &ICoreWebView2) {
             &ExecuteScriptCompletedHandler::create(Box::new(|hr, json| {
                 if hr.is_ok() {
                     if let Ok([w, h]) = serde_json::from_str::<[f64; 2]>(&json) {
-                        defer(move |host| host.popup_measured(w, h));
+                        defer(move |host| {
+                            let same = host.popup.as_ref().is_some_and(|p| (p.size.0 - w).abs() < 1.0 && (p.size.1 - h).abs() < 1.0 && p.view.visible);
+                            if !same {
+                                host.popup_measured(w, h);
+                            }
+                        });
                     }
                 }
                 Ok(())

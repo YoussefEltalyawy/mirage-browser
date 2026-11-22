@@ -97,7 +97,7 @@ input:focus-visible {
   inset: 0 auto 0 0;
   z-index: 5;
   width: var(--sidebar-w);
-  transition: transform var(--motion-sidebar) var(--ease), background-color 160ms, box-shadow 160ms;
+  transition: transform var(--motion-sidebar) var(--ease), box-shadow 160ms;
 }
 
 /* Collapsed: the sidebar slides away and the page slides over to fill the space. */

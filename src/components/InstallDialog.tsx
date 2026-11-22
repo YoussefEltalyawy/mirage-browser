@@ -32,14 +32,19 @@ export default function InstallDialog() {
         setToast("Fetching extension…");
       } else {
         setToast(null);
+        if (m.phase === "confirm") shownAt = performance.now();
         setCurrent((prev) => ({ ...prev, ...m }));
       }
     }),
   );
 
+  // The dialog appears seconds after the click; ignore input that was already in flight so a
+  // stray Space/Enter can't grant permissions.
+  let shownAt = 0;
   const answer = (ok: boolean) => {
     const c = current();
     if (!c) return;
+    if (ok && performance.now() - shownAt < 600) return;
     if (c.phase === "error") return setCurrent(null);
     extensionOp("confirm", { id: c.id, ok });
     if (!ok) setCurrent(null);
@@ -78,13 +83,10 @@ export default function InstallDialog() {
                 </ul>
               </Show>
               <div class="dialog-actions">
-                <button class="btn" disabled={current()?.phase === "installing"} onClick={() => answer(false)}>Cancel</button>
-                <button
-                  class="btn primary"
-                  disabled={current()?.phase === "installing"}
-                  ref={(el) => requestAnimationFrame(() => el.focus())}
-                  onClick={() => answer(true)}
-                >
+                <button class="btn" disabled={current()?.phase === "installing"} ref={(el) => requestAnimationFrame(() => el.focus())} onClick={() => answer(false)}>
+                  Cancel
+                </button>
+                <button class="btn primary" disabled={current()?.phase === "installing"} onClick={() => answer(true)}>
                   {current()?.phase === "installing" ? "Adding…" : current()?.update ? "Update" : "Add extension"}
                 </button>
               </div>

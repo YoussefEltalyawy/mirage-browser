@@ -73,13 +73,15 @@ impl View {
         if w <= 0 || h <= 0 {
             return;
         }
-        let resized = (w, h) != (self.rect.right - self.rect.left, self.rect.bottom - self.rect.top);
+        let changed = rect != self.rect;
         self.rect = rect;
         unsafe {
             let _ = self.visual.SetOffsetX2(rect.left as f32);
             let _ = self.visual.SetOffsetY2(rect.top as f32);
-            if resized {
-                let _ = self.ctl.SetBounds(RECT { left: 0, top: 0, right: w, bottom: h });
+            // Bounds carry the real client position too: WebView2 places its own popups
+            // (context menus, <select>, autofill, IME) from them. Mouse input stays view-local.
+            if changed {
+                let _ = self.ctl.SetBounds(rect);
             }
             self.set_clip(w as f32, h as f32, radius);
         }

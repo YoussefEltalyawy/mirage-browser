@@ -5,7 +5,7 @@
 use base64::Engine;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
 pub struct Crx {
@@ -65,7 +65,48 @@ fn fields(mut buf: &[u8]) -> Vec<(u64, &[u8])> {
     out
 }
 
+/// Upper bounds for packages (store extensions are far smaller).
+const MAX_CRX: usize = 200 * 1024 * 1024;
+const MAX_UNPACKED: u64 = 1024 * 1024 * 1024;
+
+/// RSASSA-PKCS1-v1_5 / SHA-256 signature check with the Windows crypto API.
+fn verify_rsa_sha256(spki: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::Cryptography::*;
+    let digest = Sha256::digest(message);
+    unsafe {
+        let mut info: *mut CERT_PUBLIC_KEY_INFO = std::ptr::null_mut();
+        let mut len = 0u32;
+        if CryptDecodeObjectEx(
+            X509_ASN_ENCODING,
+            X509_PUBLIC_KEY_INFO,
+            spki,
+            CRYPT_DECODE_ALLOC_FLAG,
+            None,
+            Some(&mut info as *mut _ as *mut core::ffi::c_void),
+            &mut len,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let mut key = BCRYPT_KEY_HANDLE::default();
+        let imported = CryptImportPublicKeyInfoEx2(X509_ASN_ENCODING, info, CRYPT_IMPORT_PUBLIC_KEY_FLAGS(0), None, &mut key).is_ok();
+        let _ = LocalFree(Some(HLOCAL(info as _)));
+        if !imported {
+            return false;
+        }
+        let pad = BCRYPT_PKCS1_PADDING_INFO { pszAlgId: BCRYPT_SHA256_ALGORITHM };
+        let ok = BCryptVerifySignature(key, Some(&pad as *const _ as *const core::ffi::c_void), &digest, signature, BCRYPT_PAD_PKCS1).is_ok();
+        let _ = BCryptDestroyKey(key);
+        ok
+    }
+}
+
 pub fn parse(bytes: &[u8]) -> Result<Crx, String> {
+    if bytes.len() > MAX_CRX {
+        return Err("package too large".into());
+    }
     if bytes.len() < 12 || &bytes[..4] != b"Cr24" {
         return Err("not a CRX package".into());
     }
@@ -78,19 +119,28 @@ pub fn parse(bytes: &[u8]) -> Result<Crx, String> {
     let zip = bytes[12 + header_len..].to_vec();
     // CrxFileHeader: 2 = sha256_with_rsa proofs, 3 = sha256_with_ecdsa, 10000 = signed_header_data.
     let header_fields = fields(header);
-    let crx_id = header_fields
-        .iter()
-        .find(|(n, _)| *n == 10000)
-        .and_then(|(_, data)| fields(data).into_iter().find(|(n, _)| *n == 1).map(|(_, id)| id.to_vec()))
-        .ok_or("CRX has no signed id")?;
+    let signed_data = header_fields.iter().find(|(n, _)| *n == 10000).map(|(_, d)| *d).ok_or("CRX has no signed data")?;
+    let crx_id = fields(signed_data).into_iter().find(|(n, _)| *n == 1).map(|(_, id)| id.to_vec()).ok_or("CRX has no signed id")?;
     let expected: String = crx_id.iter().flat_map(|b| [b >> 4, b & 0xf]).map(|n| (b'a' + n) as char).collect();
-    // The proof whose key hashes to the signed id is the developer key.
+    // The RSA proof whose key hashes to the signed id is the developer key; its signature must
+    // cover "CRX3 SignedData\0" + len + signed_header_data + archive (the CRX3 format).
+    let mut message = Vec::with_capacity(20 + signed_data.len() + zip.len());
+    message.extend_from_slice(b"CRX3 SignedData\x00");
+    message.extend_from_slice(&(signed_data.len() as u32).to_le_bytes());
+    message.extend_from_slice(signed_data);
+    message.extend_from_slice(&zip);
     let public_key = header_fields
         .iter()
-        .filter(|(n, _)| *n == 2 || *n == 3)
-        .filter_map(|(_, proof)| fields(proof).into_iter().find(|(n, _)| *n == 1).map(|(_, k)| k.to_vec()))
-        .find(|k| id_from_key(k) == expected)
-        .ok_or("CRX key does not match its id")?;
+        .filter(|(n, _)| *n == 2)
+        .filter_map(|(_, proof)| {
+            let f = fields(proof);
+            let key = f.iter().find(|(n, _)| *n == 1)?.1;
+            let sig = f.iter().find(|(n, _)| *n == 2)?.1;
+            (id_from_key(key) == expected).then(|| (key.to_vec(), sig.to_vec()))
+        })
+        .find(|(key, sig)| verify_rsa_sha256(key, &message, sig))
+        .map(|(key, _)| key)
+        .ok_or("CRX signature is invalid")?;
     Ok(Crx { id: expected, public_key, zip })
 }
 
@@ -166,6 +216,7 @@ pub fn icon_data_url(source: Source<'_>, path: &str) -> Option<String> {
 pub fn unpack(crx: &Crx, dest: &Path) -> Result<(), String> {
     let mut a = archive(&crx.zip)?;
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+    let mut total = 0u64;
     for i in 0..a.len() {
         let mut f = a.by_index(i).map_err(|e| e.to_string())?;
         let Some(rel) = f.enclosed_name() else { continue }; // rejects ../ paths
@@ -177,9 +228,20 @@ pub fn unpack(crx: &Crx, dest: &Path) -> Result<(), String> {
         if let Some(parent) = out.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let mut bytes = Vec::with_capacity(f.size() as usize);
-        f.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-        std::fs::write(&out, bytes).map_err(|e| e.to_string())?;
+        // Stream with a hard cap: never trust the sizes an archive declares (zip bombs).
+        let mut file = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            if total > MAX_UNPACKED {
+                return Err("package expands beyond the size limit".into());
+            }
+            file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        }
     }
     let mut m = manifest(&crx.zip)?;
     m["key"] = Value::String(base64::engine::general_purpose::STANDARD.encode(&crx.public_key));
@@ -211,6 +273,11 @@ mod tests {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.shots/ext/ddkjiahejlhfcafbddmgiahcphecmpfh.crx");
         let Ok(bytes) = std::fs::read(p) else { return };
         let crx = parse(&bytes).expect("parse");
+        // Tampering with the archive must break the signature.
+        let mut bad = bytes.clone();
+        let last = bad.len() - 10;
+        bad[last] ^= 0xff;
+        assert!(parse(&bad).is_err());
         assert_eq!(crx.id, "ddkjiahejlhfcafbddmgiahcphecmpfh");
         assert_eq!(id_from_key(&crx.public_key), crx.id);
         let m = manifest(&crx.zip).unwrap();

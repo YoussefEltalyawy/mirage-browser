@@ -23,9 +23,12 @@ fn use_dev_server() -> bool {
     cfg!(debug_assertions) && std::env::var("MIRAGE_UI").map_or(true, |v| v != "embedded")
 }
 
-/// The chrome UI's own origin. Tabs must never load it.
+/// The chrome UI's own origin (exact scheme + host + port). Tabs must never load it.
 pub fn is_app_url(url: &str) -> bool {
-    url.starts_with(UI_ORIGIN) || (cfg!(debug_assertions) && url.starts_with(DEV_URL.trim_end_matches('/')))
+    let Ok(u) = url::Url::parse(url) else { return false };
+    let host = u.host_str();
+    (u.scheme() == "https" && host == Some("mirage.ui") && u.port().is_none())
+        || (cfg!(debug_assertions) && u.scheme() == "http" && host == Some("localhost") && u.port() == Some(1430))
 }
 
 fn take(p: PWSTR) -> String {
