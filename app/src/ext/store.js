@@ -32,6 +32,10 @@
       };
       document.documentElement.appendChild(btn);
     }
+    // The store's own install button only works inside Chrome; hide it to avoid a dead end.
+    for (const b of document.querySelectorAll("button")) {
+      if (b !== btn && /^(Add to Chrome|Remove from Chrome)$/.test((b.textContent || "").trim())) b.style.visibility = "hidden";
+    }
     const done = installed.has(current);
     btn.textContent = done ? "Added to Mirage" : busy ? "Adding…" : "Add to Mirage";
     btn.disabled = done || busy;
@@ -47,14 +51,8 @@
       render();
     });
   }
-  // The store is a single-page app: follow client-side navigations.
-  let last = "";
-  setInterval(() => {
-    if (location.pathname !== last) {
-      last = location.pathname;
-      render();
-    }
-  }, 500);
+  // The store is a single-page app that renders late: keep the button in sync (cheap, store only).
+  setInterval(render, 600);
   addEventListener("DOMContentLoaded", () => {
     post({ mirage: "hello" });
     render();

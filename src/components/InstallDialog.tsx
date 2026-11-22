@@ -28,7 +28,8 @@ export default function InstallDialog() {
       } else if (m.phase === "cancelled") {
         setCurrent(null);
       } else if (m.phase === "loading") {
-        showToast("Fetching extension…");
+        clearTimeout(toastTimer);
+        setToast("Fetching extension…");
       } else {
         setToast(null);
         setCurrent((prev) => ({ ...prev, ...m }));

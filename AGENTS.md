@@ -1,37 +1,40 @@
 # Mirage: agent & developer notes
 
-Fast, minimal, Arc-inspired browser for Windows. Tauri v2 (Rust) + system WebView2. No Electron.
+Fast, minimal, Arc-inspired browser for Windows. A native Rust host (Win32 + DirectComposition) using the system WebView2 (Chromium) in **visual hosting** mode. No Tauri, no Electron.
 
 ## Environment (this machine)
-- Run `source /g/dev/env.sh` first in bash (portable Rust + Node 22 on G:). MSVC Build Tools live in `G:\BuildTools`.
+- Run `source /g/dev/env.sh` first in bash (portable Rust + Node 22 on G:). MSVC Build Tools are in `G:\BuildTools`.
 - Files must use LF line endings (`.gitattributes`). The write tool sometimes produces CRLF, so normalize with `sed -i 's/\r$//' <files>`.
+- Write patch scripts as `.cjs` (package.json is `"type": "module"`).
 
 ## Commands
-- `npx vite` (port 1430) + `cargo run -p mirage` gives the real app in dev. `npm run app:dev` does both.
-- `npm run build`: typecheck + UI bundle. `cargo test -p mirage`: Rust unit tests (state reducer, omnibox).
-- QA (app running with `MIRAGE_CDP_PORT=9333` env so all webviews expose CDP):
-  - `powershell -ExecutionPolicy Bypass -File scripts/shot.ps1 -Out .shots/x.png` captures a native window screenshot, including WebView2 content.
-  - `node scripts/drive.mjs pages|eval "<js>"|act '<Action json>'|key Control+T` drives the UI webview.
-  - `powershell -ExecutionPolicy Bypass -File scripts/mem.ps1` reports the memory of the whole process tree.
-- `npx vite` alone in a normal browser uses the mock backend (`src/ipc.ts`). Add `?demo` for sample tabs.
+- Dev: `npx vite` (port 1430) + `cargo run -p mirage`. Debug builds load the UI from the dev server; set `MIRAGE_UI=embedded` to use the embedded `dist/` instead.
+- Release: `npm run build && cargo build --release -p mirage` gives a single exe with the UI embedded (`app/build.rs` → `assets.rs`).
+- Tests: `cargo test -p mirage` (state reducer, omnibox, CRX parsing, session). `npx tsc --noEmit` for the UI.
+- QA (debug build, `MIRAGE_DATA=G:\Mirage\.shots\qa-data` isolates profile/session/extensions; `MIRAGE_CDP_PORT=9333` exposes CDP for every webview):
+  - `node scripts/drive.mjs pages|eval "<js>"|act '<Action json>'` drives the chrome UI.
+  - `node scripts/click.mjs "<css selector>" [n] [--right]` sends a real OS click on a UI element.
+  - `powershell -ExecutionPolicy Bypass -File scripts/input.ps1 -Click x,y | -Move x,y | -Type text | -Keys "ctrl+t esc" | -Wheel -240 -At x,y` sends real OS input. CDP-injected input bypasses the host's routing and shortcuts, so test those with real input.
+  - `scripts/shot.ps1` (PrintWindow screenshot), `scripts/mem.ps1` (process-tree memory), `scripts/coldstart.ps1` (release cold start).
+- Playwright gotchas: `connectOverCDP` emulates a light colour scheme (drive.mjs resets it with `emulateMedia({colorScheme:null})`) and makes hidden tabs report `visibilityState === "visible"`.
 
 ## Architecture
-- One frameless Mica window (`main`). A full-window transparent `ui` webview (SolidJS chrome) sits beneath N child tab webviews (`tab-<id>`, `Window::add_child`, Tauri `unstable` feature). All share one WebView2 environment, so browser args MUST be identical for every webview (`browser::with_args`).
-- `src-tauri/src/browser.rs`: all state. `Data::reduce(Action) -> Vec<Effect>` is pure and unit-tested. `dispatch` applies effects outside the data lock. Never hold the `data` lock across a Tauri window/webview call (the main thread may need it → deadlock). Webview-creating code must run off the main thread (async commands / `browser::spawn`).
-- `src-tauri/src/webview2.rs`: raw COM (accelerator keys → shortcuts, nav state, favicon, audio, memory target, corner clipping).
-- Rust → UI events: `state` (full snapshot, structural changes), `tab` (single tab metadata), `ui-action`. UI → Rust: `action` command with a tagged `Action`.
-- Layout constants (INSET, SIDEBAR_WIDTH, RADIUS) are duplicated in `browser.rs` and `src/styles.css`. Keep them in sync.
-- Shortcuts are defined in `browser::shortcut` (used while a page has focus) and mirrored in `src/shortcuts.ts` (used while the chrome has focus).
-- Security: the capability `ui` is scoped to the `ui` webview label only. Tab webviews get no IPC permissions.
-- QA runs should set `MIRAGE_SESSION=G:\Mirage\.shots\qa-session.json` (debug builds only) so they never touch the real session at `%APPDATA%\app.mirage.browser\session.json`.
-- Playwright `connectOverCDP` emulates `prefers-color-scheme: light` on attach. Call `page.emulateMedia({ colorScheme: null })` first (drive.mjs does this), or screenshots will show the wrong theme.
+- `app/src/host/`: one window, one DComp visual tree with layers (back to front): pages → chrome UI (transparent webview covering the window) → extension popups.
+  - `window.rs`: frameless but native (WM_NCCALCSIZE/NCHITTEST, snap layouts via HTMAXBUTTON, Mica, DPI, fullscreen, WM_COPYDATA single instance).
+  - `view.rs`: composition-controller WebViews as visuals (AA rounded clip, GPU fade/slide).
+  - `input.rs`: routes mouse input: popup > UI overlays (`regions.overlays`/`modal`) > visible page > UI. Keyboard follows `MoveFocus`.
+  - `tabs.rs`: tab creation and events. `window.open`/`chrome.tabs.create` become real tabs through `SetNewWindow` (opener kept, closing returns to the opener).
+  - `ui.rs`: UI webview in its own profile `mirage-ui` (extensions never touch it) plus the JSON message bridge (`chrome.webview.postMessage` / `PostWebMessageAsJson`).
+- **Threading:** everything is on the UI thread. COM callbacks and wndproc never touch `Host` directly; they `defer(|h| …)` jobs (re-entrancy safe). Other threads use `host::post`.
+- `app/src/state.rs`: pure reducer (`State::reduce(Action) -> Vec<Effect>`), unit-tested. Overlays (command bar, peek) are UI-only now; pages stay live underneath.
+- The UI reports interactive regions (`src/regions.ts`): `[data-drag]` → caption, `[data-max]` → maximize (snap layouts), `[data-overlay]` → takes input over the page, plus a `modal` flag.
+- Layout constants (INSET, SIDEBAR_WIDTH, RADIUS, sidebar motion ms) are duplicated in `state.rs`/`host/mod.rs` and `src/styles.css`. Keep them in sync.
 
-## State model (M2)
-- `src-tauri/src/state.rs` holds the pure reducer: spaces (each with its own active tab), tabs in one global Vec (the sidebar shows a space's pinned tabs, then Today), and the closed-tab stack. Pinned tabs "close" by unloading and resetting to `pinned_url`. New tabs go to the top of Today.
-- `session.rs` writes the whole `State` as JSON, debounced (800ms) on a blocking thread, plus a final save on exit. On restore every tab is `Discarded`. Only the current space's active tab gets a webview, created after `ui_ready`.
-- Playwright `connectOverCDP` also makes hidden tabs report `document.visibilityState === "visible"` while attached. Use raw CDP to check real visibility.
+## Extensions (`app/src/ext/`)
+- Install: on chromewebstore.google.com, `store.js` adds "Add to Mirage". The host downloads the CRX from Google's update service, verifies the CRX3 signed id ↔ key (`crx.rs`), shows a permission dialog, unpacks with `manifest.key` (so the real store id is kept), and calls `ICoreWebView2Profile7::AddBrowserExtension`. The registry is at `<data>/extensions.json`; files are at `<data>/Extensions/<id>/<ver>`.
+- `window.chrome.webview` is enabled per navigation only on the store origin (fingerprinting / safety).
+- Popups (`popup.rs`): a composited default-profile webview anchored under the extensions button, sized to its content. `popup_shim.js` makes `chrome.tabs.query({active, currentWindow})` return the page on screen (WebView2 treats every webview as its own window). The host passes the visible URL in `window.__MIRAGE_TARGET`.
+- Known gaps: extensions without a popup (`action.onClicked`), side panels, badge text.
 
-## M3: hibernation and command bar
-- Hibernation (`State::sweep`, driven every 30s by `browser::start_sweeper`): a hidden tab is suspended (WebView2 TrySuspend) after 2 min and discarded (webview closed) after 15 min. At most `MAX_LIVE` background webviews are kept (LRU). The visible tab and tabs playing audio are exempt. Debug-only overrides for QA: `MIRAGE_SUSPEND_MS`, `MIRAGE_DISCARD_MS`, `MIRAGE_SWEEP_MS`.
-- Command bar (Ctrl+T / Ctrl+K / New Tab): `overlay` state. Native webviews always draw above the UI, so `Effect::Capture` JPEG-snapshots the visible tab and hides it. The snapshot is served to the UI webview only via the `snap://` protocol (`http://snap.localhost/<seq>`). Any committing action closes the overlay and re-shows or switches the tab.
-- `scripts/coldstart.ps1` measures launch → visible window on a release build (`cargo build --release -p mirage --features tauri/custom-protocol`). The window is shown immediately (Mica, transparent UI, no white flash) and the chrome paints about 1.1–1.3s after launch (warm disk), mostly WebView2 environment and renderer startup.
+## DRM
+- WebView2 supports Widevine and PlayReady (incl. SL3000). Encrypted test streams play (verified with Shaka + Widevine/PlayReady test servers).

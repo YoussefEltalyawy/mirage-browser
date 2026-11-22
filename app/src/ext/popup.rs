@@ -48,9 +48,11 @@ impl Host {
         let Some(env) = self.env.clone() else { return };
         let ext = ext_id.to_string();
         let url = format!("chrome-extension://{ext}/{}", page.trim_start_matches('/'));
+        // The page on screen: the popup's "current tab".
+        let target = self.visible_tab().and_then(|id| self.state.tab(id)).map(|t| t.url.clone()).unwrap_or_default();
         let res = view::create(&env, self.hwnd, None, move |res| {
             defer(move |h| match res {
-                Ok(comp) => h.popup_created(comp, ext, url, (x, y)),
+                Ok(comp) => h.popup_created(comp, ext, url, target, (x, y)),
                 Err(e) => eprintln!("[mirage] popup failed: {e}"),
             })
         });
@@ -59,7 +61,7 @@ impl Host {
         }
     }
 
-    fn popup_created(&mut self, comp: ICoreWebView2CompositionController, ext: String, url: String, anchor: (f64, f64)) {
+    fn popup_created(&mut self, comp: ICoreWebView2CompositionController, ext: String, url: String, target: String, anchor: (f64, f64)) {
         let view = match View::new(comp, &self.dcomp, &self.popup_layer, false) {
             Ok(v) => v,
             Err(e) => return eprintln!("[mirage] popup failed: {e}"),
@@ -67,10 +69,20 @@ impl Host {
         if let Err(e) = configure(&view) {
             eprintln!("[mirage] popup configure failed: {e}");
         }
+        // Navigate only once the shim is registered, or the popup's first query could beat it.
+        let shim = format!("window.__MIRAGE_TARGET = {};\n{SHIM}", serde_json::to_string(&target).unwrap_or_default());
+        let core = view.core.clone();
         unsafe {
-            let _ = view.core.Navigate(&HSTRING::from(url));
+            let _ = view.core.AddScriptToExecuteOnDocumentCreated(
+                &HSTRING::from(shim),
+                &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, _| {
+                    let _ = core.Navigate(&HSTRING::from(url));
+                    Ok(())
+                })),
+            );
         }
-        let mut popup = Popup { view, ext, anchor, size: (360.0, 120.0) };
+        // Start tiny so the first measurement reports the content's natural size, not our guess.
+        let mut popup = Popup { view, ext, anchor, size: (MIN.0 as f64, MIN.1 as f64) };
         popup.place(self.scale, self.client);
         popup.view.set_visible(false); // shown once sized, to avoid a flash of the default size
         self.popup = Some(popup);
@@ -140,7 +152,6 @@ fn configure(v: &View) -> windows::core::Result<()> {
         let settings = core.Settings()?;
         settings.SetIsStatusBarEnabled(false)?;
         settings.SetAreDevToolsEnabled(true)?;
-        core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(SHIM), None)?;
         let mut token = 0i64;
         core.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(|wv, _| {

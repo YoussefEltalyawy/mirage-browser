@@ -1,16 +1,18 @@
-// Runs in extension action popups. WebView2 hosts each webview as its own "window" with one
-// tab, so inside a popup chrome.tabs.query({active:true,currentWindow:true}) would return the
-// popup itself. The popup is created without focus, so at load time the last focused window
-// is the page the user is looking at: remember it and answer "current tab" queries with it.
+// Runs in extension action popups. WebView2 hosts every webview as its own one-tab "window",
+// so inside a popup chrome.tabs.query({active:true,currentWindow:true}) would return the popup
+// itself. Mirage passes the URL of the page on screen (window.__MIRAGE_TARGET); "current tab"
+// queries are answered with that tab instead.
 (() => {
-  if (location.protocol !== "chrome-extension:" || !window.chrome || !chrome.tabs) return;
+  if (location.protocol !== "chrome-extension:" || !window.chrome || !chrome.tabs || window.__mirageShim) return;
+  window.__mirageShim = true;
   const tabs = chrome.tabs;
   const query = tabs.query.bind(tabs);
-  const getCurrent = (cb) => (tabs.getCurrent ? tabs.getCurrent(cb) : cb(undefined));
-  const self = new Promise((r) => getCurrent((t) => r(t || null)));
-  const target = Promise.all([query({ active: true, lastFocusedWindow: true }).catch(() => []), self]).then(
-    ([found, me]) => (found || []).find((t) => !me || t.id !== me.id) || null,
-  );
+  const want = String(window.__MIRAGE_TARGET || "").split("#")[0];
+  const self = new Promise((r) => (tabs.getCurrent ? tabs.getCurrent((t) => r(t || null)) : r(null)));
+  const target = Promise.all([query({ active: true }).catch(() => []), self]).then(([all, me]) => {
+    const others = (all || []).filter((t) => !me || t.id !== me.id);
+    return others.find((t) => (t.url || t.pendingUrl || "").split("#")[0] === want) || (others.length === 1 ? others[0] : null);
+  });
 
   tabs.query = function (q, cb) {
     const p = (async () => {
