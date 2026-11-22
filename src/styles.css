@@ -453,6 +453,7 @@ kbd {
 }
 
 .drop-hint {
+  width: 100%;
   height: 34px;
   display: grid;
   place-items: center;
@@ -478,7 +479,7 @@ kbd {
   flex: none;
   display: flex;
   align-items: center;
-  padding: 0 6px;
+  padding: 0 10px;
 }
 
 .divider-line {
@@ -488,10 +489,15 @@ kbd {
 }
 
 .divider-clear {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
   font-size: 11px;
   color: var(--fg-3);
+  background: var(--field);
+  backdrop-filter: none;
   padding: 1px 6px;
-  margin-left: 6px;
   border-radius: 4px;
   opacity: 0;
   transition: opacity 0.12s;
@@ -573,7 +579,7 @@ kbd {
 
 .space-dot.active {
   color: #fff;
-  background: hsl(var(--h) 65% 56%);
+  background: hsl(var(--h) 60% 44%);
 }
 
 .space-add {
@@ -658,4 +664,24 @@ kbd {
 
 .swatch.selected {
   box-shadow: 0 0 0 2px var(--card), 0 0 0 3.5px hsl(var(--h) 65% 56%);
+}
+
+.tab-close[hidden] {
+  display: none;
+}
+
+.tab.dormant .tab-icon {
+  opacity: 0.55;
+}
+
+/* Reserve the drop target height up front so the list doesn't jump mid-drag. */
+.section.armed {
+  min-height: 34px;
+}
+
+@media (prefers-color-scheme: dark) {
+  /* Lifts dark favicons (GitHub, X...) off the dark sidebar without boxing colourful ones. */
+  .tab-icon img {
+    filter: drop-shadow(0 0 0.6px rgba(255, 255, 255, 0.9));
+  }
 }

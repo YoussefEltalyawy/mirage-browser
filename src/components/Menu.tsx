@@ -15,6 +15,7 @@ interface MenuState {
 const [menu, setMenu] = createSignal<MenuState | null>(null);
 
 const MENU_W = 208;
+let last = { x: 0, y: 0 };
 
 /** Opens a context menu. It is clamped to the sidebar, since native tab webviews draw above the UI. */
 export function openMenu(e: MouseEvent, items: MenuItem[]) {
@@ -22,7 +23,13 @@ export function openMenu(e: MouseEvent, items: MenuItem[]) {
   e.stopPropagation();
   const bound = document.querySelector(".sidebar")?.getBoundingClientRect();
   const maxX = (bound?.right ?? window.innerWidth) - MENU_W - 6;
-  setMenu({ x: Math.max(6, Math.min(e.clientX, maxX)), y: e.clientY, items });
+  last = { x: Math.max(6, Math.min(e.clientX, maxX)), y: e.clientY };
+  setMenu({ ...last, items });
+}
+
+/** Replaces the open menu in place (e.g. a confirmation step). */
+export function reopenMenu(items: MenuItem[]) {
+  queueMicrotask(() => setMenu({ ...last, items }));
 }
 
 export const closeMenu = () => setMenu(null);

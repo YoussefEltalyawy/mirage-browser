@@ -191,6 +191,8 @@ impl State {
         }
         let max_id = self.tabs.iter().map(|t| t.id).chain(spaces.iter().copied()).max().unwrap_or(0);
         self.next_id = self.next_id.max(max_id + 1);
+        let excess = self.closed.len().saturating_sub(MAX_CLOSED);
+        self.closed.drain(..excess);
         let tabs = &self.tabs;
         for s in &mut self.spaces {
             s.active = s.active.filter(|a| tabs.iter().any(|t| t.id == *a && t.space == s.id));
@@ -279,9 +281,17 @@ impl State {
     }
 
     fn open(&mut self, url: Url, fx: &mut Vec<Effect>) -> TabId {
+        self.open_at(url, None, fx)
+    }
+
+    /// Opens a Today tab at the top of Today, or right after `after` when that is a Today tab.
+    fn open_at(&mut self, url: Url, after: Option<TabId>, fx: &mut Vec<Effect>) -> TabId {
         let id = self.next_id();
         let space = self.current_space;
-        let at = self.section_index(space, false);
+        let at = after
+            .filter(|a| self.tab(*a).is_some_and(|t| t.space == space && !t.pinned))
+            .and_then(|a| self.index_of(a))
+            .map_or_else(|| self.section_index(space, false), |i| i + 1);
         self.tabs.insert(
             at,
             Tab {
@@ -355,19 +365,25 @@ impl State {
             t.life = Life::Discarded;
             t.loading = false;
             t.audible = false;
-            if let Some(home) = t.pinned_url.clone() {
+            t.can_go_back = false;
+            t.can_go_forward = false;
+            if let Some(home) = t.pinned_url.clone().filter(|h| *h != t.url) {
                 t.url = home;
+                t.title.clear();
             }
         } else {
             self.tabs.retain(|t| t.id != id);
-            self.closed.push(Closed { url: tab.url, title: tab.title, favicon: tab.favicon, space: tab.space });
-            if self.closed.len() > MAX_CLOSED {
-                self.closed.remove(0);
-            }
+            self.remember(tab.clone());
         }
         if was_active {
             self.select_after_removal(tab.space, next, fx);
         }
+    }
+
+    fn remember(&mut self, tab: Tab) {
+        self.closed.push(Closed { url: tab.url, title: tab.title, favicon: tab.favicon, space: tab.space });
+        let excess = self.closed.len().saturating_sub(MAX_CLOSED);
+        self.closed.drain(..excess);
     }
 
     fn step(&mut self, delta: isize, fx: &mut Vec<Effect>) {
@@ -414,9 +430,14 @@ impl State {
         }
     }
 
+    /// Removes tabs in bulk (no neighbour activation) and records them so they can be reopened.
     fn remove_tabs(&mut self, ids: &[TabId], fx: &mut Vec<Effect>) {
-        for t in self.tabs.iter().filter(|t| ids.contains(&t.id) && t.life != Life::Discarded) {
-            fx.push(Effect::Close(t.id));
+        let removed: Vec<Tab> = self.tabs.iter().filter(|t| ids.contains(&t.id)).cloned().collect();
+        for t in removed {
+            if t.life != Life::Discarded {
+                fx.push(Effect::Close(t.id));
+            }
+            self.remember(t);
         }
         self.tabs.retain(|t| !ids.contains(&t.id));
         for s in &mut self.spaces {
@@ -490,7 +511,7 @@ impl State {
             Action::Move { id, before, pinned } => self.place(id, before, pinned),
             Action::Duplicate { id } => {
                 if let Some(url) = self.tab(id).and_then(|t| Url::parse(&t.url).ok()) {
-                    self.open(url, &mut fx);
+                    self.open_at(url, Some(id), &mut fx);
                 }
             }
             Action::ResetPinned { id } => {
@@ -577,7 +598,6 @@ impl State {
                     let ids: Vec<TabId> = self.tabs.iter().filter(|t| t.space == id).map(|t| t.id).collect();
                     self.remove_tabs(&ids, &mut fx);
                     self.spaces.retain(|s| s.id != id);
-                    self.closed.retain(|c| c.space != id);
                 }
             }
             Action::ToggleSidebar => {
@@ -747,6 +767,13 @@ mod tests {
         assert_eq!(fx, vec![Effect::Close(3)]);
         assert_eq!(order(&s), vec![2]);
         assert_eq!(s.active(), None);
+        assert_eq!(s.closed.last().unwrap().url, "https://e1.com/");
+        // Duplicate lands right after its source.
+        s.reduce(Action::NewTab { url: Some("a.com".into()) });
+        s.reduce(Action::NewTab { url: Some("b.com".into()) });
+        let list = order(&s);
+        s.reduce(Action::Duplicate { id: list[2] });
+        assert_eq!(s.tab(order(&s)[3]).unwrap().url, "https://a.com/");
     }
 
     #[test]

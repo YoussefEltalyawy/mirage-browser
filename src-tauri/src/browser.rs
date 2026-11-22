@@ -100,8 +100,27 @@ pub fn update_tab(app: &AppHandle, id: TabId, f: impl FnOnce(&mut Tab) -> bool) 
     let _ = app.emit_to(UI, "tab", tab);
 }
 
+/// What the chrome needs: everything except bulky reopen data (favicons of closed tabs).
+fn ui_snapshot(s: &State) -> serde_json::Value {
+    let closed: Vec<_> = s
+        .closed
+        .iter()
+        .rev()
+        .take(10)
+        .map(|c| serde_json::json!({ "url": c.url, "title": c.title, "space": c.space }))
+        .collect();
+    serde_json::json!({
+        "spaces": s.spaces,
+        "currentSpace": s.current_space,
+        "tabs": s.tabs,
+        "sidebarCollapsed": s.sidebar_collapsed,
+        "peek": s.peek,
+        "closed": closed,
+    })
+}
+
 pub fn emit_state(app: &AppHandle) {
-    let snapshot = app.state::<Browser>().state().clone();
+    let snapshot = ui_snapshot(&app.state::<Browser>().state());
     let _ = app.emit_to(UI, "state", snapshot);
 }
 
@@ -113,6 +132,18 @@ pub fn spawn(app: &AppHandle, action: Action) {
 pub async fn dispatch(app: AppHandle, action: Action) {
     let b = app.state::<Browser>();
     let _op = b.op.lock().await;
+    let persist = !matches!(
+        action,
+        Action::Peek { .. }
+            | Action::FocusOmnibox
+            | Action::FocusContent
+            | Action::CommandBar
+            | Action::NewTab { url: None }
+            | Action::Back
+            | Action::Forward
+            | Action::Reload
+            | Action::Stop
+    );
     let effects = b.state().reduce(action);
     // UI actions go last so the chrome already has the new state (e.g. revealed sidebar) when it reacts.
     let (ui, rest): (Vec<_>, Vec<_>) = effects.into_iter().partition(|e| matches!(e, Effect::Ui(..)));
@@ -121,7 +152,9 @@ pub async fn dispatch(app: AppHandle, action: Action) {
     }
     // Some actions (pin, reorder, rename) only change state; always sync and persist.
     emit_state(&app);
-    b.dirty();
+    if persist {
+        b.dirty();
+    }
     for e in ui {
         apply(&app, e);
     }
@@ -133,6 +166,10 @@ fn apply(app: &AppHandle, effect: Effect) {
         Effect::Create(id, url) => {
             if let Err(e) = create_tab(app, id, url) {
                 eprintln!("[mirage] failed to create tab {id}: {e}");
+                if let Some(t) = app.state::<Browser>().state().tab_mut(id) {
+                    t.life = crate::state::Life::Discarded;
+                    t.loading = false;
+                }
             }
         }
         Effect::Show(id) => {
@@ -262,8 +299,8 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Action> {
 }
 
 #[tauri::command]
-pub fn get_state(browser: tauri::State<'_, Browser>) -> State {
-    browser.state().clone()
+pub fn get_state(browser: tauri::State<'_, Browser>) -> serde_json::Value {
+    ui_snapshot(&browser.state())
 }
 
 /// Called once the chrome has painted: show the window, then restore the visible tab.

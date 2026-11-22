@@ -29,3 +29,4 @@ Fast, minimal, Arc-inspired browser for Windows. Tauri v2 (Rust) + system WebVie
 ## State model (M2)
 - `src-tauri/src/state.rs` holds the pure reducer: spaces (each with its own active tab), tabs in one global Vec (the sidebar shows a space's pinned tabs, then Today), and the closed-tab stack. Pinned tabs "close" by unloading and resetting to `pinned_url`. New tabs go to the top of Today.
 - `session.rs` writes the whole `State` as JSON, debounced (800ms) on a blocking thread, plus a final save on exit. On restore every tab is `Discarded`. Only the current space's active tab gets a webview, created after `ui_ready`.
+- Playwright `connectOverCDP` also makes hidden tabs report `document.visibilityState === "visible"` while attached. Use raw CDP to check real visibility.

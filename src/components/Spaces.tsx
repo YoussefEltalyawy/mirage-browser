@@ -2,15 +2,21 @@ import { createSignal, For, Show } from "solid-js";
 import { act, type Space } from "../ipc";
 import { currentSpace, state } from "../store";
 import { IconPlus } from "./icons";
-import { openMenu, closeMenu, type MenuItem } from "./Menu";
+import { openMenu, closeMenu, reopenMenu, type MenuItem } from "./Menu";
 
 const HUES = [262, 200, 152, 24, 340, 46, 0, 180];
 
 const [renaming, setRenaming] = createSignal<number | null>(null);
 
+function startRename(s: Space) {
+  if (s.id !== state.currentSpace) act({ type: "switchSpace", id: s.id });
+  setRenaming(s.id);
+}
+
 function spaceMenu(s: Space): MenuItem[] {
+  const count = state.tabs.filter((t) => t.space === s.id).length;
   return [
-    { label: "Rename", onSelect: () => setRenaming(s.id) },
+    { label: "Rename", onSelect: () => startRename(s) },
     {
       custom: () => (
         <div class="swatches">
@@ -33,20 +39,52 @@ function spaceMenu(s: Space): MenuItem[] {
     },
     { separator: true },
     {
-      label: "Delete space",
+      label: "Delete space…",
       danger: true,
       disabled: state.spaces.length < 2,
-      onSelect: () => act({ type: "deleteSpace", id: s.id }),
+      onSelect: () =>
+        reopenMenu([
+          { heading: `Delete “${s.name}”${count ? ` and its ${count} tab${count > 1 ? "s" : ""}` : ""}?` },
+          { label: "Delete", danger: true, onSelect: () => act({ type: "deleteSpace", id: s.id }) },
+          { label: "Cancel", onSelect: () => {} },
+        ]),
     },
   ];
 }
 
+function RenameInput(p: { space: Space }) {
+  // Captured once: the current space may change while editing (e.g. Ctrl+Shift+2).
+  const id = p.space.id;
+  const original = p.space.name;
+  let cancelled = false;
+  const finish = (value: string) => {
+    if (renaming() !== id) return;
+    setRenaming(null);
+    const name = value.trim();
+    if (!cancelled && name && name !== original && state.spaces.some((s) => s.id === id)) {
+      act({ type: "updateSpace", id, name });
+    }
+  };
+  return (
+    <input
+      class="space-input"
+      value={original}
+      maxLength={40}
+      ref={(el) => requestAnimationFrame(() => (el.focus(), el.select()))}
+      onBlur={(e) => finish(e.currentTarget.value)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+        if (e.key === "Escape") {
+          cancelled = true;
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
+}
+
 /** Current space name above the tab list; double-click or "Rename" edits it inline. */
 export function SpaceHeader() {
-  const commit = (s: Space, value: string) => {
-    setRenaming(null);
-    if (value.trim() && value.trim() !== s.name) act({ type: "updateSpace", id: s.id, name: value });
-  };
   return (
     <Show when={currentSpace()}>
       {(s) => (
@@ -55,17 +93,7 @@ export function SpaceHeader() {
             when={renaming() === s().id}
             fallback={<span class="space-name" onDblClick={() => setRenaming(s().id)}>{s().name}</span>}
           >
-            <input
-              class="space-input"
-              value={s().name}
-              maxLength={40}
-              ref={(el) => requestAnimationFrame(() => (el.focus(), el.select()))}
-              onBlur={(e) => commit(s(), e.currentTarget.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") e.currentTarget.blur();
-                if (e.key === "Escape") setRenaming(null);
-              }}
-            />
+            <RenameInput space={s()} />
           </Show>
         </div>
       )}
@@ -83,8 +111,9 @@ export function SpaceBar() {
             class="space-dot"
             classList={{ active: s.id === state.currentSpace }}
             style={{ "--h": s.hue }}
-            title={`${s.name}  (Ctrl+Shift+${i() + 1})`}
+            title={i() < 9 ? `${s.name}  (Ctrl+Shift+${i() + 1})` : s.name}
             onClick={() => act({ type: "switchSpace", id: s.id })}
+            onDblClick={() => startRename(s)}
             onContextMenu={(e) => openMenu(e, spaceMenu(s))}
           >
             {s.name.trim().charAt(0).toUpperCase()}

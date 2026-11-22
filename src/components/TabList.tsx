@@ -43,8 +43,22 @@ const [drop, setDrop] = createSignal<Drop | null>(null);
 
 function computeDrop(x: number, y: number, list: HTMLElement): Drop | null {
   const el = document.elementFromPoint(x, y);
-  const section = el?.closest<HTMLElement>("[data-section]");
-  if (!section) return null;
+  let section = el?.closest<HTMLElement>("[data-section]");
+  if (!section) {
+    // Outside a section (divider, New Tab row, empty space below): pick by position.
+    if (!el?.closest(".sidebar")) return null;
+    const divider = list.querySelector(".divider")!.getBoundingClientRect();
+    section = list.querySelector<HTMLElement>(`[data-section="${y < divider.top ? "pinned" : "today"}"]`)!;
+    if (y >= divider.top) {
+      const rows = section.querySelectorAll<HTMLElement>("[data-tab-id]");
+      const first = rows[0]?.getBoundingClientRect();
+      if (first && y < first.top) {
+        const top = list.getBoundingClientRect().top - list.scrollTop;
+        return { before: Number(rows[0].dataset.tabId), pinned: false, y: first.top - top - 1 };
+      }
+      y = Infinity;
+    }
+  }
   const pinned = section.dataset.section === "pinned";
   const top = list.getBoundingClientRect().top - list.scrollTop;
   const rows = [...section.querySelectorAll<HTMLElement>("[data-tab-id]")];
@@ -62,7 +76,6 @@ function TabRow(p: { tab: Tab; list: () => HTMLElement }) {
 
   const onPointerDown = (e: PointerEvent) => {
     if (e.button !== 0 || (e.target as HTMLElement).closest(".tab-close")) return;
-    act({ type: "activate", id: p.tab.id });
     const row = e.currentTarget as HTMLElement;
     const start = { x: e.clientX, y: e.clientY };
     row.setPointerCapture(e.pointerId);
@@ -73,12 +86,15 @@ function TabRow(p: { tab: Tab; list: () => HTMLElement }) {
       }
       setDrop(computeDrop(ev.clientX, ev.clientY, p.list()));
     };
-    const up = () => {
+    const up = (ev: PointerEvent) => {
       row.removeEventListener("pointermove", move);
       row.removeEventListener("pointerup", up);
       row.removeEventListener("pointercancel", up);
+      row.removeEventListener("lostpointercapture", up);
       const d = drop();
-      if (dragging() != null && d && d.before !== p.tab.id) {
+      if (dragging() == null) {
+        if (ev.type === "pointerup") act({ type: "activate", id: p.tab.id });
+      } else if (d && d.before !== p.tab.id) {
         act({ type: "move", id: p.tab.id, before: d.before, pinned: d.pinned });
       }
       setDragging(null);
@@ -87,6 +103,7 @@ function TabRow(p: { tab: Tab; list: () => HTMLElement }) {
     row.addEventListener("pointermove", move);
     row.addEventListener("pointerup", up);
     row.addEventListener("pointercancel", up);
+    row.addEventListener("lostpointercapture", up);
   };
 
   return (
@@ -113,6 +130,7 @@ function TabRow(p: { tab: Tab; list: () => HTMLElement }) {
       </Show>
       <button
         class="tab-close"
+        hidden={p.tab.pinned && p.tab.life === "discarded"}
         title={p.tab.pinned ? "Unload tab" : "Close tab"}
         onClick={() => act({ type: "closeTab", id: p.tab.id })}
       >
@@ -127,7 +145,7 @@ export default function TabList() {
   const getList = () => list;
   return (
     <div class="tabs" role="tablist" ref={list}>
-      <div class="section" data-section="pinned" classList={{ empty: pinnedTabs().length === 0 }}>
+      <div class="section" data-section="pinned" classList={{ empty: pinnedTabs().length === 0, armed: pinnedTabs().length === 0 && dragging() != null }}>
         <For each={pinnedTabs()}>{(tab) => <TabRow tab={tab} list={getList} />}</For>
         <Show when={pinnedTabs().length === 0 && dragging() != null}>
           <div class="drop-hint">Drop here to pin</div>
@@ -148,7 +166,9 @@ export default function TabList() {
       <div class="section" data-section="today">
         <For each={todayTabs()}>{(tab) => <TabRow tab={tab} list={getList} />}</For>
       </div>
-      <Show when={drop()}>{(d) => <div class="drop-line" style={{ top: `${d().y}px` }} />}</Show>
+      <Show when={drop() && !(drop()!.pinned && pinnedTabs().length === 0)}>
+        <div class="drop-line" style={{ top: `${drop()!.y}px` }} />
+      </Show>
     </div>
   );
 }
