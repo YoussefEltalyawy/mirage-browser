@@ -4,7 +4,7 @@
 use base64::Engine;
 use tauri::{AppHandle, PhysicalSize, Webview};
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, DocumentTitleChangedEventHandler, FaviconChangedEventHandler,
+    AcceleratorKeyPressedEventHandler, CapturePreviewCompletedHandler, TrySuspendCompletedHandler, DocumentTitleChangedEventHandler, FaviconChangedEventHandler,
     GetFaviconCompletedHandler, HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
     Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, SourceChangedEventHandler,
@@ -12,7 +12,8 @@ use webview2_com::{
 use windows::core::{Interface, BOOL, PWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
-use windows::Win32::System::Com::IStream;
+use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 
 use crate::browser::{self, Nav, TabId};
@@ -280,4 +281,53 @@ pub fn round_corners(webview: &Webview, size: PhysicalSize<i32>, radius: i32) {
         SetWindowRgn(hwnd, Some(rgn), true);
         Ok(())
     });
+}
+
+/// Freezes a hidden tab's page. WebView2 refuses (harmlessly) if it is visible or playing media,
+/// and resumes it automatically when it becomes visible again.
+pub fn try_suspend(webview: &Webview) {
+    with_core(webview, |_, core| unsafe {
+        core.cast::<ICoreWebView2_3>()?
+            .TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))))
+    });
+}
+
+/// Captures the tab as JPEG for the command bar backdrop. `done` gets empty bytes on failure.
+pub fn capture(webview: &Webview, done: impl FnOnce(Vec<u8>) + Send + 'static) {
+    let _ = webview.with_webview(move |pw| unsafe {
+        let run = || -> windows::core::Result<()> {
+            let core = pw.controller().CoreWebView2()?;
+            let stream = CreateStreamOnHGlobal(Default::default(), true)?;
+            let s = stream.clone();
+            let mut done = Some(done);
+            core.CapturePreview(
+                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+                &stream,
+                &CapturePreviewCompletedHandler::create(Box::new(move |hr| {
+                    let bytes = if hr.is_ok() && s.Seek(0, STREAM_SEEK_SET, None).is_ok() { read_all(&s) } else { Vec::new() };
+                    if let Some(done) = done.take() {
+                        done(bytes);
+                    }
+                    Ok(())
+                })),
+            )
+        };
+        if let Err(e) = run() {
+            eprintln!("[mirage] capture failed: {e}");
+        }
+    });
+}
+
+fn read_all(stream: &IStream) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        let mut read = 0u32;
+        let hr = unsafe { stream.Read(chunk.as_mut_ptr().cast(), chunk.len() as u32, Some(&mut read)) };
+        if hr.is_err() || read == 0 {
+            break;
+        }
+        out.extend_from_slice(&chunk[..read as usize]);
+    }
+    out
 }

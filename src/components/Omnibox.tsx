@@ -26,7 +26,7 @@ export default function Omnibox() {
     input.select();
   };
 
-  const off = backend.onUiAction((a) => open(a === "new-tab" || !activeTab()));
+  const off = backend.onUiAction((a) => a === "focus-omnibox" && open(!activeTab()));
   onCleanup(() => void off.then((f) => f()));
 
   const submit = (e: Event) => {

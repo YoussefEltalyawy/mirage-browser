@@ -14,6 +14,8 @@ pub const INSET: f64 = 8.0;
 pub const SIDEBAR_WIDTH: f64 = 248.0;
 pub const RADIUS: f64 = 8.0;
 const MAX_CLOSED: usize = 25;
+/// Background tabs with a webview beyond this count are discarded, least recently used first.
+pub const MAX_LIVE: usize = 8;
 const HUES: [u16; 6] = [262, 200, 152, 24, 340, 46];
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -89,6 +91,9 @@ pub struct State {
     pub sidebar_collapsed: bool,
     #[serde(skip)]
     pub peek: bool,
+    /// Command bar is open: the visible tab is hidden behind a snapshot.
+    #[serde(skip)]
+    pub overlay: bool,
     #[serde(default)]
     pub closed: Vec<Closed>,
 }
@@ -102,6 +107,7 @@ impl Default for State {
             next_id: 2,
             sidebar_collapsed: false,
             peek: false,
+            overlay: false,
             closed: Vec::new(),
         }
     }
@@ -140,6 +146,9 @@ pub enum Action {
     FocusOmnibox,
     FocusContent,
     CommandBar,
+    CloseOverlay,
+    /// Hibernation pass (sent by a timer): suspend, then discard, idle background tabs.
+    Sweep { now: u64, suspend_after: u64, discard_after: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,6 +168,10 @@ pub enum Effect {
     Navigate(TabId, Url),
     Nav(TabId, Nav),
     Focus(TabId),
+    /// Freeze a hidden tab's page (WebView2 TrySuspend).
+    Suspend(TabId),
+    /// Snapshot the visible tab for the command bar backdrop, then hide it.
+    Capture(TabId),
     Relayout,
     /// UI-only action, forwarded to the chrome webview (focusing it first).
     Ui(&'static str),
@@ -448,17 +461,52 @@ impl State {
     pub fn reduce(&mut self, action: Action) -> Vec<Effect> {
         let mut fx = Vec::new();
         match action {
+            Action::NewTab { url: None } | Action::CommandBar => {
+                if !self.overlay {
+                    self.overlay = true;
+                    if let Some(id) = self.active_live() {
+                        fx.push(Effect::Capture(id));
+                    }
+                }
+                fx.push(Effect::Ui("command-bar"));
+                return fx;
+            }
+            Action::Peek { on } => {
+                self.set_peek(on, &mut fx);
+                return fx;
+            }
+            Action::Sweep { now, suspend_after, discard_after } => return self.sweep(now, suspend_after, discard_after),
+            _ => {}
+        }
+        // Anything else is a commit: it closes the command bar. If the visible tab didn't
+        // change, bring it back from behind the snapshot.
+        let was_overlay = std::mem::take(&mut self.overlay);
+        let prev = self.active();
+        self.reduce_inner(action, &mut fx);
+        if was_overlay && self.active() == prev {
+            if let Some(id) = self.active_live() {
+                if !fx.contains(&Effect::Show(id)) {
+                    fx.push(Effect::Show(id));
+                }
+            }
+        }
+        fx
+    }
+
+    fn reduce_inner(&mut self, action: Action, fx: &mut Vec<Effect>) {
+        match action {
             Action::NewTab { url: Some(input) } if !input.trim().is_empty() => {
-                self.set_peek(false, &mut fx);
-                self.open(omnibox::resolve(&input), &mut fx);
+                self.set_peek(false, fx);
+                self.open(omnibox::resolve(&input), fx);
             }
-            Action::NewTab { .. } | Action::CommandBar => {
-                self.set_peek(true, &mut fx);
-                fx.push(Effect::Ui("new-tab"));
-            }
+            Action::NewTab { .. }
+            | Action::CommandBar
+            | Action::CloseOverlay
+            | Action::Peek { .. }
+            | Action::Sweep { .. } => {}
             Action::Navigate { input } if input.trim().is_empty() => {}
             Action::Navigate { input } => {
-                self.set_peek(false, &mut fx);
+                self.set_peek(false, fx);
                 let url = omnibox::resolve(&input);
                 match self.active_live() {
                     Some(id) => {
@@ -468,14 +516,14 @@ impl State {
                         fx.push(Effect::Navigate(id, url));
                     }
                     None => {
-                        self.open(url, &mut fx);
+                        self.open(url, fx);
                     }
                 }
             }
-            Action::Activate { id } => self.activate(id, &mut fx),
+            Action::Activate { id } => self.activate(id, fx),
             Action::CloseTab { id } => {
                 if let Some(id) = id.or(self.active()) {
-                    self.close(id, &mut fx);
+                    self.close(id, fx);
                 }
             }
             Action::SelectIndex { .. } | Action::SelectLast => {
@@ -485,11 +533,11 @@ impl State {
                     _ => list.last(),
                 };
                 if let Some(&id) = id {
-                    self.activate(id, &mut fx);
+                    self.activate(id, fx);
                 }
             }
-            Action::NextTab => self.step(1, &mut fx),
-            Action::PrevTab => self.step(-1, &mut fx),
+            Action::NextTab => self.step(1, fx),
+            Action::PrevTab => self.step(-1, fx),
             Action::Back | Action::Forward | Action::Reload | Action::Stop => {
                 if let Some(id) = self.active_live() {
                     let nav = match action {
@@ -511,7 +559,7 @@ impl State {
             Action::Move { id, before, pinned } => self.place(id, before, pinned),
             Action::Duplicate { id } => {
                 if let Some(url) = self.tab(id).and_then(|t| Url::parse(&t.url).ok()) {
-                    self.open_at(url, Some(id), &mut fx);
+                    self.open_at(url, Some(id), fx);
                 }
             }
             Action::ResetPinned { id } => {
@@ -543,18 +591,18 @@ impl State {
                     let at = self.section_index(space, false);
                     self.tabs.insert(at, tab);
                     if was_active {
-                        self.select_after_removal(old, next, &mut fx);
+                        self.select_after_removal(old, next, fx);
                     }
                 }
             }
             Action::ReopenClosed => {
                 if let Some(c) = self.closed.pop() {
                     if self.spaces.iter().any(|s| s.id == c.space) && c.space != self.current_space {
-                        self.hide_active(&mut fx);
+                        self.hide_active(fx);
                         self.current_space = c.space;
                     }
                     let url = Url::parse(&c.url).unwrap_or_else(|_| omnibox::resolve(&c.url));
-                    let id = self.open(url, &mut fx);
+                    let id = self.open(url, fx);
                     if let Some(t) = self.tab_mut(id) {
                         t.title = c.title;
                         t.favicon = c.favicon;
@@ -564,19 +612,19 @@ impl State {
             Action::ClearToday => {
                 let space = self.current_space;
                 let ids: Vec<TabId> = self.tabs.iter().filter(|t| t.space == space && !t.pinned).map(|t| t.id).collect();
-                self.remove_tabs(&ids, &mut fx);
+                self.remove_tabs(&ids, fx);
             }
             Action::NewSpace { name } => {
                 let id = self.next_id();
                 let hue = HUES[self.spaces.len() % HUES.len()];
                 let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("Space {}", self.spaces.len() + 1));
                 self.spaces.push(Space { id, name, hue, active: None });
-                self.switch_space(id, &mut fx);
+                self.switch_space(id, fx);
             }
-            Action::SwitchSpace { id } => self.switch_space(id, &mut fx),
+            Action::SwitchSpace { id } => self.switch_space(id, fx),
             Action::SwitchSpaceIndex { index } => {
                 if let Some(id) = self.spaces.get(index).map(|s| s.id) {
-                    self.switch_space(id, &mut fx);
+                    self.switch_space(id, fx);
                 }
             }
             Action::UpdateSpace { id, name, hue } => {
@@ -593,10 +641,10 @@ impl State {
                 if self.spaces.len() > 1 && self.spaces.iter().any(|s| s.id == id) {
                     if id == self.current_space {
                         let other = self.spaces.iter().find(|s| s.id != id).expect("another space").id;
-                        self.switch_space(other, &mut fx);
+                        self.switch_space(other, fx);
                     }
                     let ids: Vec<TabId> = self.tabs.iter().filter(|t| t.space == id).map(|t| t.id).collect();
-                    self.remove_tabs(&ids, &mut fx);
+                    self.remove_tabs(&ids, fx);
                     self.spaces.retain(|s| s.id != id);
                 }
             }
@@ -605,15 +653,51 @@ impl State {
                 self.peek = false;
                 fx.push(Effect::Relayout);
             }
-            Action::Peek { on } => self.set_peek(on, &mut fx),
             Action::FocusOmnibox => {
-                self.set_peek(true, &mut fx);
+                self.set_peek(true, fx);
                 fx.push(Effect::Ui("focus-omnibox"));
             }
             Action::FocusContent => {
-                self.set_peek(false, &mut fx);
+                self.set_peek(false, fx);
                 if let Some(id) = self.active_live() {
                     fx.push(Effect::Focus(id));
+                }
+            }
+        }
+    }
+
+    /// Hibernation tiers for background tabs (never the visible one, never one playing audio):
+    /// hidden → suspended after `suspend_after` ms → discarded after `discard_after` ms.
+    /// Also caps how many background webviews may stay alive.
+    fn sweep(&mut self, now: u64, suspend_after: u64, discard_after: u64) -> Vec<Effect> {
+        let mut fx = Vec::new();
+        let visible = self.active();
+        let mut alive: Vec<(u64, TabId)> = Vec::new();
+        for t in &mut self.tabs {
+            if Some(t.id) == visible || t.life == Life::Discarded || t.audible {
+                continue;
+            }
+            let idle = now.saturating_sub(t.last_active);
+            if idle >= discard_after {
+                fx.push(Effect::Close(t.id));
+                t.life = Life::Discarded;
+                t.loading = false;
+            } else {
+                if idle >= suspend_after && t.life == Life::Live {
+                    fx.push(Effect::Suspend(t.id));
+                    t.life = Life::Suspended;
+                }
+                alive.push((t.last_active, t.id));
+            }
+        }
+        if alive.len() > MAX_LIVE {
+            alive.sort_unstable();
+            for &(_, id) in &alive[..alive.len() - MAX_LIVE] {
+                if let Some(t) = self.tab_mut(id) {
+                    t.life = Life::Discarded;
+                    t.loading = false;
+                    fx.retain(|e| *e != Effect::Suspend(id));
+                    fx.push(Effect::Close(id));
                 }
             }
         }
@@ -780,11 +864,65 @@ mod tests {
     fn keyboard_reveal_peeks_collapsed_sidebar() {
         let mut s = with(1);
         s.reduce(Action::ToggleSidebar);
-        let fx = s.reduce(Action::NewTab { url: None });
+        let fx = s.reduce(Action::FocusOmnibox);
         assert!(s.peek);
-        assert_eq!(fx, vec![Effect::Relayout, Effect::Ui("new-tab")]);
+        assert_eq!(fx, vec![Effect::Relayout, Effect::Ui("focus-omnibox")]);
         s.reduce(Action::NewTab { url: Some("a.com".into()) });
         assert!(!s.peek);
+    }
+
+    #[test]
+    fn command_bar_hides_behind_snapshot_and_commits_restore() {
+        let mut s = with(2); // [3, 2], active 3
+        let fx = s.reduce(Action::CommandBar);
+        assert_eq!(fx, vec![Effect::Capture(3), Effect::Ui("command-bar")]);
+        assert!(s.overlay);
+        // Re-opening while open doesn't capture again.
+        assert_eq!(s.reduce(Action::NewTab { url: None }), vec![Effect::Ui("command-bar")]);
+        // Dismiss: the same tab comes back.
+        assert_eq!(s.reduce(Action::CloseOverlay), vec![Effect::Show(3)]);
+        assert!(!s.overlay);
+        // Committing a switch shows the target instead.
+        s.reduce(Action::CommandBar);
+        let fx = s.reduce(Action::Activate { id: 2 });
+        assert_eq!(fx, vec![Effect::Hide(3), Effect::Show(2)]);
+        // Re-activating the same tab still restores it.
+        s.reduce(Action::CommandBar);
+        assert_eq!(s.reduce(Action::Activate { id: 2 }), vec![Effect::Show(2)]);
+    }
+
+    #[test]
+    fn sweep_suspends_then_discards_idle_background_tabs() {
+        let mut s = with(3); // [4, 3, 2], active 4
+        let t0 = now_ms();
+        for t in &mut s.tabs {
+            t.last_active = t0;
+        }
+        s.tab_mut(3).unwrap().audible = true;
+        let sweep = |s: &mut State, dt| s.reduce(Action::Sweep { now: t0 + dt, suspend_after: 100, discard_after: 1000 });
+        assert!(sweep(&mut s, 50).is_empty());
+        assert_eq!(sweep(&mut s, 150), vec![Effect::Suspend(2)]);
+        assert_eq!(s.tab(2).unwrap().life, Life::Suspended);
+        assert!(sweep(&mut s, 500).is_empty(), "already suspended; audible tab exempt");
+        assert_eq!(sweep(&mut s, 1500), vec![Effect::Close(2)]);
+        assert_eq!(s.tab(2).unwrap().life, Life::Discarded);
+        assert_eq!(s.tab(4).unwrap().life, Life::Live, "visible tab untouched");
+        // A suspended tab is shown again when activated.
+        let fx = s.reduce(Action::Activate { id: 2 });
+        assert!(matches!(fx[..], [Effect::Hide(4), Effect::Create(2, _)]));
+    }
+
+    #[test]
+    fn sweep_caps_live_background_tabs() {
+        let mut s = with(MAX_LIVE + 3);
+        for (i, t) in s.tabs.iter_mut().enumerate() {
+            t.last_active = 1000 + i as u64;
+        }
+        let fx = s.reduce(Action::Sweep { now: 2000, suspend_after: u64::MAX, discard_after: u64::MAX });
+        let closed = fx.iter().filter(|e| matches!(e, Effect::Close(_))).count();
+        assert_eq!(closed, 2); // MAX_LIVE + 2 background tabs -> 2 over the cap
+        let live = s.tabs.iter().filter(|t| t.life != Life::Discarded).count();
+        assert_eq!(live, MAX_LIVE + 1); // + the visible tab
     }
 
     #[test]

@@ -1,0 +1,201 @@
+import { createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
+import { listen } from "@tauri-apps/api/event";
+import { act, backend, isTauri, type Action, type Tab } from "../ipc";
+import { activeTab, currentSpace, state } from "../store";
+import { IconGlobe, IconPlus, IconSearch } from "./icons";
+
+interface Item {
+  key: string;
+  title: string;
+  subtitle?: string;
+  kind: "open" | "tab" | "closed" | "command";
+  icon?: JSX.Element;
+  run: () => void;
+}
+
+const run = (a: Action) => () => void act(a);
+
+const looksLikeUrl = (q: string) =>
+  /^[a-z][\w+.-]*:\/\//i.test(q) || /^(localhost|\[[\da-f:]+\])(:\d+)?(\/|$)/i.test(q) || /^[^\s/]+\.[^\s/.]{2,}(\/\S*)?$/.test(q);
+
+/** Case-insensitive score: contiguous match beats word-prefix beats subsequence. 0 = no match. */
+function score(text: string, q: string, fuzzy = false): number {
+  const t = text.toLowerCase();
+  const i = t.indexOf(q);
+  if (i === 0) return 100;
+  if (i > 0) return /[\s/.\-_|:]/.test(t[i - 1]) ? 80 : 60;
+  if (!fuzzy) return 0;
+  let j = 0;
+  for (const c of t) if (c === q[j] && ++j === q.length) return 20;
+  return 0;
+}
+
+function host(url: string) {
+  try {
+    return new URL(url).host.replace(/^www\./, "");
+  } catch {
+    return url;
+  }
+}
+
+const TabIcon = (p: { tab?: Tab; favicon?: string | null }) => {
+  const src = () => p.tab?.favicon ?? p.favicon;
+  return <Show when={src()} fallback={<IconGlobe />}><img src={src()!} alt="" width="16" height="16" /></Show>;
+};
+
+function commands(): Item[] {
+  const t = activeTab();
+  const c = (key: string, title: string, a: Action, subtitle?: string): Item => ({ key, title, subtitle, kind: "command", run: run(a) });
+  return [
+    ...(t ? [c("pin", t.pinned ? "Unpin tab" : "Pin tab", { type: "togglePin", id: t.id }, "Ctrl+D"),
+             c("dup", "Duplicate tab", { type: "duplicate", id: t.id }),
+             c("close", "Close tab", { type: "closeTab", id: t.id }, "Ctrl+W"),
+             c("reload", "Reload", { type: "reload" }, "Ctrl+R"),
+             { key: "copy", title: "Copy URL", kind: "command" as const, run: () => void navigator.clipboard.writeText(t.url).then(() => act({ type: "closeOverlay" })) }]
+        : []),
+    c("reopen", "Reopen closed tab", { type: "reopenClosed" }, "Ctrl+Shift+T"),
+    c("sidebar", "Toggle sidebar", { type: "toggleSidebar" }, "Ctrl+S"),
+    c("clear", "Clear Today tabs", { type: "clearToday" }),
+    c("space", "New space", { type: "newSpace" }),
+    ...state.spaces
+      .filter((s) => s.id !== state.currentSpace)
+      .map((s, i) => c(`sp${s.id}`, `Switch to ${s.name}`, { type: "switchSpace", id: s.id }, `Space ${i + 1}`)),
+  ];
+}
+
+export default function CommandBar() {
+  let input!: HTMLInputElement;
+  const [query, setQuery] = createSignal("");
+  const [sel, setSel] = createSignal(0);
+  const [snap, setSnap] = createSignal<string | null>(null);
+
+  const offUi = backend.onUiAction((a) => {
+    if (a !== "command-bar") return;
+    setQuery("");
+    setSel(0);
+    requestAnimationFrame(() => input?.focus());
+  });
+  const offSnap = isTauri
+    ? listen<number | null>("snapshot", (e) => setSnap(e.payload ? `http://snap.localhost/${e.payload}` : null))
+    : Promise.resolve(() => {});
+  onCleanup(() => {
+    offUi.then((f) => f());
+    offSnap.then((f) => f());
+  });
+
+  const items = createMemo<Item[]>(() => {
+    if (!state.overlay) return [];
+    const q = query().trim();
+    const ql = q.toLowerCase();
+    const spaceName = (id: number) => (id === state.currentSpace ? undefined : state.spaces.find((s) => s.id === id)?.name);
+    const tabs = state.tabs.filter((t) => t.id !== currentSpace()?.active);
+    if (!q) {
+      const recent = [...tabs].sort((a, b) => b.lastActive - a.lastActive).slice(0, 6);
+      return [
+        ...recent.map((t): Item => ({
+          key: `t${t.id}`, kind: "tab", title: t.title || host(t.url), subtitle: spaceName(t.space) ?? host(t.url),
+          icon: <TabIcon tab={t} />, run: run({ type: "activate", id: t.id }),
+        })),
+        ...state.closed.slice(0, 3).map((c, i): Item => ({
+          key: `c${i}`, kind: "closed", title: c.title || host(c.url), subtitle: "Recently closed",
+          icon: <IconGlobe />, run: i === 0 ? run({ type: "reopenClosed" }) : run({ type: "newTab", url: c.url }),
+        })),
+      ];
+    }
+    const open: Item = {
+      key: "open", kind: "open",
+      title: looksLikeUrl(q) ? q : `Search for “${q}”`,
+      subtitle: looksLikeUrl(q) ? "Open in new tab" : "Google",
+      icon: looksLikeUrl(q) ? <IconGlobe /> : <IconSearch />,
+      run: run({ type: "newTab", url: q }),
+    };
+    const ranked: [number, Item][] = [];
+    for (const t of tabs) {
+      const s = Math.max(score(t.title, ql), score(host(t.url), ql, true) - 5, score(t.url, ql) - 15);
+      if (s > 0) ranked.push([s + 5, {
+        key: `t${t.id}`, kind: "tab", title: t.title || host(t.url),
+        subtitle: spaceName(t.space) ? `${spaceName(t.space)} · ${host(t.url)}` : host(t.url),
+        icon: <TabIcon tab={t} />, run: run({ type: "activate", id: t.id }),
+      }]);
+    }
+    for (const c of commands()) {
+      const s = score(c.title, ql);
+      if (s > 0) ranked.push([s, { ...c, icon: <IconPlus /> }]);
+    }
+    state.closed.forEach((c, i) => {
+      const s = Math.max(score(c.title, ql), score(host(c.url), ql)) - 30;
+      if (s > 0) ranked.push([s, { key: `c${i}`, kind: "closed", title: c.title || host(c.url), subtitle: "Recently closed", icon: <IconGlobe />, run: run({ type: "newTab", url: c.url }) }]);
+    });
+    ranked.sort((a, b) => b[0] - a[0]);
+    return [open, ...ranked.slice(0, 7).map(([, it]) => it)];
+  });
+
+  const close = () => act({ type: "closeOverlay" });
+  const choose = (i: number) => items()[i]?.run();
+
+  const onKey = (e: KeyboardEvent) => {
+    const n = items().length;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+    } else if (e.key === "ArrowDown" || (e.key === "Tab" && !e.shiftKey)) {
+      e.preventDefault();
+      setSel((sel() + 1) % Math.max(n, 1));
+    } else if (e.key === "ArrowUp" || (e.key === "Tab" && e.shiftKey)) {
+      e.preventDefault();
+      setSel((sel() - 1 + n) % Math.max(n, 1));
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      choose(sel());
+    }
+  };
+
+  return (
+    <Show when={state.overlay}>
+      <div class="cmd-backdrop" onPointerDown={(e) => e.target === e.currentTarget && close()}>
+        <Show when={snap() && activeTab()}>
+          <img class="cmd-snapshot" src={snap()!} alt="" draggable={false} />
+        </Show>
+        <div class="cmd" role="dialog" aria-label="Command bar">
+          <div class="cmd-input">
+            <IconSearch />
+            <input
+              ref={input}
+              value={query()}
+              placeholder="Search tabs, commands, or the web"
+              spellcheck={false}
+              autocomplete="off"
+              onInput={(e) => {
+                setQuery(e.currentTarget.value);
+                setSel(0);
+              }}
+              onKeyDown={onKey}
+              onBlur={() => requestAnimationFrame(() => state.overlay && document.activeElement === document.body && input.focus())}
+            />
+          </div>
+          <Show when={items().length}>
+            <div class="cmd-list" role="listbox">
+              <For each={items()}>
+                {(it, i) => (
+                  <div
+                    class="cmd-item"
+                    classList={{ selected: sel() === i() }}
+                    role="option"
+                    aria-selected={sel() === i()}
+                    onPointerMove={() => setSel(i())}
+                    onClick={() => choose(i())}
+                  >
+                    <span class="cmd-icon">{it.icon}</span>
+                    <span class="cmd-title">{it.title}</span>
+                    <Show when={it.subtitle}><span class="cmd-sub">{it.subtitle}</span></Show>
+                    <Show when={sel() === i()}><span class="cmd-enter">↵</span></Show>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+        </div>
+      </div>
+    </Show>
+  );
+}

@@ -8,6 +8,7 @@ const [state, setState] = createStore<Snapshot>({
   nextId: 0,
   sidebarCollapsed: false,
   peek: false,
+  overlay: false,
   closed: [],
 });
 

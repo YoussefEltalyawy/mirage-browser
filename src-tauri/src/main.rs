@@ -14,12 +14,14 @@ use tauri::{LogicalPosition, Manager, RunEvent, WebviewUrl, WindowEvent};
 
 fn main() {
     tauri::Builder::default()
+        .register_uri_scheme_protocol("snap", |ctx, _req| browser::serve_snapshot(ctx.app_handle(), ctx.webview_label()))
         .invoke_handler(tauri::generate_handler![browser::get_state, browser::ui_ready, browser::action])
         .setup(|app| {
             let (save_tx, start_saver) = session::channel();
             let state = session::load(session::path(app.handle()).as_deref());
             app.manage(browser::Browser::new(state, save_tx));
             start_saver(app.handle().clone());
+            browser::start_sweeper(app.handle().clone());
 
             let window = WindowBuilder::new(app, browser::MAIN)
                 .title("Mirage")
@@ -29,7 +31,9 @@ fn main() {
                 .decorations(false)
                 .transparent(true)
                 .shadow(true)
-                .visible(false)
+                // Shown immediately: Mica + a transparent UI webview means no white flash, so the
+                // frame appears at once and the chrome paints into it a moment later.
+                .visible(true)
                 .effects(WindowEffectsConfig { effects: vec![Effect::Mica], ..Default::default() })
                 .build()?;
 
@@ -50,14 +54,6 @@ fn main() {
                 }
             });
 
-            // Safety net: show the window even if the UI never reports ready.
-            let w = window.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(3));
-                if !w.is_visible().unwrap_or(true) {
-                    let _ = w.show();
-                }
-            });
             Ok(())
         })
         .build(tauri::generate_context!())

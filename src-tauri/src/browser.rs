@@ -25,6 +25,8 @@ pub struct Browser {
     popups: Mutex<HashSet<TabId>>,
     /// Wakes the debounced session writer.
     save: mpsc::Sender<()>,
+    /// JPEG backdrop for the open command bar, served to the UI only via `snap://`.
+    snapshot: Mutex<Option<std::sync::Arc<Vec<u8>>>>,
 }
 
 pub fn label(id: TabId) -> String {
@@ -37,7 +39,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Browser {
     pub fn new(state: State, save: mpsc::Sender<()>) -> Self {
-        Self { state: Mutex::new(state), op: async_runtime::Mutex::new(()), popups: Mutex::default(), save }
+        Self {
+            state: Mutex::new(state),
+            op: async_runtime::Mutex::new(()),
+            popups: Mutex::default(),
+            save,
+            snapshot: Mutex::default(),
+        }
     }
 
     pub fn state(&self) -> MutexGuard<'_, State> {
@@ -115,6 +123,7 @@ fn ui_snapshot(s: &State) -> serde_json::Value {
         "tabs": s.tabs,
         "sidebarCollapsed": s.sidebar_collapsed,
         "peek": s.peek,
+        "overlay": s.overlay,
         "closed": closed,
     })
 }
@@ -143,8 +152,20 @@ pub async fn dispatch(app: AppHandle, action: Action) {
             | Action::Forward
             | Action::Reload
             | Action::Stop
+            | Action::CloseOverlay
+            | Action::Sweep { .. }
     );
-    let effects = b.state().reduce(action);
+    let sweep = matches!(action, Action::Sweep { .. });
+    let (effects, overlay) = {
+        let mut s = b.state();
+        (s.reduce(action), s.overlay)
+    };
+    if sweep && effects.is_empty() {
+        return;
+    }
+    if !overlay {
+        lock(&b.snapshot).take();
+    }
     // UI actions go last so the chrome already has the new state (e.g. revealed sidebar) when it reacts.
     let (ui, rest): (Vec<_>, Vec<_>) = effects.into_iter().partition(|e| matches!(e, Effect::Ui(..)));
     for e in rest {
@@ -211,6 +232,21 @@ fn apply(app: &AppHandle, effect: Effect) {
         Effect::Focus(id) => {
             if let Some(wv) = webview(id) {
                 let _ = wv.set_focus();
+            }
+        }
+        Effect::Suspend(id) => {
+            #[cfg(windows)]
+            if let Some(wv) = webview(id) {
+                crate::webview2::try_suspend(&wv);
+            }
+        }
+        Effect::Capture(id) => {
+            if let Some(wv) = webview(id) {
+                let handle = app.clone();
+                #[cfg(windows)]
+                crate::webview2::capture(&wv, move |jpeg| snapshot_ready(&handle, id, jpeg));
+                #[cfg(not(windows))]
+                snapshot_ready(&handle, id, Vec::new());
             }
         }
         Effect::Relayout => relayout(app),
@@ -338,4 +374,53 @@ mod tests {
         assert!(shortcut(0x54, true, false, true).is_none());
         assert!(shortcut(0x54, false, false, false).is_none());
     }
+}
+
+/// Capture finished: hide the live tab behind its snapshot, unless the bar was already dismissed.
+fn snapshot_ready(app: &AppHandle, id: TabId, jpeg: Vec<u8>) {
+    let b = app.state::<Browser>();
+    let still_open = {
+        let s = b.state();
+        s.overlay && s.active() == Some(id)
+    };
+    if !still_open {
+        return;
+    }
+    let has_image = !jpeg.is_empty();
+    *lock(&b.snapshot) = has_image.then(|| std::sync::Arc::new(jpeg));
+    if let Some(wv) = app.get_webview(&label(id)) {
+        let _ = wv.hide();
+    }
+    let _ = app.emit_to(UI, "snapshot", has_image.then(crate::state::now_ms));
+}
+
+/// `snap://` handler. Only the chrome UI may read snapshots (a tab must never see another tab).
+pub fn serve_snapshot(app: &AppHandle, webview_label: &str) -> tauri::http::Response<Vec<u8>> {
+    let body = (webview_label == UI).then(|| lock(&app.state::<Browser>().snapshot).clone()).flatten();
+    match body {
+        Some(jpeg) => tauri::http::Response::builder()
+            .header("Content-Type", "image/jpeg")
+            .header("Cache-Control", "no-store")
+            .body(jpeg.to_vec())
+            .unwrap_or_default(),
+        None => tauri::http::Response::builder().status(404).body(Vec::new()).unwrap_or_default(),
+    }
+}
+
+/// Runs the hibernation sweep every 30s. Thresholds can be shortened for QA in debug builds.
+pub fn start_sweeper(app: AppHandle) {
+    let env = |k: &str, default: u64| {
+        cfg!(debug_assertions).then(|| std::env::var(k).ok().and_then(|v| v.parse().ok())).flatten().unwrap_or(default)
+    };
+    let suspend_after = env("MIRAGE_SUSPEND_MS", 2 * 60_000);
+    let discard_after = env("MIRAGE_DISCARD_MS", 15 * 60_000);
+    let every = std::time::Duration::from_millis(env("MIRAGE_SWEEP_MS", 30_000));
+    std::thread::Builder::new()
+        .name("mirage-sweeper".into())
+        .spawn(move || loop {
+            std::thread::sleep(every);
+            let now = crate::state::now_ms();
+            async_runtime::block_on(dispatch(app.clone(), Action::Sweep { now, suspend_after, discard_after }));
+        })
+        .expect("spawn sweeper");
 }

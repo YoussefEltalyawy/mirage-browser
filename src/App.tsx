@@ -4,6 +4,7 @@ import { shortcut } from "./shortcuts";
 import { activeTab, currentSpace, state } from "./store";
 import Sidebar from "./components/Sidebar";
 import { MenuHost } from "./components/Menu";
+import CommandBar from "./components/CommandBar";
 
 /** Hover dwell before the collapsed sidebar peeks, so window-edge resizing doesn't trigger it. */
 const PEEK_DWELL_MS = 220;
@@ -54,6 +55,7 @@ export default function App() {
             </p>
           </div>
         </Show>
+        <CommandBar />
       </main>
       <MenuHost />
     </div>

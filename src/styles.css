@@ -685,3 +685,131 @@ kbd {
     filter: drop-shadow(0 0 0.6px rgba(255, 255, 255, 0.9));
   }
 }
+
+/* ---------- command bar ---------- */
+
+.cmd-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+/* The frozen page: native webviews can't be overlaid, so the live tab is hidden behind this. */
+.cmd-snapshot {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  pointer-events: none;
+}
+
+.cmd-backdrop::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: rgba(10, 8, 20, 0.22);
+  pointer-events: none;
+}
+
+.cmd {
+  position: absolute;
+  z-index: 2;
+  top: 14%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(620px, calc(100% - 48px));
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: 0 0 0 1px var(--card-edge), 0 18px 48px rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+}
+
+.cmd-input {
+  height: 52px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 16px;
+  color: var(--fg-3);
+}
+
+.cmd-input input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 16px;
+  color: var(--fg);
+  user-select: text;
+}
+
+.cmd-input input::placeholder {
+  color: var(--fg-3);
+}
+
+.cmd-list {
+  border-top: 1px solid var(--card-edge);
+  padding: 6px;
+  max-height: 360px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.cmd-item {
+  height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 10px;
+  border-radius: 8px;
+}
+
+.cmd-item.selected {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.cmd-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--fg-2);
+}
+
+.cmd-icon img {
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+}
+
+.cmd-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cmd-sub {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cmd-enter {
+  flex: none;
+  color: var(--fg-3);
+  font-size: 12px;
+}

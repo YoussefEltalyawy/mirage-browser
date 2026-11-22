@@ -40,6 +40,7 @@ export interface Snapshot {
   nextId: number;
   sidebarCollapsed: boolean;
   peek: boolean;
+  overlay: boolean;
   closed: Closed[];
 }
 
@@ -72,9 +73,10 @@ export type Action =
   | { type: "peek"; on: boolean }
   | { type: "focusOmnibox" }
   | { type: "focusContent" }
-  | { type: "commandBar" };
+  | { type: "commandBar" }
+  | { type: "closeOverlay" };
 
-export type UiAction = "new-tab" | "focus-omnibox";
+export type UiAction = "command-bar" | "focus-omnibox";
 
 export const isTauri = "__TAURI_INTERNALS__" in window;
 
@@ -115,7 +117,7 @@ function mockBackend(): Backend {
     : [];
   const s: Snapshot = {
     spaces: [{ id: 1, name: "Personal", hue: 262, active: tabs[2]?.id ?? null }, ...(demo ? [{ id: 2, name: "Work", hue: 200, active: null }] : [])],
-    currentSpace: 1, tabs, nextId: next, sidebarCollapsed: false, peek: false, closed: [],
+    currentSpace: 1, tabs, nextId: next, sidebarCollapsed: false, peek: false, overlay: false, closed: [],
   };
   const subs = new Set<(s: Snapshot) => void>();
   const ui = new Set<(a: UiAction) => void>();
@@ -130,11 +132,12 @@ function mockBackend(): Backend {
     act: async (a) => {
       switch (a.type) {
         case "newTab":
-          if (!a.url) return ui.forEach((cb) => cb("new-tab"));
+          if (!a.url) { s.overlay = true; emit(); return ui.forEach((cb) => cb("command-bar")); }
+          s.overlay = false;
           s.tabs.unshift(mk(a.url, a.url, false, s.currentSpace));
           space().active = next - 1;
           break;
-        case "activate": space().active = a.id; break;
+        case "activate": space().active = a.id; s.overlay = false; break;
         case "closeTab": s.tabs = s.tabs.filter((t) => t.id !== (a.id ?? space().active)); break;
         case "togglePin": { const t = s.tabs.find((t) => t.id === (a.id ?? space().active)); if (t) t.pinned = !t.pinned; break; }
         case "switchSpace": s.currentSpace = a.id; break;
@@ -143,7 +146,8 @@ function mockBackend(): Backend {
         case "toggleSidebar": s.sidebarCollapsed = !s.sidebarCollapsed; s.peek = false; break;
         case "peek": if (s.sidebarCollapsed) s.peek = a.on; break;
         case "focusOmnibox": return ui.forEach((cb) => cb("focus-omnibox"));
-        case "commandBar": return ui.forEach((cb) => cb("new-tab"));
+        case "commandBar": s.overlay = true; emit(); return ui.forEach((cb) => cb("command-bar"));
+        case "closeOverlay": s.overlay = false; break;
         default: return;
       }
       emit();
