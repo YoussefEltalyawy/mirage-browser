@@ -472,7 +472,10 @@ impl State {
                 return fx;
             }
             Action::Peek { on } => {
-                self.set_peek(on, &mut fx);
+                // Peeking resizes the content area, which would distort the frozen snapshot.
+                if !self.overlay {
+                    self.set_peek(on, &mut fx);
+                }
                 return fx;
             }
             Action::Sweep { now, suspend_after, discard_after } => return self.sweep(now, suspend_after, discard_after),
@@ -889,6 +892,11 @@ mod tests {
         // Re-activating the same tab still restores it.
         s.reduce(Action::CommandBar);
         assert_eq!(s.reduce(Action::Activate { id: 2 }), vec![Effect::Show(2)]);
+        // Peeking would resize the content area under the frozen snapshot: ignored while open.
+        s.reduce(Action::ToggleSidebar);
+        s.reduce(Action::CommandBar);
+        assert!(s.reduce(Action::Peek { on: true }).is_empty());
+        assert!(!s.peek);
     }
 
     #[test]

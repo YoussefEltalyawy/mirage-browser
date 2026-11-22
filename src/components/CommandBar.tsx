@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
 import { listen } from "@tauri-apps/api/event";
 import { act, backend, isTauri, type Action, type Tab } from "../ipc";
 import { activeTab, currentSpace, state } from "../store";
@@ -51,7 +51,7 @@ function commands(): Item[] {
              c("dup", "Duplicate tab", { type: "duplicate", id: t.id }),
              c("close", "Close tab", { type: "closeTab", id: t.id }, "Ctrl+W"),
              c("reload", "Reload", { type: "reload" }, "Ctrl+R"),
-             { key: "copy", title: "Copy URL", kind: "command" as const, run: () => void navigator.clipboard.writeText(t.url).then(() => act({ type: "closeOverlay" })) }]
+             { key: "copy", title: "Copy URL", kind: "command" as const, run: () => void navigator.clipboard.writeText(t.url).finally(() => act({ type: "closeOverlay" })) }]
         : []),
     c("reopen", "Reopen closed tab", { type: "reopenClosed" }, "Ctrl+Shift+T"),
     c("sidebar", "Toggle sidebar", { type: "toggleSidebar" }, "Ctrl+S"),
@@ -59,7 +59,7 @@ function commands(): Item[] {
     c("space", "New space", { type: "newSpace" }),
     ...state.spaces
       .filter((s) => s.id !== state.currentSpace)
-      .map((s, i) => c(`sp${s.id}`, `Switch to ${s.name}`, { type: "switchSpace", id: s.id }, `Space ${i + 1}`)),
+      .map((s) => c(`sp${s.id}`, `Switch to ${s.name}`, { type: "switchSpace", id: s.id }, `Ctrl+Shift+${state.spaces.indexOf(s) + 1}`)),
   ];
 }
 
@@ -68,15 +68,23 @@ export default function CommandBar() {
   const [query, setQuery] = createSignal("");
   const [sel, setSel] = createSignal(0);
   const [snap, setSnap] = createSignal<string | null>(null);
+  const [snapLoaded, setSnapLoaded] = createSignal(false);
+  const showSnap = (url: string | null) => {
+    setSnapLoaded(false);
+    setSnap(url);
+  };
+  // Never reuse a previous opening's image (it may be another tab or scroll position).
+  createEffect(() => state.overlay || showSnap(null));
 
   const offUi = backend.onUiAction((a) => {
     if (a !== "command-bar") return;
+    if (!state.overlay) showSnap(null);
     setQuery("");
     setSel(0);
     requestAnimationFrame(() => input?.focus());
   });
   const offSnap = isTauri
-    ? listen<number | null>("snapshot", (e) => setSnap(e.payload ? `http://snap.localhost/${e.payload}` : null))
+    ? listen<number | null>("snapshot", (e) => showSnap(e.payload ? `http://snap.localhost/${e.payload}` : null))
     : Promise.resolve(() => {});
   onCleanup(() => {
     offUi.then((f) => f());
@@ -127,7 +135,10 @@ export default function CommandBar() {
       if (s > 0) ranked.push([s, { key: `c${i}`, kind: "closed", title: c.title || host(c.url), subtitle: "Recently closed", icon: <IconGlobe />, run: run({ type: "newTab", url: c.url }) }]);
     });
     ranked.sort((a, b) => b[0] - a[0]);
-    return [open, ...ranked.slice(0, 7).map(([, it]) => it)];
+    const top = ranked.slice(0, 7).map(([, it]) => it);
+    // A strong prefix match on a tab or command beats "search the web" for Enter.
+    if (q.length >= 2 && ranked[0]?.[0] >= 100 && !looksLikeUrl(q)) return [top[0], open, ...top.slice(1)];
+    return [open, ...top];
   });
 
   const close = () => act({ type: "closeOverlay" });
@@ -154,7 +165,20 @@ export default function CommandBar() {
     <Show when={state.overlay}>
       <div class="cmd-backdrop" onPointerDown={(e) => e.target === e.currentTarget && close()}>
         <Show when={snap() && activeTab()}>
-          <img class="cmd-snapshot" src={snap()!} alt="" draggable={false} />
+          <img
+            class="cmd-snapshot"
+            classList={{ loaded: snapLoaded() }}
+            src={snap()!}
+            alt=""
+            draggable={false}
+            onLoad={(e) => {
+              // The JPEG is in physical pixels; draw it 1:1 with the page it replaced.
+              const img = e.currentTarget;
+              img.style.width = `${img.naturalWidth / devicePixelRatio}px`;
+              img.style.height = `${img.naturalHeight / devicePixelRatio}px`;
+              setSnapLoaded(true);
+            }}
+          />
         </Show>
         <div class="cmd" role="dialog" aria-label="Command bar">
           <div class="cmd-input">

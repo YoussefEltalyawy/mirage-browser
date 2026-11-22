@@ -15,6 +15,8 @@ use tauri::{
 pub use crate::state::{Action, Nav, State, Tab, TabId};
 use crate::state::{Effect, INSET, RADIUS};
 
+const CAPTURE_FALLBACK: std::time::Duration = std::time::Duration::from_millis(200);
+
 pub const UI: &str = "ui";
 pub const MAIN: &str = "main";
 
@@ -242,6 +244,15 @@ fn apply(app: &AppHandle, effect: Effect) {
         }
         Effect::Capture(id) => {
             if let Some(wv) = webview(id) {
+                // A busy renderer can delay CapturePreview for seconds; never leave the bar covered
+                // by the live page meanwhile. The real image replaces the plain backdrop if it comes.
+                let fallback = app.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(CAPTURE_FALLBACK);
+                    // On the main thread, so check-and-hide is ordered with any Show from a dismissal.
+                    let app = fallback.clone();
+                    let _ = fallback.run_on_main_thread(move || snapshot_ready(&app, id, Vec::new()));
+                });
                 let handle = app.clone();
                 #[cfg(windows)]
                 crate::webview2::capture(&wv, move |jpeg| snapshot_ready(&handle, id, jpeg));
@@ -386,12 +397,18 @@ fn snapshot_ready(app: &AppHandle, id: TabId, jpeg: Vec<u8>) {
     if !still_open {
         return;
     }
-    let has_image = !jpeg.is_empty();
-    *lock(&b.snapshot) = has_image.then(|| std::sync::Arc::new(jpeg));
     if let Some(wv) = app.get_webview(&label(id)) {
         let _ = wv.hide();
     }
-    let _ = app.emit_to(UI, "snapshot", has_image.then(crate::state::now_ms));
+    if jpeg.is_empty() {
+        // Fallback or failure: only announce "no image" if none arrived for this opening.
+        if lock(&b.snapshot).is_none() {
+            let _ = app.emit_to(UI, "snapshot", None::<u64>);
+        }
+        return;
+    }
+    *lock(&b.snapshot) = Some(std::sync::Arc::new(jpeg));
+    let _ = app.emit_to(UI, "snapshot", Some(crate::state::now_ms()));
 }
 
 /// `snap://` handler. Only the chrome UI may read snapshots (a tab must never see another tab).

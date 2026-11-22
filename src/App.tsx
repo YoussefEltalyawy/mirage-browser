@@ -46,7 +46,7 @@ export default function App() {
         />
       </Show>
       <main class="content" classList={{ live: !!activeTab() }}>
-        <Show when={!activeTab()}>
+        <Show when={!activeTab() && !state.overlay}>
           <div class="empty">
             <div class="empty-mark" />
             <p class="empty-title">Mirage</p>

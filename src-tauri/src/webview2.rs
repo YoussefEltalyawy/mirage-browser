@@ -209,7 +209,15 @@ unsafe fn attach_inner(
                 let mut playing = BOOL(0);
                 wv.IsDocumentPlayingAudio(&mut playing)?;
                 let playing = playing.as_bool();
-                browser::update_tab(&a, id, |t| t.audible != playing && { t.audible = playing; true });
+                // Restart the idle clock either way, so a tab that just stopped playing isn't
+                // discarded immediately for time it spent exempt.
+                browser::update_tab(&a, id, |t| {
+                    t.audible != playing && {
+                        t.audible = playing;
+                        t.last_active = crate::state::now_ms();
+                        true
+                    }
+                });
                 Ok(())
             })),
             &mut token,

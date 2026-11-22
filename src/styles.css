@@ -698,12 +698,17 @@ kbd {
 
 /* The frozen page: native webviews can't be overlaid, so the live tab is hidden behind this. */
 .cmd-snapshot {
+  /* Sized 1:1 in JS on load: if the content area changes while open, crop rather than distort. */
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: fill;
+  left: 0;
+  top: 0;
+  max-width: none;
   pointer-events: none;
+  opacity: 0;
+}
+
+.cmd-snapshot.loaded {
+  opacity: 1;
 }
 
 .cmd-backdrop::before {
@@ -793,6 +798,7 @@ kbd {
 .cmd-title {
   flex: 0 1 auto;
   min-width: 0;
+  max-width: 70%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
