@@ -2,6 +2,7 @@ import { createSignal, onCleanup, Show } from "solid-js";
 import { act, on, send } from "../ipc";
 import { activeTab, regionPicking, setRegionPicking } from "../store";
 import { hideToast, showToast, toast } from "../toast";
+import { realTabUrl } from "./Omnibox";
 
 /** Drag-to-select overlay for region screenshots (drawn over the live page). */
 export function RegionPicker() {
@@ -59,7 +60,8 @@ export function useBrowserActions() {
     on("ui-action", (m) => {
       if (m.name === "screenshot-region") setRegionPicking(true);
       if (m.name === "copy-url") {
-        const url = activeTab()?.url;
+        const raw = activeTab()?.url;
+        const url = raw ? realTabUrl(raw) : "";
         if (url) navigator.clipboard.writeText(url).then(() => showToast("Link copied"), () => showToast("Couldn't copy the link"));
         act({ type: "focusContent" });
       }
@@ -75,6 +77,18 @@ export function useBrowserActions() {
           action: m.path ? { label: "Show in folder", run: () => send({ kind: "reveal", path: m.path! }) } : undefined,
         },
         5000,
+      );
+    }),
+  );
+  onCleanup(
+    on("pdfSaved", (m) => {
+      if (m.error) return showToast(`Couldn't save PDF: ${m.error}`);
+      showToast(
+        {
+          text: `Saved ${m.name ?? "PDF"}`,
+          action: m.path ? { label: "Show in folder", run: () => send({ kind: "reveal", path: m.path! }) } : undefined,
+        },
+        4500,
       );
     }),
   );

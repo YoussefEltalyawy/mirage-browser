@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { defineConfig } from "vite";
 import solid from "vite-plugin-solid";
 
@@ -10,5 +11,11 @@ export default defineConfig({
     cssMinify: true,
     modulePreload: false,
     reportCompressedSize: false,
+    rollupOptions: {
+      input: {
+        main: resolve(__dirname, "index.html"),
+        pdf: resolve(__dirname, "pdf.html"),
+      },
+    },
   },
 });

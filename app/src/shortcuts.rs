@@ -19,6 +19,7 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Action> {
         (0x53, false) => Action::ToggleSidebar,
         (0x44, false) => Action::TogglePin { id: None },
         (0x44, true) => Action::ToggleEssential { id: None },
+        (0x4F, false) => Action::OpenPdf,
         (0x43, true) => Action::CopyUrl,
         (0x53, true) => Action::Screenshot { mode: "region".into() },
         (0x31..=0x38, false) => Action::SelectIndex { index: (vk - 0x31) as usize },

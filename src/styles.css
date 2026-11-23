@@ -139,14 +139,14 @@ input:focus-visible {
   left: var(--inset);
 }
 
-.app.aside .content {
+.app.adaptive .content {
   right: 0;
   bottom: 0;
   border-radius: 0;
   box-shadow: 0 0 0 4000px var(--chrome-bg);
 }
 
-.app.aside.collapsed .content {
+.app.adaptive.collapsed .content {
   left: 0;
 }
 
@@ -1590,13 +1590,13 @@ kbd {
   border-top-right-radius: 7px;
 }
 
-/* ======================================================= v4: Aside top bar & Essential tabs */
+/* ======================================================= v4: Adaptive top bar & Essential tabs */
 
-.app.aside:not(.collapsed) .sidebar-wrap {
+.app.adaptive:not(.collapsed) .sidebar-wrap {
   border-right: 1px solid var(--card-edge);
 }
 
-.topbar.aside {
+.topbar.adaptive {
   background: var(--tb-bg);
   color: var(--tb-fg);
   border-bottom: 1px solid color-mix(in srgb, var(--tb-fg) 8%, transparent);
@@ -1606,30 +1606,38 @@ kbd {
     color 180ms ease;
 }
 
-.topbar.aside .icon-btn,
-.topbar.aside .cap:not(.cap-close) {
+/* Include ALL caption buttons (.cap, including .cap-close) so the close X never vanishes
+   on light headers in dark mode or dark headers in light mode. */
+.topbar.adaptive .icon-btn,
+.topbar.adaptive .cap {
   color: var(--tb-fg-2);
 }
 
-.topbar.aside .icon-btn:hover:not(:disabled),
-.topbar.aside .cap:not(.cap-close):hover,
-.topbar.aside .cap.hover {
+.topbar.adaptive .icon-btn:hover:not(:disabled),
+.topbar.adaptive .cap:not(.cap-close):hover,
+.topbar.adaptive .cap.hover {
   background: var(--tb-hover);
   color: var(--tb-fg);
 }
 
-.topbar.aside .icon-btn:active:not(:disabled),
-.topbar.aside .cap:not(.cap-close):active {
+.topbar.adaptive .cap-close:hover {
+  background: #c42b1c;
+  color: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+}
+
+.topbar.adaptive .icon-btn:active:not(:disabled),
+.topbar.adaptive .cap:not(.cap-close):active {
   background: var(--tb-press);
 }
 
-.topbar-nav.aside {
+.topbar-nav.adaptive {
   flex: 1 1 auto;
   min-width: 0;
   gap: 2px;
 }
 
-.aside-url {
+.adaptive-url {
   position: relative;
   height: 28px;
   max-width: min(560px, 55vw);
@@ -1644,18 +1652,18 @@ kbd {
   transition: background-color 120ms ease;
 }
 
-.aside-url:hover {
+.adaptive-url:hover {
   background: var(--tb-hover);
 }
 
-.aside-host {
+.adaptive-host {
   flex: none;
   font-weight: 500;
   color: var(--tb-fg);
   white-space: nowrap;
 }
 
-.aside-title {
+.adaptive-title {
   min-width: 0;
   color: var(--tb-fg-3);
   white-space: nowrap;
@@ -1663,17 +1671,17 @@ kbd {
   text-overflow: ellipsis;
 }
 
-.aside-url.loading .omni-progress {
+.adaptive-url.loading .omni-progress {
   opacity: 0.85;
   animation: sweep 1.1s ease-in-out infinite;
 }
 
-.omnibox.aside:not(.focused) {
+.omnibox.adaptive:not(.focused) {
   background: var(--tb-field);
 }
 
-.omnibox.aside:not(.focused) input,
-.omnibox.aside:not(.focused) .omni-icon {
+.omnibox.adaptive:not(.focused) input,
+.omnibox.adaptive:not(.focused) .omni-icon {
   color: var(--tb-fg-2);
 }
 

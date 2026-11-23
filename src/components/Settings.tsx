@@ -101,8 +101,8 @@ export default function SettingsPanel() {
             <Segmented
               value={state.settings.navStyle}
               options={[
-                ["mirage", "Mirage (Framed)"],
-                ["aside", "Aside (Matches site)"],
+                ["framed", "Framed"],
+                ["adaptive", "Adaptive (Matches site)"],
               ]}
               onChange={(navStyle) => set({ navStyle })}
             />

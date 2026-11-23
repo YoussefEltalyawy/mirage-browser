@@ -6,6 +6,7 @@
 //! directly: they `defer` a job that runs from the message loop with exclusive access.
 
 pub mod input;
+pub mod pdf;
 pub mod screenshot;
 pub mod tabs;
 pub mod ui;
@@ -169,6 +170,9 @@ pub struct Host {
     pub creating: HashMap<TabId, String>,
     /// New-window requests waiting for their tab's controller (window.open / tabs.create).
     pub adopt: HashMap<TabId, (ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2Deferral)>,
+    /// Deferred remote PDF fetches waiting on a background download.
+    pub pdf_fetches: HashMap<u64, (ICoreWebView2WebResourceRequestedEventArgs, ICoreWebView2Deferral)>,
+    pub pdf_fetch_seq: u64,
     pub state: State,
     pub writer: Writer,
     pub scale: f64,
@@ -219,6 +223,8 @@ impl Host {
                 views: HashMap::new(),
                 creating: HashMap::new(),
                 adopt: HashMap::new(),
+                pdf_fetches: HashMap::new(),
+                pdf_fetch_seq: 0,
                 state,
                 writer,
                 scale: 1.0,
@@ -283,7 +289,7 @@ impl Host {
         if self.fullscreen.is_some() {
             return RECT { left: 0, top: 0, right: w, bottom: h };
         }
-        if self.state.is_aside() {
+        if self.state.is_adaptive() {
             return RECT { left: self.px(self.state.content_left()), top: self.px(TOPBAR), right: w, bottom: h };
         }
         let inset = self.px(INSET);
@@ -291,7 +297,7 @@ impl Host {
     }
 
     pub fn radius(&self) -> f32 {
-        if self.fullscreen.is_some() || self.state.is_aside() {
+        if self.fullscreen.is_some() || self.state.is_adaptive() {
             0.0
         } else {
             (RADIUS * self.scale) as f32
@@ -517,6 +523,7 @@ impl Host {
                     }
                 });
             }
+            Effect::OpenPdf => self.open_pdf_dialog(),
             Effect::Screenshot(id, mode) => self.screenshot(id, &mode, None),
             Effect::Ui(name) => {
                 self.focus(Target::Ui);

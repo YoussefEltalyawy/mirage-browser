@@ -38,7 +38,7 @@ export interface Closed {
 export interface Settings {
   theme: "system" | "light" | "dark";
   navInPage: boolean;
-  navStyle: "mirage" | "aside";
+  navStyle: "framed" | "adaptive";
   tint: number;
   search: "google" | "bing" | "duckduckgo" | "brave";
 }
@@ -95,6 +95,7 @@ export type Action =
   | { type: "updateSettings"; patch: Partial<Settings> }
   | { type: "toggleMute"; id?: number | null }
   | { type: "copyUrl" }
+  | { type: "openPdf" }
   | { type: "screenshot"; mode: "visible" | "full" | "region" };
 
 /** Messages from the host, keyed by `kind`. */
@@ -103,6 +104,7 @@ export interface HostMessages {
   tab: { tab: Tab };
   "ui-action": { name: "command-bar" | "focus-omnibox" | "copy-url" | "screenshot-region" };
   screenshot: { path?: string; thumb?: string; error?: string };
+  pdfSaved: { path?: string; name?: string; error?: string };
   window: { maximized: boolean; fullscreen: boolean };
   maxHover: { on: boolean };
   active: { on: boolean };
@@ -158,7 +160,7 @@ const tabs = demo
 const mockState: Snapshot = {
   spaces: [{ id: 1, name: "Personal", hue: 262, active: tabs[4]?.id ?? null }, ...(demo ? [{ id: 2, name: "Work", hue: 200, active: null }] : [])],
   currentSpace: 1, tabs, sidebarCollapsed: false, closed: [],
-  settings: { theme: "system", navInPage: false, navStyle: "mirage", tint: 0.5, search: "google" },
+  settings: { theme: "system", navInPage: false, navStyle: "framed", tint: 0.5, search: "google" },
 };
 
 function mock(msg: { kind: string; [k: string]: unknown }) {

@@ -157,6 +157,7 @@ impl Host {
                     self.reveal_file(path);
                 }
             }
+            Some("openPdf") => self.open_pdf_dialog(),
             _ => {}
         }
     }
@@ -280,10 +281,10 @@ fn configure_ui(v: &View) -> windows::core::Result<()> {
     Ok(())
 }
 
-fn mime(path: &str) -> &'static str {
+pub fn mime(path: &str) -> &'static str {
     match path.rsplit('.').next() {
         Some("html") => "text/html; charset=utf-8",
-        Some("js") => "text/javascript; charset=utf-8",
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",

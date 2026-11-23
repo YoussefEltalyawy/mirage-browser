@@ -3,25 +3,44 @@ import { act, on } from "../ipc";
 import { activeTab, peek, setPeek, state } from "../store";
 import { IconLock, IconSearch } from "./icons";
 
-function displayHost(url: string): string {
+export function realTabUrl(url: string): string {
+  if (url.startsWith("https://mirage.pdf/")) {
+    try {
+      const src = new URL(url).searchParams.get("src");
+      if (src) return src;
+    } catch {
+      /* ignore */
+    }
+  }
+  return url;
+}
+
+function displayHost(rawUrl: string): string {
+  const url = realTabUrl(rawUrl);
   try {
     const u = new URL(url);
     if (u.protocol === "http:" || u.protocol === "https:") return u.host.replace(/^www\./, "");
+    if (u.protocol === "file:") {
+      const name = decodeURIComponent(u.pathname.split("/").pop() || "");
+      return name || "Local file";
+    }
     return url;
   } catch {
     return url;
   }
 }
 
-export default function Omnibox(p: { aside?: boolean }) {
+export default function Omnibox(p: { adaptive?: boolean }) {
   let input!: HTMLInputElement;
   const [focused, setFocused] = createSignal(false);
   const [newTab, setNewTab] = createSignal(false);
   const [value, setValue] = createSignal("");
 
+  const currentUrl = () => realTabUrl(activeTab()?.url ?? "");
+
   const open = (asNewTab: boolean) => {
     setNewTab(asNewTab);
-    setValue(asNewTab ? "" : activeTab()?.url ?? "");
+    setValue(asNewTab ? "" : currentUrl());
     setFocused(true);
     queueMicrotask(() => {
       input?.focus();
@@ -45,35 +64,35 @@ export default function Omnibox(p: { aside?: boolean }) {
     act(newTab() || !activeTab() ? { type: "newTab", url: text } : { type: "navigate", input: text });
   };
 
-  const secure = () => activeTab()?.url.startsWith("https://") ?? false;
+  const secure = () => currentUrl().startsWith("https://") || currentUrl().startsWith("file:");
   const host = () => displayHost(activeTab()?.url ?? "");
   const title = () => {
     const t = activeTab();
     if (!t?.title) return "";
     const h = host();
-    return t.title === h || t.title === t.url ? "" : t.title;
+    return t.title === h || t.title === currentUrl() ? "" : t.title;
   };
 
   return (
     <Show
-      when={!p.aside || focused() || !activeTab()}
+      when={!p.adaptive || focused() || !activeTab()}
       fallback={
         <button
           type="button"
-          class="aside-url"
+          class="adaptive-url"
           classList={{ loading: !!activeTab()?.loading }}
-          title={activeTab()?.url ?? ""}
+          title={currentUrl()}
           onClick={() => open(false)}
         >
-          <span class="aside-host">{host()}</span>
+          <span class="adaptive-host">{host()}</span>
           <Show when={title()}>
-            <span class="aside-title">{title()}</span>
+            <span class="adaptive-title">{title()}</span>
           </Show>
           <span class="omni-progress" />
         </button>
       }
     >
-      <form class="omnibox" classList={{ focused: focused(), loading: !!activeTab()?.loading, aside: !!p.aside }} onSubmit={submit}>
+      <form class="omnibox" classList={{ focused: focused(), loading: !!activeTab()?.loading, adaptive: !!p.adaptive }} onSubmit={submit}>
         <span class="omni-icon">
           <Show when={!focused() && secure()} fallback={<IconSearch />}><IconLock /></Show>
         </span>
@@ -86,7 +105,7 @@ export default function Omnibox(p: { aside?: boolean }) {
           onInput={(e) => setValue(e.currentTarget.value)}
           onFocus={() => {
             setFocused(true);
-            if (!newTab()) setValue(activeTab()?.url ?? "");
+            if (!newTab()) setValue(currentUrl());
             queueMicrotask(() => input?.select());
           }}
           onBlur={() => {

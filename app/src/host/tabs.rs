@@ -88,7 +88,12 @@ impl Host {
                 let _ = args.SetHandled(true);
                 let _ = deferral.Complete();
             } else {
-                let _ = v.core.Navigate(&HSTRING::from(url));
+                let target = if super::pdf::should_open_in_editor(&url) {
+                    super::pdf::editor_url(&url)
+                } else {
+                    url
+                };
+                let _ = v.core.Navigate(&HSTRING::from(target));
             }
         }
         if self.state.tab(id).is_some_and(|t| t.muted) {
@@ -203,10 +208,11 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
             let _ = s4.SetIsGeneralAutofillEnabled(true);
         }
         core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(crate::ext::STORE_SCRIPT), None)?;
+        super::pdf::attach(core, id)?;
 
         let mut token = 0i64;
         v.ctl.add_AcceleratorKeyPressed(
-            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            &AcceleratorKeyPressedEventHandler::create(Box::new(move |ctl, args| {
                 let Some(args) = args else { return Ok(()) };
                 let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
                 args.KeyEventKind(&mut kind)?;
@@ -218,6 +224,15 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 let Some(action) = crate::shortcuts::shortcut(vk, pressed(VK_CONTROL), pressed(VK_SHIFT), pressed(VK_MENU)) else {
                     return Ok(());
                 };
+                // Inside the PDF editor, Ctrl+S saves the annotated PDF rather than toggling the sidebar.
+                if matches!(action, Action::ToggleSidebar) {
+                    if let Some(core) = ctl.and_then(|c| c.CoreWebView2().ok()) {
+                        let mut p = PWSTR::null();
+                        if core.Source(&mut p).is_ok() && super::pdf::is_pdf_editor_url(&take(p)) {
+                            return Ok(());
+                        }
+                    }
+                }
                 args.SetHandled(true)?;
                 let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
                 args.PhysicalKeyStatus(&mut status)?;
@@ -240,9 +255,20 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                     args.SetCancel(true)?;
                     return Ok(());
                 }
-                // window.chrome.webview only exists where we need it: the extension store.
-                let store = host_of(&uri).as_deref() == Some(STORE_HOST);
-                wv.Settings()?.SetIsWebMessageEnabled(store)?;
+                if super::pdf::should_open_in_editor(&uri) {
+                    args.SetCancel(true)?;
+                    let editor = super::pdf::editor_url(&uri);
+                    defer(move |h| {
+                        if let Some(v) = h.views.get(&id) {
+                            let _ = v.core.Navigate(&HSTRING::from(editor));
+                        }
+                    });
+                    return Ok(());
+                }
+                // window.chrome.webview is enabled only on the extension store and Mirage's PDF editor.
+                let host = host_of(&uri);
+                let privileged = matches!(host.as_deref(), Some(STORE_HOST) | Some(super::pdf::PDF_HOST));
+                wv.Settings()?.SetIsWebMessageEnabled(privileged)?;
                 defer(move |h| h.update_tab(id, |t| !t.loading && { t.loading = true; true }));
                 Ok(())
             })),
@@ -294,6 +320,7 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 wv.Source(&mut p)?;
                 let url = take(p);
                 if !url.is_empty() {
+                    sample_core(&wv, id);
                     defer(move |h| {
                         let host_changed = h.state.tab(id).is_some_and(|t| host_of(&t.url) != host_of(&url));
                         h.update_tab(id, |t| {
@@ -302,6 +329,9 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                             }
                             t.url != url && { t.url = url; true }
                         });
+                        if host_changed {
+                            h.after(250, move |h| h.sample_theme_color(id));
+                        }
                     });
                 }
                 Ok(())
@@ -482,13 +512,15 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 let mut p = PWSTR::null();
                 args.Source(&mut p)?;
                 let source = take(p);
-                if host_of(&source).as_deref() != Some(STORE_HOST) {
-                    return Ok(());
-                }
+                let host = host_of(&source);
                 let mut p = PWSTR::null();
                 args.WebMessageAsJson(&mut p)?;
                 let json = take(p);
-                defer(move |h| h.on_store_message(id, &json));
+                match host.as_deref() {
+                    Some(STORE_HOST) => defer(move |h| h.on_store_message(id, &json)),
+                    Some(super::pdf::PDF_HOST) => defer(move |h| h.on_pdf_message(id, &json)),
+                    _ => {}
+                }
                 Ok(())
             })),
             &mut token,

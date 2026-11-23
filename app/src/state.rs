@@ -116,7 +116,7 @@ pub struct Settings {
     pub theme: String,
     /// Navigation bar (back/forward/reload, address, extensions) in the top bar instead of the sidebar.
     pub nav_in_page: bool,
-    /// Top bar look when `nav_in_page` is true: "mirage" (framed card) | "aside" (flush, matches site colour).
+    /// Top bar look when `nav_in_page` is true: "framed" | "adaptive" (flush, matches site colour).
     pub nav_style: String,
     /// Strength of the space colour tint, 0..1.
     pub tint: f64,
@@ -129,7 +129,7 @@ impl Default for Settings {
         Self {
             theme: "system".into(),
             nav_in_page: false,
-            nav_style: "mirage".into(),
+            nav_style: "framed".into(),
             tint: 0.5,
             search: "google".into(),
         }
@@ -187,6 +187,7 @@ pub enum Action {
     UpdateSettings { patch: serde_json::Value },
     ToggleMute { id: Option<TabId> },
     CopyUrl,
+    OpenPdf,
     /// "visible" | "full" | "region"
     Screenshot { mode: String },
     /// Hibernation pass (sent by a timer): suspend, then discard, idle background tabs.
@@ -216,6 +217,7 @@ pub enum Effect {
     Mute(TabId, bool),
     /// Theme setting changed (window frame + page colour scheme).
     Theme,
+    OpenPdf,
     Screenshot(TabId, String),
     /// UI-only action, forwarded to the chrome webview (focusing it first).
     Ui(&'static str),
@@ -256,6 +258,11 @@ impl State {
         let tabs = &self.tabs;
         for s in &mut self.spaces {
             s.active = s.active.filter(|a| tabs.iter().any(|t| t.id == *a && (t.essential || t.space == s.id)));
+        }
+        if self.settings.nav_style == "aside" {
+            self.settings.nav_style = "adaptive".into();
+        } else if self.settings.nav_style != "adaptive" {
+            self.settings.nav_style = "framed".into();
         }
         self
     }
@@ -335,13 +342,13 @@ impl State {
         pos.unwrap_or_else(|| self.tabs.len().max(self.essential_end()))
     }
 
-    pub fn is_aside(&self) -> bool {
-        self.settings.nav_in_page && self.settings.nav_style == "aside"
+    pub fn is_adaptive(&self) -> bool {
+        self.settings.nav_in_page && self.settings.nav_style == "adaptive"
     }
 
     pub fn content_left(&self) -> f64 {
         if self.sidebar_collapsed {
-            if self.is_aside() { 0.0 } else { INSET }
+            if self.is_adaptive() { 0.0 } else { INSET }
         } else {
             SIDEBAR_WIDTH
         }
@@ -816,6 +823,7 @@ impl State {
                 }
             }
             Action::CopyUrl => fx.push(Effect::Ui("copy-url")),
+            Action::OpenPdf => fx.push(Effect::OpenPdf),
             Action::Screenshot { mode } => match (mode.as_str(), self.active_live()) {
                 ("region", Some(_)) => fx.push(Effect::Ui("screenshot-region")),
                 (_, Some(id)) => fx.push(Effect::Screenshot(id, mode)),

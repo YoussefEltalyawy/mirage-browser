@@ -32,6 +32,7 @@ export function shortcut(e: KeyboardEvent): Action | null {
     case "KeyS": return { type: "toggleSidebar" };
     case "KeyR": return { type: "reload" };
     case "KeyD": return { type: "togglePin" };
+    case "KeyO": return { type: "openPdf" };
     default: return null;
   }
 }

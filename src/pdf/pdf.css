@@ -1,0 +1,315 @@
+:root {
+  --bg: #18181c;
+  --bar: #222228;
+  --bar-edge: rgba(255, 255, 255, 0.09);
+  --fg: #f2f1f6;
+  --fg-2: rgba(242, 241, 246, 0.68);
+  --fg-3: rgba(242, 241, 246, 0.44);
+  --hover: rgba(255, 255, 255, 0.08);
+  --active: rgba(255, 255, 255, 0.15);
+  --accent: #7c6aff;
+  color-scheme: dark;
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-size: 13px;
+  color: var(--fg);
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #ebebf0;
+    --bar: #ffffff;
+    --bar-edge: rgba(0, 0, 0, 0.09);
+    --fg: #1b1b20;
+    --fg-2: rgba(27, 27, 32, 0.68);
+    --fg-3: rgba(27, 27, 32, 0.45);
+    --hover: rgba(0, 0, 0, 0.055);
+    --active: rgba(109, 91, 255, 0.13);
+    --accent: #6350f5;
+    color-scheme: light;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  overflow: hidden;
+  user-select: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+
+.pdf-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+.pdf-toolbar {
+  height: 44px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 10px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--bar-edge);
+  z-index: 20;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.pdf-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.pdf-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--bar-edge);
+  margin: 0 3px;
+  flex: none;
+}
+
+.tool-btn {
+  height: 30px;
+  min-width: 30px;
+  padding: 0 7px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--fg-2);
+  transition: background-color 120ms, color 120ms, transform 120ms;
+  flex: none;
+}
+
+.tool-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.tool-btn.on {
+  background: var(--active);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent);
+}
+
+.tool-btn.primary {
+  background: var(--accent);
+  color: #fff;
+  font-weight: 500;
+  padding: 0 12px;
+}
+
+.tool-btn.primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ffb020;
+}
+
+.palette {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 4px;
+  flex: none;
+}
+
+.color-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(128, 128, 128, 0.35);
+  transition: transform 120ms;
+}
+
+.color-dot.on {
+  transform: scale(1.18);
+  box-shadow: 0 0 0 2px var(--bar), 0 0 0 3.5px var(--accent);
+}
+
+.size-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+  color: var(--fg-3);
+  font-size: 11px;
+  flex: none;
+}
+
+.size-wrap input[type="range"] {
+  width: 52px;
+  accent-color: var(--accent);
+}
+
+.toolbar-spacer {
+  flex: 1;
+  min-width: 8px;
+}
+
+.page-pill,
+.zoom-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--fg-2);
+  font-size: 12px;
+  flex: none;
+}
+
+.page-input {
+  width: 38px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--bar-edge);
+  background: var(--hover);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  text-align: center;
+  outline: none;
+}
+
+.page-input:focus {
+  border-color: var(--accent);
+}
+
+.pdf-viewport {
+  flex: 1;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  padding: 24px 20px 64px;
+}
+
+.pdf-page {
+  position: relative;
+  background: #ffffff;
+  border-radius: 4px;
+  box-shadow: 0 4px 22px rgba(0, 0, 0, 0.26);
+  flex: none;
+}
+
+.pdf-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 4px;
+}
+
+/* Multiply blend lets highlighter strokes tint brightly while keeping black PDF text crisp. */
+.pdf-ink-highlight,
+.pdf-ink-draw {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.pdf-ink-highlight {
+  mix-blend-mode: multiply;
+}
+
+.pdf-hit {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+}
+
+.pdf-hit.draw {
+  cursor: crosshair;
+}
+
+.pdf-hit.text {
+  cursor: text;
+}
+
+.pdf-hit.eraser {
+  cursor: cell;
+}
+
+.pdf-note {
+  position: absolute;
+  min-width: 36px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  line-height: 1.25;
+  white-space: pre-wrap;
+  outline: 1px dashed transparent;
+  cursor: move;
+  user-select: text;
+}
+
+.pdf-note:hover,
+.pdf-note:focus-within {
+  outline-color: var(--accent);
+  background: rgba(124, 106, 255, 0.06);
+}
+
+.pdf-note textarea {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  outline: none;
+  padding: 0;
+  margin: 0;
+  resize: both;
+  min-width: 120px;
+  min-height: 1.4em;
+  line-height: 1.25;
+}
+
+.pdf-status {
+  margin: auto;
+  text-align: center;
+  color: var(--fg-2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+@media print {
+  .pdf-toolbar {
+    display: none !important;
+  }
+  .pdf-viewport {
+    overflow: visible;
+    padding: 0;
+    gap: 0;
+  }
+  .pdf-page {
+    box-shadow: none;
+    break-after: page;
+  }
+}
