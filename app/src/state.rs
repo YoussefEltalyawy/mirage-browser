@@ -114,6 +114,8 @@ pub struct State {
 pub struct Settings {
     /// "system" | "light" | "dark"
     pub theme: String,
+    /// Window backdrop material: "solid" | "mica" | "acrylic"
+    pub material: String,
     /// Navigation bar (back/forward/reload, address, extensions) in the top bar instead of the sidebar.
     pub nav_in_page: bool,
     /// Top bar look when `nav_in_page` is true: "framed" | "adaptive" (flush, matches site colour).
@@ -128,6 +130,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: "system".into(),
+            material: "mica".into(),
             nav_in_page: false,
             nav_style: "framed".into(),
             tint: 0.5,
@@ -188,6 +191,7 @@ pub enum Action {
     ToggleMute { id: Option<TabId> },
     CopyUrl,
     OpenPdf,
+    OpenSettings,
     /// "visible" | "full" | "region"
     Screenshot { mode: String },
     /// Hibernation pass (sent by a timer): suspend, then discard, idle background tabs.
@@ -263,6 +267,9 @@ impl State {
             self.settings.nav_style = "adaptive".into();
         } else if self.settings.nav_style != "adaptive" {
             self.settings.nav_style = "framed".into();
+        }
+        if !matches!(self.settings.material.as_str(), "solid" | "mica" | "acrylic") {
+            self.settings.material = "mica".into();
         }
         self
     }
@@ -806,7 +813,7 @@ impl State {
                     s.tint = s.tint.clamp(0.0, 1.0);
                     self.settings = s;
                 }
-                if before.theme != self.settings.theme {
+                if before.theme != self.settings.theme || before.material != self.settings.material {
                     fx.push(Effect::Theme);
                 }
                 if before.nav_in_page != self.settings.nav_in_page || before.nav_style != self.settings.nav_style {
@@ -824,6 +831,7 @@ impl State {
             }
             Action::CopyUrl => fx.push(Effect::Ui("copy-url")),
             Action::OpenPdf => fx.push(Effect::OpenPdf),
+            Action::OpenSettings => fx.push(Effect::Ui("toggle-settings")),
             Action::Screenshot { mode } => match (mode.as_str(), self.active_live()) {
                 ("region", Some(_)) => fx.push(Effect::Ui("screenshot-region")),
                 (_, Some(id)) => fx.push(Effect::Screenshot(id, mode)),

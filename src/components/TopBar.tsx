@@ -1,16 +1,12 @@
 import { createMemo, Show, type JSX } from "solid-js";
 import { act } from "../ipc";
-import { activeTab, dark, isAdaptive, state } from "../store";
-import { IconCamera, IconMoon, IconSidebar, IconSun } from "./icons";
+import { activeTab, dark, isAdaptive, settingsOpen, state } from "../store";
+import { IconCamera, IconSidebar } from "./icons";
 import { openMenuAt } from "./Menu";
 import ExtensionsButton from "./Extensions";
 import NavButtons from "./NavButtons";
 import Omnibox from "./Omnibox";
 import WindowControls from "./WindowControls";
-
-export function toggleTheme() {
-  act({ type: "updateSettings", patch: { theme: dark() ? "light" : "dark" } });
-}
 
 export function screenshotMenu(e: MouseEvent) {
   const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -42,37 +38,33 @@ function adaptiveVars(rgb: [number, number, number] | null | undefined, isDark: 
  * the navigation bar in either Framed or Adaptive (seamless site-matched) style.
  */
 export default function TopBar() {
+  const adaptiveOn = () => isAdaptive() && !settingsOpen();
   const style = createMemo<JSX.CSSProperties | undefined>(() =>
-    isAdaptive() ? adaptiveVars(activeTab()?.themeColor, dark()) : undefined,
+    adaptiveOn() ? adaptiveVars(activeTab()?.themeColor, dark()) : undefined,
   );
 
   return (
-    <header class="topbar" classList={{ adaptive: isAdaptive() }} style={style()}>
+    <header class="topbar" classList={{ adaptive: adaptiveOn() }} style={style()}>
       <Show when={state.sidebarCollapsed}>
         <button class="icon-btn" title="Show sidebar (Ctrl+S)" onClick={() => act({ type: "toggleSidebar" })}>
           <IconSidebar />
         </button>
       </Show>
       <Show when={state.settings.navInPage}>
-        <div class="topbar-nav" classList={{ adaptive: isAdaptive() }}>
+        <div class="topbar-nav" classList={{ adaptive: adaptiveOn() }}>
           <NavButtons />
-          <Omnibox adaptive={isAdaptive()} />
-          <Show when={!isAdaptive()}>
+          <Omnibox adaptive={adaptiveOn()} />
+          <Show when={!adaptiveOn()}>
             <ExtensionsButton />
           </Show>
         </div>
       </Show>
       <div class="drag-fill" data-drag />
-      <Show when={isAdaptive()}>
+      <Show when={adaptiveOn()}>
         <ExtensionsButton />
       </Show>
       <button class="icon-btn" title="Screenshot" onClick={screenshotMenu}>
         <IconCamera />
-      </button>
-      <button class="icon-btn theme-btn" title={dark() ? "Light mode" : "Dark mode"} onClick={toggleTheme}>
-        <span class="theme-icon" classList={{ dark: dark() }}>
-          <Show when={dark()} fallback={<IconMoon />}><IconSun /></Show>
-        </span>
       </button>
       <WindowControls />
     </header>

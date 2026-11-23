@@ -1,35 +1,33 @@
-import { For, onCleanup, Show } from "solid-js";
-import { act, type Settings as S } from "../ipc";
-import { currentSpace, setSettingsOpen, settingsOpen, state } from "../store";
+import { createSignal, For, onCleanup, Show } from "solid-js";
+import { act, extensionOp, on, type Settings as S } from "../ipc";
+import { activeTab, currentSpace, extensions, setSettingsOpen, settingsOpen, state } from "../store";
+import { IconClose, IconGlobe, IconMoon, IconPlus, IconPuzzle, IconSidebar, IconSun } from "./icons";
+
+type Section = "appearance" | "layout" | "search" | "extensions" | "shortcuts";
 
 const PRESETS = [262, 228, 200, 172, 152, 96, 46, 24, 0, 340, 300];
-
-function Segmented<T extends string>(p: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
-  return (
-    <div class="seg" role="radiogroup">
-      <For each={p.options}>
-        {([v, label]) => (
-          <button class="seg-item" classList={{ on: p.value === v }} role="radio" aria-checked={p.value === v} onClick={() => p.onChange(v)}>
-            {label}
-          </button>
-        )}
-      </For>
-    </div>
-  );
-}
+const STORE_URL = "https://chromewebstore.google.com/category/extensions";
 
 const set = (patch: Partial<S>) => act({ type: "updateSettings", patch });
 
-export default function SettingsPanel() {
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape" && settingsOpen()) setSettingsOpen(false);
-    if (e.ctrlKey && e.key === ",") {
-      e.preventDefault();
-      setSettingsOpen(!settingsOpen());
-    }
-  };
-  window.addEventListener("keydown", onKey);
-  onCleanup(() => window.removeEventListener("keydown", onKey));
+const SHORTCUTS: [string, string][] = [
+  ["Command bar / New tab", "Ctrl + T / Ctrl + K"],
+  ["Focus address bar", "Ctrl + L"],
+  ["Close / Unload tab", "Ctrl + W"],
+  ["Reopen closed tab", "Ctrl + Shift + T"],
+  ["Pin / Unpin tab to space", "Ctrl + D"],
+  ["Add / Remove Essential tab", "Ctrl + Shift + D"],
+  ["Toggle sidebar", "Ctrl + S"],
+  ["Switch tabs", "Ctrl + Tab / Ctrl + 1–9"],
+  ["Switch spaces", "Ctrl + Shift + 1–9"],
+  ["Screenshot area", "Ctrl + Shift + S"],
+  ["Copy page link", "Ctrl + Shift + C"],
+  ["Open & Edit PDF", "Ctrl + O"],
+  ["Settings", "Ctrl + ,"],
+];
+
+export default function SettingsPage() {
+  const [sec, setSec] = createSignal<Section>("appearance");
 
   const close = () => {
     setSettingsOpen(false);
@@ -37,90 +35,467 @@ export default function SettingsPanel() {
   };
 
   return (
-    <Show when={settingsOpen()}>
-      <div class="dialog-backdrop" onPointerDown={(e) => e.target === e.currentTarget && close()}>
-        <div class="dialog settings" role="dialog" aria-label="Settings">
-          <div class="settings-head">
-            <p class="dialog-title">Settings</p>
-            <button class="btn" onClick={close}>Done</button>
+    <div class="settings-page" data-overlay>
+      <nav class="st-nav" aria-label="Settings sections">
+        <div class="st-brand">
+          <div class="st-logo" />
+          <div>
+            <p class="st-brand-name">Mirage</p>
+            <p class="st-brand-sub">Settings</p>
           </div>
+        </div>
 
-          <p class="settings-label">Theme</p>
-          <Segmented value={state.settings.theme} options={[["system", "System"], ["light", "Light"], ["dark", "Dark"]]} onChange={(theme) => set({ theme })} />
+        <button class="st-nav-item" classList={{ on: sec() === "appearance" }} onClick={() => setSec("appearance")}>
+          <IconSun />
+          <span>Appearance</span>
+        </button>
+        <button class="st-nav-item" classList={{ on: sec() === "layout" }} onClick={() => setSec("layout")}>
+          <IconSidebar />
+          <span>Layout & Tabs</span>
+        </button>
+        <button class="st-nav-item" classList={{ on: sec() === "search" }} onClick={() => setSec("search")}>
+          <IconGlobe />
+          <span>Search</span>
+        </button>
+        <button class="st-nav-item" classList={{ on: sec() === "extensions" }} onClick={() => setSec("extensions")}>
+          <IconPuzzle />
+          <span>Extensions</span>
+          <Show when={extensions().length > 0}>
+            <span class="st-badge">{extensions().length}</span>
+          </Show>
+        </button>
+        <button class="st-nav-item" classList={{ on: sec() === "shortcuts" }} onClick={() => setSec("shortcuts")}>
+          <span class="st-kbd-glyph">⌘</span>
+          <span>Shortcuts</span>
+        </button>
 
-          <Show when={currentSpace()}>
-            {(space) => (
-              <>
-                <p class="settings-label">Colour of “{space().name}”</p>
-                <div class="hue-presets">
-                  <For each={PRESETS}>
-                    {(hue) => (
-                      <button
-                        class="swatch big"
-                        classList={{ selected: Math.abs(space().hue - hue) < 3 }}
-                        style={{ "--h": hue }}
-                        title={`Hue ${hue}`}
-                        onClick={() => act({ type: "updateSpace", id: space().id, hue })}
-                      />
+        <div class="st-nav-spacer" />
+        <Show when={activeTab()}>
+          <button class="st-back-btn" onClick={close}>
+            <span>Back to tab</span>
+            <kbd>Esc</kbd>
+          </button>
+        </Show>
+      </nav>
+
+      <div class="st-main">
+        <div class="st-content">
+          <Show when={sec() === "appearance"}>
+            <div class="st-header">
+              <div>
+                <h1 class="st-title">Appearance</h1>
+                <p class="st-desc">Customize Mirage's theme, window glass material, and space colors.</p>
+              </div>
+              <Show when={activeTab()}>
+                <button class="icon-btn" title="Close settings (Esc)" onClick={close}><IconClose /></button>
+              </Show>
+            </div>
+
+            <section class="st-card">
+              <div class="st-card-head">
+                <h2>Color Mode</h2>
+                <p>Applies to Mirage's interface and websites that follow system preference.</p>
+              </div>
+              <div class="st-choice-grid cols-3">
+                <button
+                  class="st-choice"
+                  classList={{ on: state.settings.theme === "light" }}
+                  onClick={() => set({ theme: "light" })}
+                >
+                  <div class="st-preview preview-light">
+                    <div class="pv-side"><div class="pv-pill" /></div>
+                    <div class="pv-page" />
+                  </div>
+                  <div class="st-choice-meta">
+                    <IconSun />
+                    <span>Light</span>
+                  </div>
+                </button>
+
+                <button
+                  class="st-choice"
+                  classList={{ on: state.settings.theme === "dark" }}
+                  onClick={() => set({ theme: "dark" })}
+                >
+                  <div class="st-preview preview-dark">
+                    <div class="pv-side"><div class="pv-pill" /></div>
+                    <div class="pv-page" />
+                  </div>
+                  <div class="st-choice-meta">
+                    <IconMoon />
+                    <span>Dark</span>
+                  </div>
+                </button>
+
+                <button
+                  class="st-choice"
+                  classList={{ on: state.settings.theme === "system" }}
+                  onClick={() => set({ theme: "system" })}
+                >
+                  <div class="st-preview preview-split">
+                    <div class="pv-side"><div class="pv-pill" /></div>
+                    <div class="pv-page" />
+                  </div>
+                  <div class="st-choice-meta">
+                    <span>System</span>
+                  </div>
+                </button>
+              </div>
+            </section>
+
+            <section class="st-card">
+              <div class="st-card-head">
+                <h2>Window Material</h2>
+                <p>Choose between translucent Windows Acrylic blur, subtle Mica, or opaque matte surfaces.</p>
+              </div>
+              <div class="st-choice-grid cols-3">
+                <button
+                  class="st-choice"
+                  classList={{ on: state.settings.material === "acrylic" }}
+                  onClick={() => set({ material: "acrylic" })}
+                >
+                  <div class="st-mat-swatch mat-acrylic" />
+                  <div class="st-choice-text">
+                    <strong>Acrylic Glass</strong>
+                    <span>Frosted translucent blur</span>
+                  </div>
+                </button>
+
+                <button
+                  class="st-choice"
+                  classList={{ on: state.settings.material === "mica" }}
+                  onClick={() => set({ material: "mica" })}
+                >
+                  <div class="st-mat-swatch mat-mica" />
+                  <div class="st-choice-text">
+                    <strong>Mica</strong>
+                    <span>Subtle desktop tint</span>
+                  </div>
+                </button>
+
+                <button
+                  class="st-choice"
+                  classList={{ on: state.settings.material === "solid" }}
+                  onClick={() => set({ material: "solid" })}
+                >
+                  <div class="st-mat-swatch mat-solid" />
+                  <div class="st-choice-text">
+                    <strong>Solid Matte</strong>
+                    <span>Opaque Arc finish</span>
+                  </div>
+                </button>
+              </div>
+            </section>
+
+            <Show when={currentSpace()}>
+              {(space) => (
+                <section class="st-card">
+                  <div class="st-card-head">
+                    <h2>Space Color — “{space().name}”</h2>
+                    <p>Each space has its own atmosphere. Websites themselves are never tinted.</p>
+                  </div>
+
+                  <div class="hue-presets">
+                    <For each={PRESETS}>
+                      {(hue) => (
+                        <button
+                          class="swatch big"
+                          classList={{ selected: Math.abs(space().hue - hue) < 3 }}
+                          style={{ "--h": hue }}
+                          title={`Hue ${hue}`}
+                          onClick={() => act({ type: "updateSpace", id: space().id, hue })}
+                        />
+                      )}
+                    </For>
+                  </div>
+
+                  <div class="st-slider-row">
+                    <span>Hue</span>
+                    <input
+                      class="hue-slider"
+                      type="range"
+                      min="0"
+                      max="359"
+                      value={space().hue}
+                      aria-label="Custom space hue"
+                      onInput={(e) => act({ type: "updateSpace", id: space().id, hue: Number(e.currentTarget.value) })}
+                    />
+                    <span class="st-val">{space().hue}°</span>
+                  </div>
+
+                  <div class="st-slider-row">
+                    <span>Intensity</span>
+                    <input
+                      class="range"
+                      type="range"
+                      min="0"
+                      max="100"
+                      value={Math.round(state.settings.tint * 100)}
+                      aria-label="Color intensity"
+                      onInput={(e) => set({ tint: Number(e.currentTarget.value) / 100 })}
+                    />
+                    <span class="st-val">{Math.round(state.settings.tint * 100)}%</span>
+                  </div>
+                </section>
+              )}
+            </Show>
+          </Show>
+
+          <Show when={sec() === "layout"}>
+            <div class="st-header">
+              <div>
+                <h1 class="st-title">Layout & Tabs</h1>
+                <p class="st-desc">Configure where navigation controls live and how the top bar blends with websites.</p>
+              </div>
+              <Show when={activeTab()}>
+                <button class="icon-btn" title="Close settings (Esc)" onClick={close}><IconClose /></button>
+              </Show>
+            </div>
+
+            <section class="st-card">
+              <div class="st-card-head">
+                <h2>Navigation Bar Position</h2>
+                <p>Keep the URL bar and navigation buttons inside the Arc-style sidebar, or place them above the page.</p>
+              </div>
+              <div class="st-choice-grid cols-2">
+                <button
+                  class="st-choice"
+                  classList={{ on: !state.settings.navInPage }}
+                  onClick={() => set({ navInPage: false })}
+                >
+                  <div class="st-choice-text">
+                    <strong>Compact Sidebar</strong>
+                    <span>Address bar, Essential tiles, and tabs all live in the vertical sidebar.</span>
+                  </div>
+                </button>
+
+                <button
+                  class="st-choice"
+                  classList={{ on: state.settings.navInPage }}
+                  onClick={() => set({ navInPage: true })}
+                >
+                  <div class="st-choice-text">
+                    <strong>Above the Page</strong>
+                    <span>Navigation and URL bar sit in the top bar while the sidebar focuses on tabs.</span>
+                  </div>
+                </button>
+              </div>
+            </section>
+
+            <Show when={state.settings.navInPage}>
+              <section class="st-card">
+                <div class="st-card-head">
+                  <h2>Top Bar Style</h2>
+                  <p>Framed keeps a rounded card around pages; Adaptive goes edge-to-edge and matches the active site's header color.</p>
+                </div>
+                <div class="st-choice-grid cols-2">
+                  <button
+                    class="st-choice"
+                    classList={{ on: state.settings.navStyle === "framed" }}
+                    onClick={() => set({ navStyle: "framed" })}
+                  >
+                    <div class="st-choice-text">
+                      <strong>Framed</strong>
+                      <span>Inset page card with rounded corners and space-colored frame.</span>
+                    </div>
+                  </button>
+
+                  <button
+                    class="st-choice"
+                    classList={{ on: state.settings.navStyle === "adaptive" }}
+                    onClick={() => set({ navStyle: "adaptive" })}
+                  >
+                    <div class="st-choice-text">
+                      <strong>Adaptive</strong>
+                      <span>Flush viewport; top bar adopts the website's header color with auto-contrast icons.</span>
+                    </div>
+                  </button>
+                </div>
+              </section>
+            </Show>
+
+            <section class="st-card">
+              <div class="st-row-between">
+                <div>
+                  <h2>Auto-Hide Sidebar</h2>
+                  <p class="st-sub">Collapse the sidebar and slide it out smoothly whenever you hover the left edge.</p>
+                </div>
+                <button class="btn" onClick={() => act({ type: "toggleSidebar" })}>
+                  {state.sidebarCollapsed ? "Pin Sidebar Open" : "Collapse Sidebar"}
+                </button>
+              </div>
+            </section>
+          </Show>
+
+          <Show when={sec() === "search"}>
+            <div class="st-header">
+              <div>
+                <h1 class="st-title">Search</h1>
+                <p class="st-desc">Choose the search engine used by the address bar and Command Bar.</p>
+              </div>
+              <Show when={activeTab()}>
+                <button class="icon-btn" title="Close settings (Esc)" onClick={close}><IconClose /></button>
+              </Show>
+            </div>
+
+            <section class="st-card">
+              <div class="st-list">
+                <For
+                  each={[
+                    ["google", "Google", "google.com"],
+                    ["duckduckgo", "DuckDuckGo", "duckduckgo.com — privacy-focused"],
+                    ["brave", "Brave Search", "search.brave.com — independent index"],
+                    ["bing", "Microsoft Bing", "bing.com"],
+                  ] as const}
+                >
+                  {([id, name, sub]) => (
+                    <button
+                      class="st-list-row"
+                      classList={{ on: state.settings.search === id }}
+                      onClick={() => set({ search: id })}
+                    >
+                      <div>
+                        <strong>{name}</strong>
+                        <span>{sub}</span>
+                      </div>
+                      <span class="st-radio" classList={{ on: state.settings.search === id }} />
+                    </button>
+                  )}
+                </For>
+              </div>
+            </section>
+          </Show>
+
+          <Show when={sec() === "extensions"}>
+            <div class="st-header">
+              <div>
+                <h1 class="st-title">Extensions</h1>
+                <p class="st-desc">Install extensions directly from the Chrome Web Store.</p>
+              </div>
+              <button
+                class="btn primary"
+                onClick={() => {
+                  setSettingsOpen(false);
+                  act({ type: "newTab", url: STORE_URL });
+                }}
+              >
+                <IconPlus /> Get Extensions
+              </button>
+            </div>
+
+            <section class="st-card">
+              <Show
+                when={extensions().length > 0}
+                fallback={
+                  <div class="st-empty-ext">
+                    <p>No extensions installed yet.</p>
+                    <button
+                      class="btn"
+                      onClick={() => {
+                        setSettingsOpen(false);
+                        act({ type: "newTab", url: STORE_URL });
+                      }}
+                    >
+                      Browse Chrome Web Store
+                    </button>
+                  </div>
+                }
+              >
+                <div class="st-list">
+                  <For each={extensions()}>
+                    {(ext) => (
+                      <div class="st-ext-item" classList={{ off: !ext.enabled }}>
+                        <Show when={ext.icon} fallback={<div class="ext-icon placeholder" />}>
+                          <img class="ext-icon" src={ext.icon!} alt="" />
+                        </Show>
+                        <div class="st-ext-info">
+                          <strong>{ext.name}</strong>
+                          <span>{ext.enabled ? "Enabled" : "Disabled"}</span>
+                        </div>
+                        <Show when={ext.options}>
+                          <button
+                            class="btn"
+                            onClick={() => {
+                              setSettingsOpen(false);
+                              extensionOp("options", { id: ext.id });
+                            }}
+                          >
+                            Options
+                          </button>
+                        </Show>
+                        <button class="btn" onClick={() => extensionOp("toggle", { id: ext.id })}>
+                          {ext.enabled ? "Turn off" : "Turn on"}
+                        </button>
+                        <button class="btn danger-btn" onClick={() => extensionOp("remove", { id: ext.id })}>
+                          Remove
+                        </button>
+                      </div>
                     )}
                   </For>
                 </div>
-                <input
-                  class="hue-slider"
-                  type="range"
-                  min="0"
-                  max="359"
-                  value={space().hue}
-                  aria-label="Custom colour"
-                  onInput={(e) => act({ type: "updateSpace", id: space().id, hue: Number(e.currentTarget.value) })}
-                />
-              </>
-            )}
+              </Show>
+            </section>
           </Show>
 
-          <p class="settings-label">Colour strength</p>
-          <input
-            class="range"
-            type="range"
-            min="0"
-            max="100"
-            value={Math.round(state.settings.tint * 100)}
-            aria-label="Colour strength"
-            onInput={(e) => set({ tint: Number(e.currentTarget.value) / 100 })}
-          />
+          <Show when={sec() === "shortcuts"}>
+            <div class="st-header">
+              <div>
+                <h1 class="st-title">Keyboard Shortcuts</h1>
+                <p class="st-desc">Quick navigation for tabs, spaces, screenshots, and tools.</p>
+              </div>
+              <Show when={activeTab()}>
+                <button class="icon-btn" title="Close settings (Esc)" onClick={close}><IconClose /></button>
+              </Show>
+            </div>
 
-          <p class="settings-label">Navigation bar</p>
-          <Segmented
-            value={state.settings.navInPage ? "top" : "side"}
-            options={[["side", "In the sidebar"], ["top", "Above the page"]]}
-            onChange={(v) => set({ navInPage: v === "top" })}
-          />
-
-          <Show when={state.settings.navInPage}>
-            <p class="settings-label">Top bar style</p>
-            <Segmented
-              value={state.settings.navStyle}
-              options={[
-                ["framed", "Framed"],
-                ["adaptive", "Adaptive (Matches site)"],
-              ]}
-              onChange={(navStyle) => set({ navStyle })}
-            />
+            <section class="st-card">
+              <div class="st-shortcuts">
+                <For each={SHORTCUTS}>
+                  {([label, keys]) => (
+                    <div class="st-shortcut-row">
+                      <span>{label}</span>
+                      <span class="st-keys">
+                        <For each={keys.split(" / ")}>
+                          {(chord, i) => (
+                            <>
+                              <Show when={i() > 0}><span class="st-or">or</span></Show>
+                              <kbd>{chord}</kbd>
+                            </>
+                          )}
+                        </For>
+                      </span>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </section>
           </Show>
-
-          <p class="settings-label">Search engine</p>
-          <Segmented
-            value={state.settings.search}
-            options={[["google", "Google"], ["bing", "Bing"], ["duckduckgo", "DuckDuckGo"], ["brave", "Brave"]]}
-            onChange={(search) => set({ search })}
-          />
-
-          <p class="settings-hint">
-            Shortcuts: <kbd>Ctrl</kbd> <kbd>T</kbd> command bar · <kbd>Ctrl</kbd> <kbd>S</kbd> sidebar · <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>D</kbd> essential ·{" "}
-            <kbd>Ctrl</kbd> <kbd>D</kbd> pin · <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>S</kbd> screenshot · <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>C</kbd> copy link
-          </p>
         </div>
       </div>
-    </Show>
+    </div>
   );
+}
+
+/** Global Ctrl+, & Escape listener mounted once in App. */
+export function bindSettingsKeys() {
+  onCleanup(
+    on("ui-action", (m) => {
+      if (m.name === "toggle-settings") {
+        const next = !settingsOpen();
+        setSettingsOpen(next);
+        if (!next) act({ type: "focusContent" });
+      }
+    }),
+  );
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && settingsOpen()) {
+      setSettingsOpen(false);
+      act({ type: "focusContent" });
+    } else if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+      e.preventDefault();
+      setSettingsOpen(!settingsOpen());
+    }
+  };
+  window.addEventListener("keydown", onKey);
+  onCleanup(() => window.removeEventListener("keydown", onKey));
 }

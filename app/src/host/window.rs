@@ -106,6 +106,17 @@ pub fn apply_theme(hwnd: HWND) {
     }
 }
 
+pub fn apply_backdrop(hwnd: HWND, material: &str) {
+    let backdrop = match material {
+        "acrylic" => DWMSBT_TRANSIENTWINDOW,
+        "solid" => DWMSBT_NONE,
+        _ => DWMSBT_MAINWINDOW,
+    };
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop as *const _ as _, std::mem::size_of_val(&backdrop) as u32);
+    }
+}
+
 fn frame_thickness(hwnd: HWND) -> (i32, i32) {
     unsafe {
         let dpi = GetDpiForWindow(hwnd);
@@ -127,10 +138,11 @@ impl Host {
         let (w, h) = self.client;
         if !maximized {
             let (bx, _) = frame_thickness(self.hwnd);
-            // A thinner top band (no padded border) leaves room to drag by the top edge when
-            // the sidebar is collapsed and only the inset gutter is chrome.
-            let by = unsafe { GetSystemMetricsForDpi(SM_CYFRAME, GetDpiForWindow(self.hwnd)) };
-            let (l, r, t, b) = (x < bx, x >= w - bx, y < by, y >= h - by);
+            // A thinner top band (and left band when the sidebar is collapsed) leaves room to drag
+            // by the top edge and hover-peek at the left edge without fighting an 8px resize zone.
+            let thin = unsafe { GetSystemMetricsForDpi(SM_CYFRAME, GetDpiForWindow(self.hwnd)) };
+            let lx_band = if self.state.sidebar_collapsed { thin } else { bx };
+            let (l, r, t, b) = (x < lx_band, x >= w - bx, y < thin, y >= h - bx);
             match (l, r, t, b) {
                 (true, _, true, _) => return HTTOPLEFT,
                 (_, true, true, _) => return HTTOPRIGHT,
@@ -255,7 +267,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_NCMOUSEMOVE => {
             let over = wparam.0 as u32 == HTMAXBUTTON;
-            with_host(|h| h.send(serde_json::json!({ "kind": "maxHover", "on": over })));
+            let mut pt = POINT { x: (lparam.0 & 0xffff) as i16 as i32, y: ((lparam.0 >> 16) & 0xffff) as i16 as i32 };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            with_host(|h| {
+                h.send(serde_json::json!({ "kind": "maxHover", "on": over }));
+                h.update_peek_hover(pt.x, pt.y, false);
+            });
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         0x02A2 /* WM_NCMOUSELEAVE */ => {

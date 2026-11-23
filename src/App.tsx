@@ -1,23 +1,32 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { act, on } from "./ipc";
 import { shortcut } from "./shortcuts";
-import { activeTab, commandOpen, currentSpace, dark, fullscreen, hoverLink, isAdaptive, peek, regionPicking, setPeek, settingsOpen, state, windowActive } from "./store";
+import {
+  activeTab,
+  commandOpen,
+  currentSpace,
+  dark,
+  fullscreen,
+  hoverLink,
+  isAdaptive,
+  peek,
+  regionPicking,
+  settingsOpen,
+  state,
+  windowActive,
+} from "./store";
 import { trackRegions } from "./regions";
 import Sidebar from "./components/Sidebar";
-import { MenuHost, menuOpen } from "./components/Menu";
+import { MenuHost } from "./components/Menu";
 import CommandBar from "./components/CommandBar";
 import InstallDialog, { installOpen } from "./components/InstallDialog";
 import TopBar from "./components/TopBar";
-import SettingsPanel from "./components/Settings";
+import SettingsPage, { bindSettingsKeys } from "./components/Settings";
 import { RegionPicker, ToastHost, useBrowserActions } from "./components/Screenshot";
-
-/** Hover dwell before the collapsed sidebar peeks, so window-edge resizing doesn't trigger it. */
-const PEEK_DWELL_MS = 160;
 
 export default function App() {
   const collapsed = () => state.sidebarCollapsed;
   const [popupRect, setPopupRect] = createSignal<[number, number, number, number] | null>(null);
-  let dwell: number | undefined;
 
   const onKey = (e: KeyboardEvent) => {
     const a = shortcut(e);
@@ -26,63 +35,61 @@ export default function App() {
     act(a);
   };
   window.addEventListener("keydown", onKey);
-  onCleanup(() => {
-    window.removeEventListener("keydown", onKey);
-    clearTimeout(dwell);
-  });
+  onCleanup(() => window.removeEventListener("keydown", onKey));
   onCleanup(on("popup", (m) => setPopupRect(m.rect)));
 
-  trackRegions(() => commandOpen() || installOpen() || settingsOpen() || regionPicking());
+  // Note: settingsOpen uses [data-overlay] on .settings-page rather than global modal,
+  // so the sidebar and window drag bar stay naturally interactive beside Settings!
+  trackRegions(() => commandOpen() || installOpen() || regionPicking());
   useBrowserActions();
+  bindSettingsKeys();
+
   createEffect(() => {
     document.documentElement.dataset.theme = dark() ? "dark" : "light";
+    document.documentElement.dataset.material = state.settings.material || "mica";
   });
 
-  const unpeek = () => {
-    clearTimeout(dwell);
-    if (!peek() || menuOpen()) return;
-    if (document.querySelector(".sidebar-wrap")?.contains(document.activeElement)) return;
-    setPeek(false);
-  };
-
-  // Leaving collapsed mode ends any peek.
   const peeking = () => collapsed() && peek();
 
   return (
     <div
       class="app"
-      classList={{ collapsed: collapsed(), peeking: peeking(), adaptive: isAdaptive(), inactive: !windowActive(), fullscreen: fullscreen() }}
+      classList={{
+        collapsed: collapsed(),
+        peeking: peeking(),
+        adaptive: isAdaptive(),
+        acrylic: state.settings.material === "acrylic",
+        inactive: !windowActive(),
+        fullscreen: fullscreen(),
+      }}
       style={{ "--hue": currentSpace()?.hue ?? 262, "--tint-k": state.settings.tint }}
     >
-      <main class="content" classList={{ live: !!activeTab() }}>
-        <Show when={!activeTab()}>
-          <div class="empty">
-            <div class="empty-mark" />
-            <p class="empty-title">Mirage</p>
-            <p class="empty-hint">
-              <kbd>Ctrl</kbd> <kbd>T</kbd> to open a tab
-            </p>
-          </div>
+      <main class="content" classList={{ live: !!activeTab() && !settingsOpen() }}>
+        <Show
+          when={settingsOpen()}
+          fallback={
+            <Show when={!activeTab()}>
+              <div class="empty">
+                <div class="empty-mark" />
+                <p class="empty-title">Mirage</p>
+                <p class="empty-hint">
+                  <kbd>Ctrl</kbd> <kbd>T</kbd> to open a tab
+                </p>
+              </div>
+            </Show>
+          }
+        >
+          <SettingsPage />
         </Show>
       </main>
       <TopBar />
-      <div
-        class="sidebar-wrap"
-        data-overlay={peeking() ? "" : undefined}
-        onMouseLeave={unpeek}
-      >
+      <div class="sidebar-wrap" data-overlay={peeking() ? "" : undefined}>
         <Sidebar />
       </div>
       <Show when={collapsed() && !peek()}>
         <div class="drag-top" data-drag />
-        <div
-          class="edge"
-          data-overlay
-          onMouseEnter={() => (dwell = window.setTimeout(() => setPeek(true), PEEK_DWELL_MS))}
-          onMouseLeave={() => clearTimeout(dwell)}
-        />
       </Show>
-      <Show when={hoverLink() && activeTab() && !commandOpen()}>
+      <Show when={hoverLink() && activeTab() && !commandOpen() && !settingsOpen()}>
         <div class="link-pill">{hoverLink()}</div>
       </Show>
       <Show when={popupRect()}>
@@ -90,7 +97,6 @@ export default function App() {
       </Show>
       <CommandBar />
       <InstallDialog />
-      <SettingsPanel />
       <RegionPicker />
       <ToastHost />
       <MenuHost />

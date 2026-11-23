@@ -14,6 +14,7 @@ interface Item {
 
 const run = (a: Action) => () => {
   setCommandOpen(false);
+  if (a.type === "activate" || a.type === "newTab" || a.type === "reopenClosed") setSettingsOpen(false);
   act(a);
 };
 
@@ -63,6 +64,7 @@ function commands(): Item[] {
     c("shotv", "Screenshot: visible page", { type: "screenshot", mode: "visible" }),
     c("shotf", "Screenshot: full page", { type: "screenshot", mode: "full" }),
     c("theme", "Toggle light / dark mode", { type: "updateSettings", patch: { theme: dark() ? "light" : "dark" } }),
+    c("acrylic", state.settings.material === "acrylic" ? "Window material: Mica" : "Window material: Acrylic Glass", { type: "updateSettings", patch: { material: state.settings.material === "acrylic" ? "mica" : "acrylic" } }),
     c("nav", state.settings.navInPage ? "Move navigation bar to the sidebar" : "Move navigation bar above the page", { type: "updateSettings", patch: { navInPage: !state.settings.navInPage } }),
     c("adaptive", state.settings.navStyle === "adaptive" ? "Top bar style: Framed" : "Top bar style: Adaptive (Matches site)", { type: "updateSettings", patch: { navInPage: true, navStyle: state.settings.navStyle === "adaptive" ? "framed" : "adaptive" } }),
     { key: "settings", title: "Settings", subtitle: "Ctrl+,", kind: "command" as const, run: () => { setCommandOpen(false); setSettingsOpen(true); } },

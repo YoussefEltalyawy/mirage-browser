@@ -37,6 +37,7 @@ export interface Closed {
 
 export interface Settings {
   theme: "system" | "light" | "dark";
+  material: "solid" | "mica" | "acrylic";
   navInPage: boolean;
   navStyle: "framed" | "adaptive";
   tint: number;
@@ -102,12 +103,13 @@ export type Action =
 export interface HostMessages {
   state: { state: Snapshot };
   tab: { tab: Tab };
-  "ui-action": { name: "command-bar" | "focus-omnibox" | "copy-url" | "screenshot-region" };
+  "ui-action": { name: "command-bar" | "focus-omnibox" | "copy-url" | "screenshot-region" | "toggle-settings" };
   screenshot: { path?: string; thumb?: string; error?: string };
   pdfSaved: { path?: string; name?: string; error?: string };
   window: { maximized: boolean; fullscreen: boolean };
   maxHover: { on: boolean };
   active: { on: boolean };
+  peek: { on: boolean };
   link: { url: string };
   extensions: { list: Extension[] };
   install: { phase: "loading" | "confirm" | "installing" | "done" | "error" | "cancelled"; id?: string; name?: string; icon?: string | null; permissions?: string[]; update?: boolean; error?: string };
@@ -160,7 +162,7 @@ const tabs = demo
 const mockState: Snapshot = {
   spaces: [{ id: 1, name: "Personal", hue: 262, active: tabs[4]?.id ?? null }, ...(demo ? [{ id: 2, name: "Work", hue: 200, active: null }] : [])],
   currentSpace: 1, tabs, sidebarCollapsed: false, closed: [],
-  settings: { theme: "system", navInPage: false, navStyle: "framed", tint: 0.5, search: "google" },
+  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google" },
 };
 
 function mock(msg: { kind: string; [k: string]: unknown }) {

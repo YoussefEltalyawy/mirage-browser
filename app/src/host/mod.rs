@@ -146,8 +146,10 @@ pub struct Regions {
     pub max: Option<[f64; 4]>,
     /// UI drawn over the page (menus, peeking sidebar, dialogs) that must receive input.
     pub overlays: Vec<[f64; 4]>,
-    /// A modal overlay (command bar) covers the page: all input goes to the UI.
+    /// A modal overlay (command bar, settings) covers the page: all input goes to the UI.
     pub modal: bool,
+    /// True when an input/menu inside the peeking sidebar wants peek to stay open.
+    pub keep_peek: bool,
 }
 
 pub struct Fullscreen {
@@ -505,6 +507,7 @@ impl Host {
                 }
             }
             Effect::Relayout => {
+                self.sync_peek_on_collapse();
                 self.layout(true);
                 if let Some(id) = self.visible_tab() {
                     self.sample_theme_color(id);
@@ -526,6 +529,9 @@ impl Host {
             Effect::OpenPdf => self.open_pdf_dialog(),
             Effect::Screenshot(id, mode) => self.screenshot(id, &mode, None),
             Effect::Ui(name) => {
+                if name == "focus-omnibox" && self.state.sidebar_collapsed && !self.state.settings.nav_in_page {
+                    self.set_peek(true);
+                }
                 self.focus(Target::Ui);
                 self.send(json!({ "kind": "ui-action", "name": name }));
             }
@@ -541,6 +547,7 @@ impl Host {
         };
         window::set_theme_override(mode);
         window::apply_theme(self.hwnd);
+        window::apply_backdrop(self.hwnd, &self.state.settings.material);
         let scheme = match mode {
             1 => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
             2 => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,

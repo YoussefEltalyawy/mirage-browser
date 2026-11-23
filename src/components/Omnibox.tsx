@@ -1,6 +1,6 @@
 import { createSignal, onCleanup, Show } from "solid-js";
 import { act, on } from "../ipc";
-import { activeTab, peek, setPeek, state } from "../store";
+import { activeTab, peek, requestPeek, setSettingsOpen, state } from "../store";
 import { IconLock, IconSearch } from "./icons";
 
 export function realTabUrl(url: string): string {
@@ -51,7 +51,7 @@ export default function Omnibox(p: { adaptive?: boolean }) {
   onCleanup(
     on("ui-action", (m) => {
       if (m.name !== "focus-omnibox") return;
-      if (!state.settings.navInPage && state.sidebarCollapsed) setPeek(true);
+      if (!state.settings.navInPage && state.sidebarCollapsed) requestPeek(true);
       requestAnimationFrame(() => open(!activeTab()));
     }),
   );
@@ -61,6 +61,11 @@ export default function Omnibox(p: { adaptive?: boolean }) {
     const text = value().trim();
     if (!text) return;
     setFocused(false);
+    if (/^(mirage:\/\/settings|about:settings)$/i.test(text)) {
+      setSettingsOpen(true);
+      return;
+    }
+    setSettingsOpen(false);
     act(newTab() || !activeTab() ? { type: "newTab", url: text } : { type: "navigate", input: text });
   };
 
@@ -111,7 +116,7 @@ export default function Omnibox(p: { adaptive?: boolean }) {
           onBlur={() => {
             setFocused(false);
             setNewTab(false);
-            if (peek() && !document.querySelector(".sidebar-wrap:hover")) setPeek(false);
+            if (peek() && !document.querySelector(".sidebar-wrap:hover")) requestPeek(false);
           }}
           onKeyDown={(e) => {
             if (e.key !== "Escape") return;

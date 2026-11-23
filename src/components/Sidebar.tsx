@@ -1,6 +1,6 @@
 import { Show } from "solid-js";
 import { act } from "../ipc";
-import { setSettingsOpen, state } from "../store";
+import { setSettingsOpen, settingsOpen, state } from "../store";
 import { IconGear, IconSearch, IconSidebar } from "./icons";
 import ExtensionsButton from "./Extensions";
 import NavButtons from "./NavButtons";
@@ -45,7 +45,12 @@ export default function Sidebar() {
       <div class="sidebar-fill" data-drag />
       <div class="sidebar-foot">
         <SpaceBar />
-        <button class="icon-btn gear" title="Settings (Ctrl+,)" onClick={() => setSettingsOpen(true)}>
+        <button
+          class="icon-btn gear"
+          classList={{ active: settingsOpen() }}
+          title="Settings (Ctrl+,)"
+          onClick={() => setSettingsOpen(!settingsOpen())}
+        >
           <IconGear />
         </button>
       </div>

@@ -1,6 +1,6 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { act, type Tab } from "../ipc";
-import { essentialTabs, pinnedTabs, state, todayTabs, currentSpace, stateHooks } from "../store";
+import { essentialTabs, pinnedTabs, setSettingsOpen, settingsOpen, state, todayTabs, currentSpace, stateHooks } from "../store";
 import { collapse, flipper } from "../motion";
 import { IconClose, IconGlobe, IconMuted, IconPlus, IconSpeaker } from "./icons";
 import { openMenu, type MenuItem } from "./Menu";
@@ -52,62 +52,135 @@ interface Drop {
   pinned: boolean;
   essential: boolean;
   y?: number;
+  label?: string;
 }
 
 const [dragging, setDragging] = createSignal<number | null>(null);
 const [drop, setDrop] = createSignal<Drop | null>(null);
 
-function computeDrop(x: number, y: number, list: HTMLElement | undefined): Drop | null {
-  const el = document.elementFromPoint(x, y);
-  if (!el?.closest(".sidebar")) return null;
+/** Layout Y (ignoring CSS transforms!) relative to viewport and relative to `list` scroll content. */
+function rowLayoutTop(el: HTMLElement, list: HTMLElement): { vpTop: number; listTop: number; height: number } {
+  let off = 0;
+  for (let cur: HTMLElement | null = el; cur && cur !== list; cur = cur.offsetParent as HTMLElement | null) {
+    off += cur.offsetTop;
+  }
+  const lr = list.getBoundingClientRect();
+  return { vpTop: lr.top - list.scrollTop + off, listTop: off, height: el.offsetHeight };
+}
 
-  const essentialZone = document.querySelector<HTMLElement>("[data-section='essential']");
-  if (essentialZone) {
-    const er = essentialZone.getBoundingClientRect();
-    const spaceHeader = document.querySelector<HTMLElement>(".space-header")?.getBoundingClientRect();
-    if (el.closest("[data-section='essential']") || (spaceHeader && y < spaceHeader.top)) {
-      const tiles = [...essentialZone.querySelectorAll<HTMLElement>("[data-tab-id]")];
+function computeDrop(x: number, y: number, draggedId: number, list: HTMLElement | undefined): Drop | null {
+  const sidebar = document.querySelector<HTMLElement>(".sidebar");
+  if (!sidebar) return null;
+  const sbRect = sidebar.getBoundingClientRect();
+  if (x < sbRect.left - 24 || x > sbRect.right + 48) return null;
+
+  const spaceHeader = sidebar.querySelector<HTMLElement>(".space-header")?.getBoundingClientRect();
+  const essentialZone = sidebar.querySelector<HTMLElement>("[data-section='essential']");
+
+  // Above SpaceHeader -> Essentials zone (no layout-shifting placeholder needed!)
+  if (spaceHeader && y < spaceHeader.top + 4) {
+    if (essentialZone) {
+      const tiles = [...essentialZone.querySelectorAll<HTMLElement>("[data-tab-id]")].filter(
+        (el) => Number(el.dataset.tabId) !== draggedId,
+      );
       for (const tile of tiles) {
         const r = tile.getBoundingClientRect();
         if (y < r.bottom && (y < r.top || x < r.left + r.width / 2)) {
-          return { before: Number(tile.dataset.tabId), pinned: false, essential: true };
+          return { before: Number(tile.dataset.tabId), pinned: false, essential: true, label: "Essential" };
         }
       }
-      if (y >= er.top - 12) return { before: null, pinned: false, essential: true };
     }
+    return { before: null, pinned: false, essential: true, label: "Add to Essentials" };
   }
 
   if (!list) return null;
-  let section = el.closest<HTMLElement>("[data-section='pinned'], [data-section='today']");
-  if (!section) {
-    const divider = list.querySelector(".divider")!.getBoundingClientRect();
-    section = list.querySelector<HTMLElement>(`[data-section="${y < divider.top ? "pinned" : "today"}"]`)!;
-    if (y >= divider.top) {
-      const rows = section.querySelectorAll<HTMLElement>("[data-tab-id]");
-      const first = rows[0]?.getBoundingClientRect();
-      if (first && y < first.top) {
-        const top = list.getBoundingClientRect().top - list.scrollTop;
-        return { before: Number(rows[0].dataset.tabId), pinned: false, essential: false, y: first.top - top - 1 };
-      }
-      y = Infinity;
+  const dividerEl = list.querySelector<HTMLElement>(".divider");
+  if (!dividerEl) return null;
+  const divBox = rowLayoutTop(dividerEl, list);
+
+  // Above the divider -> Pinned section; below the divider -> Today section.
+  const pinned = y < divBox.vpTop + divBox.height / 2;
+  const section = list.querySelector<HTMLElement>(`[data-section="${pinned ? "pinned" : "today"}"]`);
+  if (!section) return null;
+
+  // Exclude the dragged tab itself so its moving pointer never matches itself!
+  const rows = [...section.querySelectorAll<HTMLElement>("[data-tab-id]")].filter(
+    (el) => Number(el.dataset.tabId) !== draggedId,
+  );
+
+  for (const row of rows) {
+    const b = rowLayoutTop(row, list);
+    if (y < b.vpTop + b.height / 2) {
+      return {
+        before: Number(row.dataset.tabId),
+        pinned,
+        essential: false,
+        y: b.listTop - 1,
+        label: pinned && pinnedTabs().length === 0 ? "Pin" : undefined,
+      };
     }
   }
-  const pinned = section.dataset.section === "pinned";
-  const top = list.getBoundingClientRect().top - list.scrollTop;
-  const rows = [...section.querySelectorAll<HTMLElement>("[data-tab-id]")];
-  for (const row of rows) {
-    const r = row.getBoundingClientRect();
-    if (y < r.top + r.height / 2) return { before: Number(row.dataset.tabId), pinned, essential: false, y: r.top - top - 1 };
+
+  if (rows.length > 0) {
+    const last = rowLayoutTop(rows[rows.length - 1], list);
+    return { before: null, pinned, essential: false, y: last.listTop + last.height };
   }
-  const last = rows.at(-1)?.getBoundingClientRect();
-  const sr = section.getBoundingClientRect();
-  return { before: null, pinned, essential: false, y: (last ? last.bottom : sr.top + 2) - top - 1 };
+
+  // Empty target section: show line right above divider (for Pin) or below New Tab (for Today).
+  if (pinned) {
+    return { before: null, pinned: true, essential: false, y: Math.max(2, divBox.listTop - 2), label: "Pin to space" };
+  }
+  const newBtn = list.querySelector<HTMLElement>(".new-tab");
+  const nb = newBtn ? rowLayoutTop(newBtn, list) : divBox;
+  return { before: null, pinned: false, essential: false, y: nb.listTop + nb.height + 2 };
 }
 
 let listRef: HTMLDivElement | undefined;
 
+/** Computes vertical live-parting offset for non-dragged siblings so a real slot opens under the dragged tab. */
+function siblingOffset(tab: Tab): number {
+  const dragId = dragging();
+  const d = drop();
+  if (dragId == null || dragId === tab.id || !d || d.essential || tab.essential) return 0;
+  const draggedTab = state.tabs.find((t) => t.id === dragId);
+  if (!draggedTab) return 0;
+
+  const list = tab.pinned ? pinnedTabs() : todayTabs();
+  const sameOriginSection = !draggedTab.essential && draggedTab.space === state.currentSpace && draggedTab.pinned === tab.pinned;
+  const inTargetSection = d.pinned === tab.pinned;
+
+  const idx = list.findIndex((t) => t.id === tab.id);
+  if (idx < 0) return 0;
+  const step = 35; // 34px row + 1px gap
+
+  if (sameOriginSection && inTargetSection) {
+    const fromIdx = list.findIndex((t) => t.id === dragId);
+    const rawTo = d.before == null ? list.length : list.findIndex((t) => t.id === d.before);
+    const toIdx = rawTo < 0 ? list.length : rawTo;
+    // Moving down: items between (fromIdx, toIdx - 1] shift UP into the vacated slot.
+    if (fromIdx < toIdx && idx > fromIdx && idx < toIdx) return -step;
+    // Moving up: items in [toIdx, fromIdx) shift DOWN to make room.
+    if (toIdx < fromIdx && idx >= toIdx && idx < fromIdx) return step;
+    return 0;
+  }
+
+  if (sameOriginSection && !inTargetSection) {
+    // Dragged out of this section: rows below it close up smoothly.
+    const fromIdx = list.findIndex((t) => t.id === dragId);
+    return idx > fromIdx ? -step : 0;
+  }
+
+  if (!sameOriginSection && inTargetSection) {
+    // Dragged into this section from outside: rows at/after target shift down to open a slot.
+    const toIdx = d.before == null ? list.length : list.findIndex((t) => t.id === d.before);
+    return toIdx >= 0 && idx >= toIdx ? step : 0;
+  }
+
+  return 0;
+}
+
 function attachDrag(e: PointerEvent, tab: Tab, el: HTMLElement, axis: "xy" | "y") {
-  if (e.button !== 0 || (e.target as HTMLElement).closest(".tab-close, .tab-audio")) return;
+  if (e.button !== 0 || (e.target as HTMLElement).closest(".tab-close, .tab-audio, .essential-audio")) return;
   const start = { x: e.clientX, y: e.clientY };
   el.setPointerCapture(e.pointerId);
   const move = (ev: PointerEvent) => {
@@ -120,7 +193,7 @@ function attachDrag(e: PointerEvent, tab: Tab, el: HTMLElement, axis: "xy" | "y"
       axis === "xy"
         ? `translate(${ev.clientX - start.x}px, ${ev.clientY - start.y}px)`
         : `translateY(${ev.clientY - start.y}px)`;
-    setDrop(computeDrop(ev.clientX, ev.clientY, listRef));
+    setDrop(computeDrop(ev.clientX, ev.clientY, tab.id, listRef));
   };
   const up = (ev: PointerEvent) => {
     el.removeEventListener("pointermove", move);
@@ -131,13 +204,18 @@ function attachDrag(e: PointerEvent, tab: Tab, el: HTMLElement, axis: "xy" | "y"
     const wasDragging = dragging() != null;
     el.classList.remove("lifted");
     if (!wasDragging) {
-      if (ev.type === "pointerup") act({ type: "activate", id: tab.id });
+      if (ev.type === "pointerup") {
+        setSettingsOpen(false);
+        act({ type: "activate", id: tab.id });
+      }
     } else {
       const prev = el.getBoundingClientRect();
       el.style.transform = "";
       if (d && (d.before !== tab.id || d.essential !== tab.essential || d.pinned !== tab.pinned)) {
         act({ type: "move", id: tab.id, before: d.before, pinned: d.pinned, essential: d.essential });
       }
+      setDragging(null);
+      setDrop(null);
       requestAnimationFrame(() => {
         if (!el.isConnected) return;
         const now = el.getBoundingClientRect();
@@ -145,11 +223,12 @@ function attachDrag(e: PointerEvent, tab: Tab, el: HTMLElement, axis: "xy" | "y"
         const dy = prev.top - now.top;
         if (Math.hypot(dx, dy) > 0.5) {
           el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], {
-            duration: 200,
+            duration: 180,
             easing: "cubic-bezier(.2,.8,.2,1)",
           });
         }
       });
+      return;
     }
     setDragging(null);
     setDrop(null);
@@ -165,75 +244,84 @@ export function EssentialGrid() {
   const cols = () => Math.min(3, Math.max(1, essentialTabs().length));
   const dropHere = () => drop()?.essential === true;
   return (
-    <Show when={essentialTabs().length > 0 || dragging() != null}>
-      <div
-        class="essentials"
-        data-section="essential"
-        classList={{ empty: essentialTabs().length === 0, target: dropHere() }}
-        style={{ "--ess-cols": cols() }}
-      >
-        <For each={essentialTabs()}>
-          {(tab) => {
-            const active = () => currentSpace()?.active === tab.id;
-            return (
-              <div
-                class="essential-tile"
-                classList={{
-                  active: active(),
-                  dormant: tab.life === "discarded",
-                  dragging: dragging() === tab.id,
-                  before: drop()?.essential === true && drop()?.before === tab.id,
-                }}
-                role="tab"
-                data-tab-id={tab.id}
-                aria-selected={active()}
-                title={tabTitle(tab)}
-                onPointerDown={(e) => attachDrag(e, tab, e.currentTarget, "xy")}
-                onMouseDown={(e) => e.button === 1 && e.preventDefault()}
-                onAuxClick={(e) => e.button === 1 && act({ type: "closeTab", id: tab.id })}
-                onContextMenu={(e) => openMenu(e, tabMenu(tab))}
-              >
-                <span class="tab-icon essential-icon" classList={{ spinning: tab.loading, popped: !tab.loading }}>
-                  <Show when={tab.favicon} fallback={<IconGlobe />}>
-                    <img src={tab.favicon!} alt="" width="18" height="18" draggable={false} />
+    <>
+      <Show when={essentialTabs().length > 0}>
+        <div
+          class="essentials"
+          data-section="essential"
+          classList={{ target: dropHere() }}
+          style={{ "--ess-cols": cols() }}
+        >
+          <For each={essentialTabs()}>
+            {(tab) => {
+              const active = () => !settingsOpen() && currentSpace()?.active === tab.id;
+              return (
+                <div
+                  class="essential-tile"
+                  classList={{
+                    active: active(),
+                    dormant: tab.life === "discarded",
+                    dragging: dragging() === tab.id,
+                    before: drop()?.essential === true && drop()?.before === tab.id,
+                  }}
+                  role="tab"
+                  data-tab-id={tab.id}
+                  aria-selected={active()}
+                  title={tabTitle(tab)}
+                  onPointerDown={(e) => attachDrag(e, tab, e.currentTarget, "xy")}
+                  onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+                  onAuxClick={(e) => e.button === 1 && act({ type: "closeTab", id: tab.id })}
+                  onContextMenu={(e) => openMenu(e, tabMenu(tab))}
+                >
+                  <span class="tab-icon essential-icon" classList={{ spinning: tab.loading, popped: !tab.loading }}>
+                    <Show when={tab.favicon} fallback={<IconGlobe />}>
+                      <img src={tab.favicon!} alt="" width="18" height="18" draggable={false} />
+                    </Show>
+                  </span>
+                  <Show when={tab.audible || tab.muted}>
+                    <button
+                      class="essential-audio"
+                      classList={{ muted: tab.muted }}
+                      title={tab.muted ? "Unmute tab" : "Mute tab"}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => act({ type: "toggleMute", id: tab.id })}
+                    >
+                      <Show when={tab.muted} fallback={<IconSpeaker />}><IconMuted /></Show>
+                    </button>
                   </Show>
-                </span>
-                <Show when={tab.audible || tab.muted}>
-                  <button
-                    class="essential-audio"
-                    classList={{ muted: tab.muted }}
-                    title={tab.muted ? "Unmute tab" : "Mute tab"}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={() => act({ type: "toggleMute", id: tab.id })}
-                  >
-                    <Show when={tab.muted} fallback={<IconSpeaker />}><IconMuted /></Show>
-                  </button>
-                </Show>
-              </div>
-            );
-          }}
-        </For>
-        <Show when={essentialTabs().length === 0 && dragging() != null}>
-          <div class="drop-hint essential-hint">Drop to add to Essentials</div>
-        </Show>
-      </div>
-    </Show>
+                </div>
+              );
+            }}
+          </For>
+        </div>
+      </Show>
+      <Show when={dropHere() && essentialTabs().length === 0}>
+        <div class="drag-badge-top">Release to add to Essentials</div>
+      </Show>
+    </>
   );
 }
 
 function TabRow(p: { tab: Tab }) {
-  const active = () => currentSpace()?.active === p.tab.id;
+  const active = () => !settingsOpen() && currentSpace()?.active === p.tab.id;
   let row!: HTMLDivElement;
   const close = () => {
     if (p.tab.pinned) return act({ type: "closeTab", id: p.tab.id });
     collapse(row, () => act({ type: "closeTab", id: p.tab.id }));
   };
+  const shift = () => siblingOffset(p.tab);
 
   return (
     <div
       ref={row}
       class="tab"
-      classList={{ active: active(), dormant: p.tab.life === "discarded", dragging: dragging() === p.tab.id }}
+      classList={{
+        active: active(),
+        dormant: p.tab.life === "discarded",
+        dragging: dragging() === p.tab.id,
+        parting: dragging() != null && dragging() !== p.tab.id,
+      }}
+      style={dragging() !== p.tab.id && shift() !== 0 ? { transform: `translateY(${shift()}px)` } : undefined}
       role="tab"
       data-tab-id={p.tab.id}
       data-flip={`t${p.tab.id}`}
@@ -281,14 +369,14 @@ export default function TabList() {
   onCleanup(
     stateHooks.add({
       before: () => {
-        flip.measure();
+        if (dragging() == null) flip.measure();
         animateSpace = space !== 0 && space !== state.currentSpace;
       },
       after: () => {
         if (space !== 0 && space !== state.currentSpace) {
           list.animate([{ opacity: 0, transform: "translateX(10px)" }, { opacity: 1, transform: "none" }], { duration: 180, easing: "cubic-bezier(.2,.8,.2,1)" });
           flip.play({ enter: false });
-        } else if (!animateSpace) {
+        } else if (!animateSpace && dragging() == null) {
           flip.play();
         }
         space = state.currentSpace;
@@ -298,6 +386,7 @@ export default function TabList() {
   const [glide, setGlide] = createSignal<{ top: number; height: number } | null>(null);
   const placeGlider = () =>
     requestAnimationFrame(() => {
+      if (settingsOpen()) return setGlide(null);
       const id = currentSpace()?.active;
       const row = id == null ? null : list?.querySelector<HTMLElement>(`[data-tab-id="${id}"]`);
       if (!row || !list) return setGlide(null);
@@ -306,6 +395,7 @@ export default function TabList() {
       setGlide({ top, height: row.offsetHeight });
     });
   createEffect(() => {
+    settingsOpen();
     currentSpace()?.active;
     state.tabs.length;
     placeGlider();
@@ -326,12 +416,11 @@ export default function TabList() {
   });
   return (
     <div class="tabs" role="tablist" ref={list}>
-      <Show when={glide()}>{(g) => <div class="tab-glider" style={{ transform: `translateY(${g().top}px)`, height: `${g().height}px` }} />}</Show>
-      <div class="section" data-section="pinned" classList={{ empty: pinnedTabs().length === 0, armed: pinnedTabs().length === 0 && dragging() != null }}>
+      <Show when={dragging() == null ? glide() : null}>
+        {(g) => <div class="tab-glider" style={{ transform: `translateY(${g().top}px)`, height: `${g().height}px` }} />}
+      </Show>
+      <div class="section" data-section="pinned" classList={{ empty: pinnedTabs().length === 0 }}>
         <For each={pinnedTabs()}>{(tab) => <TabRow tab={tab} />}</For>
-        <Show when={pinnedTabs().length === 0 && dragging() != null && !drop()?.essential}>
-          <div class="drop-hint">Drop here to pin</div>
-        </Show>
       </div>
       <div class="divider" data-flip="divider">
         <span class="divider-line" />
@@ -348,8 +437,12 @@ export default function TabList() {
       <div class="section" data-section="today">
         <For each={todayTabs()}>{(tab) => <TabRow tab={tab} />}</For>
       </div>
-      <Show when={drop() && !drop()!.essential && drop()!.y !== undefined && !(drop()!.pinned && pinnedTabs().length === 0)}>
-        <div class="drop-line" style={{ top: `${drop()!.y}px` }} />
+      <Show when={drop() && !drop()!.essential && drop()!.y !== undefined}>
+        <div class="drop-line" style={{ top: `${drop()!.y}px` }}>
+          <Show when={drop()!.label}>
+            <span class="drop-pill">{drop()!.label}</span>
+          </Show>
+        </div>
       </Show>
     </div>
   );

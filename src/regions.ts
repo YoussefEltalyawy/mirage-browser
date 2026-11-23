@@ -18,6 +18,9 @@ let modal = () => false;
 function report() {
   scheduled = false;
   const visible = (el: Element) => (el as HTMLElement).offsetParent !== null || getComputedStyle(el).position === "fixed";
+  const sidebarEl = document.querySelector(".sidebar-wrap");
+  const active = document.activeElement;
+  const focusedInSidebar = !!active && active !== document.body && (active.tagName === "INPUT" || active.tagName === "TEXTAREA") && !!sidebarEl?.contains(active);
   const msg = {
     kind: "regions",
     drag: [...document.querySelectorAll("[data-drag]")].filter(visible).map(rect),
@@ -27,6 +30,7 @@ function report() {
     })(),
     overlays: [...document.querySelectorAll("[data-overlay]")].filter(visible).map(rect).filter((r) => r[2] > 0 && r[3] > 0),
     modal: modal(),
+    keepPeek: !!document.querySelector(".menu") || focusedInSidebar,
   };
   const json = JSON.stringify(msg);
   if (json !== last) {
@@ -48,9 +52,15 @@ export function trackRegions(isModal: () => boolean) {
     isModal();
     scheduleRegions();
   });
-  new MutationObserver(scheduleRegions).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style", "data-overlay", "data-drag"] });
+  new MutationObserver(scheduleRegions).observe(document.body, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ["class", "style", "data-overlay", "data-drag"],
+  });
   addEventListener("resize", scheduleRegions);
-  // Animations move overlays (sliding sidebar): follow them until they settle.
+  document.addEventListener("focusin", scheduleRegions);
+  document.addEventListener("focusout", scheduleRegions);
   document.addEventListener("transitionend", scheduleRegions, true);
   document.addEventListener("animationend", scheduleRegions, true);
 }

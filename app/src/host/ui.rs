@@ -135,6 +135,7 @@ impl Host {
                     max: serde_json::from_value(msg["max"].clone()).ok(),
                     overlays: rects(&msg["overlays"]),
                     modal,
+                    keep_peek: msg["keepPeek"].as_bool().unwrap_or(false),
                 };
                 if modal && !was_modal {
                     self.focus(Target::Ui);
@@ -158,6 +159,7 @@ impl Host {
                 }
             }
             Some("openPdf") => self.open_pdf_dialog(),
+            Some("setPeek") => self.set_peek(msg["on"].as_bool().unwrap_or(false)),
             _ => {}
         }
     }

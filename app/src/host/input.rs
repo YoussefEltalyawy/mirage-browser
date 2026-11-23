@@ -8,6 +8,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::{Host, Target};
+use crate::state::SIDEBAR_WIDTH;
 
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -18,11 +19,24 @@ pub struct InputState {
     pub hover: Option<Target>,
     pub focus: Target,
     pub tracking: bool,
+    /// Native-tracked collapsed-sidebar peek state (avoids CSS transition rect races).
+    pub peek: bool,
+    /// Disarmed right after collapsing under the pointer until the pointer leaves the button area.
+    pub peek_armed: bool,
+    pub peek_waiting: bool,
 }
 
 impl Default for InputState {
     fn default() -> Self {
-        Self { capture: None, hover: None, focus: Target::Ui, tracking: false }
+        Self {
+            capture: None,
+            hover: None,
+            focus: Target::Ui,
+            tracking: false,
+            peek: false,
+            peek_armed: true,
+            peek_waiting: false,
+        }
     }
 }
 
@@ -43,6 +57,9 @@ impl Host {
             return Target::Ui;
         }
         let (lx, ly) = (x as f64 / self.scale, y as f64 / self.scale);
+        if self.state.sidebar_collapsed && self.input.peek && lx < SIDEBAR_WIDTH {
+            return Target::Ui;
+        }
         if self.regions.overlays.iter().any(|r| contains(r, lx, ly)) {
             return Target::Ui;
         }
@@ -61,6 +78,10 @@ impl Host {
         }
         let down = matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK | WM_MBUTTONDBLCLK | WM_XBUTTONDBLCLK);
         let up = matches!(msg, WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP);
+        let buttons_down = (wparam.0 & 0x73) != 0 || self.input.capture.is_some();
+        if msg == WM_MOUSEMOVE {
+            self.update_peek_hover(pt.x, pt.y, buttons_down);
+        }
         // Wheel goes to whatever is under the pointer even during a drag.
         let target = match self.input.capture {
             Some(t) if msg != WM_MOUSEWHEEL && msg != WM_MOUSEHWHEEL => t,
@@ -132,6 +153,81 @@ impl Host {
             if let Some(h) = self.input.hover.take() {
                 self.leave(h);
             }
+        }
+        if self.input.peek && !self.regions.keep_peek && self.input.capture.is_none() {
+            if let Some((lx, ly)) = self.cursor_logical() {
+                let ch = self.client.1 as f64 / self.scale;
+                // Stay open if the cursor merely touched the 4px left resize border; close if it left.
+                if lx < -8.0 || lx > SIDEBAR_WIDTH + 14.0 || ly < 0.0 || ly > ch {
+                    self.set_peek(false);
+                }
+            } else {
+                self.set_peek(false);
+            }
+        }
+    }
+
+    fn cursor_logical(&self) -> Option<(f64, f64)> {
+        unsafe {
+            let mut pt = POINT::default();
+            GetCursorPos(&mut pt).ok()?;
+            let _ = ScreenToClient(self.hwnd, &mut pt);
+            Some((pt.x as f64 / self.scale, pt.y as f64 / self.scale))
+        }
+    }
+
+    pub fn set_peek(&mut self, on: bool) {
+        if self.input.peek != on {
+            self.input.peek = on;
+            self.send(serde_json::json!({ "kind": "peek", "on": on }));
+        }
+    }
+
+    pub fn sync_peek_on_collapse(&mut self) {
+        self.set_peek(false);
+        self.input.peek_waiting = false;
+        if self.state.sidebar_collapsed {
+            // If the user just clicked the top-left collapse button, wait until the pointer leaves
+            // the trigger strip before re-arming so it doesn't bounce back open immediately.
+            let at_trigger = self.cursor_logical().is_some_and(|(lx, _)| lx <= 24.0);
+            self.input.peek_armed = !at_trigger;
+        } else {
+            self.input.peek_armed = true;
+        }
+    }
+
+    pub fn update_peek_hover(&mut self, x: i32, y: i32, buttons_down: bool) {
+        if !self.state.sidebar_collapsed || self.fullscreen.is_some() {
+            if self.input.peek {
+                self.set_peek(false);
+            }
+            return;
+        }
+        let (lx, ly) = (x as f64 / self.scale, y as f64 / self.scale);
+        let ch = self.client.1 as f64 / self.scale;
+        if !self.input.peek {
+            if lx > 28.0 {
+                self.input.peek_armed = true;
+            }
+            if self.input.peek_armed && !buttons_down && !self.regions.modal && (-6.0..=16.0).contains(&lx) && ly >= 8.0 && ly <= ch - 4.0 {
+                if !self.input.peek_waiting {
+                    self.input.peek_waiting = true;
+                    self.after(90, |h| {
+                        h.input.peek_waiting = false;
+                        if !h.state.sidebar_collapsed || h.fullscreen.is_some() || h.regions.modal || h.input.capture.is_some() {
+                            return;
+                        }
+                        if let Some((cx, cy)) = h.cursor_logical() {
+                            let ch = h.client.1 as f64 / h.scale;
+                            if (-8.0..=22.0).contains(&cx) && cy >= 6.0 && cy <= ch - 2.0 {
+                                h.set_peek(true);
+                            }
+                        }
+                    });
+                }
+            }
+        } else if !buttons_down && !self.regions.keep_peek && lx > SIDEBAR_WIDTH + 14.0 {
+            self.set_peek(false);
         }
     }
 

@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { on, type Extension, type Snapshot, type Space, type Tab } from "./ipc";
+import { on, send, type Extension, type Snapshot, type Space, type Tab } from "./ipc";
 
 const [state, setState] = createStore<Snapshot>({
   spaces: [],
@@ -8,13 +8,17 @@ const [state, setState] = createStore<Snapshot>({
   tabs: [],
   sidebarCollapsed: false,
   closed: [],
-  settings: { theme: "system", navInPage: false, navStyle: "framed", tint: 0.5, search: "google" },
+  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google" },
 });
 
 export { state };
 
-/** UI-only: the collapsed sidebar is temporarily shown over the page. */
+/** UI-only: the collapsed sidebar is temporarily shown over the page (driven by native host hover). */
 export const [peek, setPeek] = createSignal(false);
+export const requestPeek = (on: boolean) => {
+  setPeek(on);
+  send({ kind: "setPeek", on });
+};
 /** UI-only: the command bar covers the page. */
 export const [commandOpen, setCommandOpen] = createSignal(false);
 export const [maximized, setMaximized] = createSignal(false);
@@ -69,6 +73,7 @@ export function initStore() {
   });
   on("maxHover", (m) => setMaxHover(m.on));
   on("active", (m) => setWindowActive(m.on));
+  on("peek", (m) => setPeek(m.on));
   on("link", (m) => setHoverLink(m.url));
   on("extensions", (m) => setExtensions(m.list));
 }
