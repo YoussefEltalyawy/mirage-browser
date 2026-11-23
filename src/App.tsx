@@ -1,7 +1,7 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { act, on } from "./ipc";
 import { shortcut } from "./shortcuts";
-import { activeTab, commandOpen, currentSpace, dark, fullscreen, hoverLink, peek, regionPicking, setPeek, settingsOpen, state, windowActive } from "./store";
+import { activeTab, commandOpen, currentSpace, dark, fullscreen, hoverLink, isAside, peek, regionPicking, setPeek, settingsOpen, state, windowActive } from "./store";
 import { trackRegions } from "./regions";
 import Sidebar from "./components/Sidebar";
 import { MenuHost, menuOpen } from "./components/Menu";
@@ -51,7 +51,7 @@ export default function App() {
   return (
     <div
       class="app"
-      classList={{ collapsed: collapsed(), peeking: peeking(), inactive: !windowActive(), fullscreen: fullscreen() }}
+      classList={{ collapsed: collapsed(), peeking: peeking(), aside: isAside(), inactive: !windowActive(), fullscreen: fullscreen() }}
       style={{ "--hue": currentSpace()?.hue ?? 262, "--tint-k": state.settings.tint }}
     >
       <main class="content" classList={{ live: !!activeTab() }}>

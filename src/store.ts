@@ -8,7 +8,7 @@ const [state, setState] = createStore<Snapshot>({
   tabs: [],
   sidebarCollapsed: false,
   closed: [],
-  settings: { theme: "system", navInPage: false, tint: 0.5, search: "google" },
+  settings: { theme: "system", navInPage: false, navStyle: "mirage", tint: 0.5, search: "google" },
 });
 
 export { state };
@@ -41,8 +41,10 @@ export const activeTab = (): Tab | undefined => {
   return id == null ? undefined : state.tabs.find((t) => t.id === id);
 };
 
-export const pinnedTabs = () => state.tabs.filter((t) => t.space === state.currentSpace && t.pinned);
-export const todayTabs = () => state.tabs.filter((t) => t.space === state.currentSpace && !t.pinned);
+export const isAside = () => state.settings.navInPage && state.settings.navStyle === "aside";
+export const essentialTabs = () => state.tabs.filter((t) => t.essential);
+export const pinnedTabs = () => state.tabs.filter((t) => !t.essential && t.space === state.currentSpace && t.pinned);
+export const todayTabs = () => state.tabs.filter((t) => !t.essential && t.space === state.currentSpace && !t.pinned);
 
 type Hook = { before: () => void; after: () => void };
 const hooks = new Set<Hook>();

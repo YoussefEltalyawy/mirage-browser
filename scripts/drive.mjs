@@ -13,7 +13,7 @@ const pages = browser.contexts().flatMap((c) => c.pages());
 // Playwright emulates a light colour scheme on attach; restore the real system preference.
 await Promise.all(pages.map((p) => p.emulateMedia({ colorScheme: null }).catch(() => {})));
 const isUi = async (p) =>
-  /localhost:1430|tauri\.localhost/.test(p.url()) &&
+  /localhost:1430|mirage\.ui|tauri\.localhost/.test(p.url()) &&
   (await p.evaluate(() => !!document.querySelector(".sidebar")).catch(() => false));
 const ui = (await Promise.all(pages.map(async (p) => ((await isUi(p)) ? p : null)))).find(Boolean);
 const errors = [];

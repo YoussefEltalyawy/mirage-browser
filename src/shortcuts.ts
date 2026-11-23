@@ -19,6 +19,7 @@ export function shortcut(e: KeyboardEvent): Action | null {
   if (e.shiftKey) {
     if (digit) return { type: "switchSpaceIndex", index: Number(digit[1]) - 1 };
     if (e.code === "KeyC") return { type: "copyUrl" };
+    if (e.code === "KeyD") return { type: "toggleEssential" };
     if (e.code === "KeyS") return { type: "screenshot", mode: "region" };
     return e.code === "KeyT" ? { type: "reopenClosed" } : null;
   }

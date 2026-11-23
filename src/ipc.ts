@@ -6,11 +6,13 @@ export type Life = "live" | "suspended" | "discarded";
 export interface Tab {
   id: number;
   space: number;
+  essential: boolean;
   pinned: boolean;
   pinnedUrl: string | null;
   url: string;
   title: string;
   favicon: string | null;
+  themeColor: [number, number, number] | null;
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -36,6 +38,7 @@ export interface Closed {
 export interface Settings {
   theme: "system" | "light" | "dark";
   navInPage: boolean;
+  navStyle: "mirage" | "aside";
   tint: number;
   search: "google" | "bing" | "duckduckgo" | "brave";
 }
@@ -72,7 +75,9 @@ export type Action =
   | { type: "reload" }
   | { type: "stop" }
   | { type: "togglePin"; id?: number | null }
-  | { type: "move"; id: number; before: number | null; pinned: boolean }
+  | { type: "toggleEssential"; id?: number | null }
+  | { type: "forceCloseTab"; id: number }
+  | { type: "move"; id: number; before: number | null; pinned: boolean; essential?: boolean }
   | { type: "duplicate"; id: number }
   | { type: "resetPinned"; id: number }
   | { type: "moveToSpace"; id: number; space: number }
@@ -141,19 +146,19 @@ export const extensionOp = (op: string, extra: Record<string, unknown> = {}) => 
 
 const demo = new URLSearchParams(location.search).has("demo");
 let nextId = 3;
-const mk = (url: string, title: string, pinned = false, space = 1): Tab => ({
-  id: nextId++, space, pinned, pinnedUrl: pinned ? url : null, url, title, favicon: null,
+const mk = (url: string, title: string, pinned = false, space = 1, essential = false): Tab => ({
+  id: nextId++, space, essential, pinned, pinnedUrl: pinned || essential ? url : null, url, title, favicon: null, themeColor: null,
   loading: false, canGoBack: true, canGoForward: false, audible: false, muted: false, life: "live", lastActive: Date.now() - nextId * 1000,
 });
 const tabs = demo
-  ? [mk("https://mail.google.com/", "Inbox", true), mk("https://calendar.google.com/", "Calendar", true),
-     mk("https://github.com/tauri-apps/tauri", "tauri-apps/tauri: Build smaller, faster apps"),
+  ? [mk("https://github.com/", "GitHub", false, 1, true), mk("https://mail.google.com/", "Inbox", false, 1, true), mk("https://calendar.google.com/", "Calendar", false, 1, true),
+     mk("https://ankhbytalyawy.vercel.app/", "Stopwatch", true),
      mk("https://news.ycombinator.com/", "Hacker News"), mk("https://developer.mozilla.org/en-US/docs/Web", "Web technology for developers | MDN")]
   : [];
 const mockState: Snapshot = {
-  spaces: [{ id: 1, name: "Personal", hue: 262, active: tabs[2]?.id ?? null }, ...(demo ? [{ id: 2, name: "Work", hue: 200, active: null }] : [])],
+  spaces: [{ id: 1, name: "Personal", hue: 262, active: tabs[4]?.id ?? null }, ...(demo ? [{ id: 2, name: "Work", hue: 200, active: null }] : [])],
   currentSpace: 1, tabs, sidebarCollapsed: false, closed: [],
-  settings: { theme: "system", navInPage: false, tint: 0.5, search: "google" },
+  settings: { theme: "system", navInPage: false, navStyle: "mirage", tint: 0.5, search: "google" },
 };
 
 function mock(msg: { kind: string; [k: string]: unknown }) {
@@ -177,11 +182,14 @@ function mock(msg: { kind: string; [k: string]: unknown }) {
     case "focusOmnibox": return dispatch({ kind: "ui-action", name: "focus-omnibox" } as never);
     case "activate": space().active = a.id; break;
     case "closeTab": mockState.tabs = mockState.tabs.filter((t) => t.id !== (a.id ?? space().active)); break;
-    case "togglePin": { const t = mockState.tabs.find((t) => t.id === (a.id ?? space().active)); if (t) t.pinned = !t.pinned; break; }
+    case "forceCloseTab": mockState.tabs = mockState.tabs.filter((t) => t.id !== a.id); break;
+    case "togglePin": { const t = mockState.tabs.find((t) => t.id === (a.id ?? space().active)); if (t) { t.essential = false; t.pinned = !t.pinned; } break; }
+    case "toggleEssential": { const t = mockState.tabs.find((t) => t.id === (a.id ?? space().active)); if (t) { t.essential = !t.essential; if (t.essential) t.pinned = false; } break; }
     case "move": {
       const i = mockState.tabs.findIndex((t) => t.id === a.id);
       const [t] = mockState.tabs.splice(i, 1);
-      t.pinned = a.pinned;
+      t.essential = !!a.essential;
+      t.pinned = t.essential ? false : a.pinned;
       const j = a.before == null ? mockState.tabs.length : mockState.tabs.findIndex((x) => x.id === a.before);
       mockState.tabs.splice(j < 0 ? mockState.tabs.length : j, 0, t);
       break;

@@ -37,9 +37,12 @@ pub enum Life {
 pub struct Tab {
     pub id: TabId,
     pub space: SpaceId,
+    /// Global icon-tile tab at the very top of the sidebar (shared across all spaces).
+    #[serde(default)]
+    pub essential: bool,
     #[serde(default)]
     pub pinned: bool,
-    /// Home URL of a pinned tab; "closing" a pinned tab unloads it and resets to this.
+    /// Home URL of an essential or pinned tab; "closing" unloads it and resets to this.
     #[serde(default)]
     pub pinned_url: Option<String>,
     pub url: String,
@@ -47,6 +50,9 @@ pub struct Tab {
     pub title: String,
     #[serde(default)]
     pub favicon: Option<String>,
+    /// Sampled top-of-page / theme-color RGB for Aside-style seamless top bar.
+    #[serde(default)]
+    pub theme_color: Option<[u8; 3]>,
     #[serde(default)]
     pub loading: bool,
     #[serde(default)]
@@ -110,6 +116,8 @@ pub struct Settings {
     pub theme: String,
     /// Navigation bar (back/forward/reload, address, extensions) in the top bar instead of the sidebar.
     pub nav_in_page: bool,
+    /// Top bar look when `nav_in_page` is true: "mirage" (framed card) | "aside" (flush, matches site colour).
+    pub nav_style: String,
     /// Strength of the space colour tint, 0..1.
     pub tint: f64,
     /// "google" | "bing" | "duckduckgo" | "brave"
@@ -118,7 +126,13 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "system".into(), nav_in_page: false, tint: 0.5, search: "google".into() }
+        Self {
+            theme: "system".into(),
+            nav_in_page: false,
+            nav_style: "mirage".into(),
+            tint: 0.5,
+            search: "google".into(),
+        }
     }
 }
 
@@ -152,8 +166,10 @@ pub enum Action {
     Reload,
     Stop,
     TogglePin { id: Option<TabId> },
-    /// Drag & drop: place `id` before `before` (or at the end of the section) as pinned/today.
-    Move { id: TabId, before: Option<TabId>, pinned: bool },
+    ToggleEssential { id: Option<TabId> },
+    ForceCloseTab { id: TabId },
+    /// Drag & drop: place `id` before `before` (or at the end of the section) as essential/pinned/today.
+    Move { id: TabId, before: Option<TabId>, pinned: bool, #[serde(default)] essential: bool },
     Duplicate { id: TabId },
     ResetPinned { id: TabId },
     MoveToSpace { id: TabId, space: SpaceId },
@@ -226,6 +242,9 @@ impl State {
             t.audible = false;
             t.can_go_back = false;
             t.can_go_forward = false;
+            if t.essential {
+                t.pinned = false;
+            }
             if !spaces.contains(&t.space) {
                 t.space = first;
             }
@@ -236,7 +255,7 @@ impl State {
         self.closed.drain(..excess);
         let tabs = &self.tabs;
         for s in &mut self.spaces {
-            s.active = s.active.filter(|a| tabs.iter().any(|t| t.id == *a && t.space == s.id));
+            s.active = s.active.filter(|a| tabs.iter().any(|t| t.id == *a && (t.essential || t.space == s.id)));
         }
         self
     }
@@ -280,31 +299,49 @@ impl State {
         self.tab(id).filter(|t| t.life != Life::Discarded).map(|t| t.id)
     }
 
-    /// Sidebar order for a space: pinned first, then Today.
+    /// Sidebar order for a space: global Essentials first, then the space's Pinned, then Today.
     pub fn space_list(&self, space: SpaceId) -> Vec<TabId> {
-        let in_space = |pinned: bool| self.tabs.iter().filter(move |t| t.space == space && t.pinned == pinned);
-        in_space(true).chain(in_space(false)).map(|t| t.id).collect()
+        let essentials = self.tabs.iter().filter(|t| t.essential);
+        let in_space = |pinned: bool| self.tabs.iter().filter(move |t| !t.essential && t.space == space && t.pinned == pinned);
+        essentials.chain(in_space(true)).chain(in_space(false)).map(|t| t.id).collect()
     }
 
     fn neighbor(&self, id: TabId) -> Option<TabId> {
-        let list = self.space_list(self.tab(id)?.space);
+        let tab = self.tab(id)?;
+        let space = if tab.essential { self.current_space } else { tab.space };
+        let list = self.space_list(space);
         let i = list.iter().position(|t| *t == id)?;
         list.get(i + 1).or_else(|| i.checked_sub(1).and_then(|j| list.get(j))).copied()
+    }
+
+    fn essential_end(&self) -> usize {
+        self.tabs.iter().rposition(|t| t.essential).map_or(0, |i| i + 1)
     }
 
     /// Vec index where a tab of `space` lands at the top of Today (or end of Pinned).
     fn section_index(&self, space: SpaceId, pinned: bool) -> usize {
         let pos = if pinned {
-            self.tabs.iter().rposition(|t| t.space == space && t.pinned).map(|i| i + 1)
+            self.tabs
+                .iter()
+                .rposition(|t| !t.essential && t.space == space && t.pinned)
+                .map(|i| i + 1)
+                .or_else(|| self.tabs.iter().position(|t| !t.essential && t.space == space))
         } else {
-            self.tabs.iter().position(|t| t.space == space && !t.pinned)
+            self.tabs
+                .iter()
+                .position(|t| !t.essential && t.space == space && !t.pinned)
+                .or_else(|| self.tabs.iter().rposition(|t| !t.essential && t.space == space).map(|i| i + 1))
         };
-        pos.unwrap_or(self.tabs.len())
+        pos.unwrap_or_else(|| self.tabs.len().max(self.essential_end()))
+    }
+
+    pub fn is_aside(&self) -> bool {
+        self.settings.nav_in_page && self.settings.nav_style == "aside"
     }
 
     pub fn content_left(&self) -> f64 {
         if self.sidebar_collapsed {
-            INSET
+            if self.is_aside() { 0.0 } else { INSET }
         } else {
             SIDEBAR_WIDTH
         }
@@ -330,7 +367,7 @@ impl State {
         let id = self.next_id();
         let space = self.current_space;
         let at = after
-            .filter(|a| self.tab(*a).is_some_and(|t| t.space == space && !t.pinned))
+            .filter(|a| self.tab(*a).is_some_and(|t| !t.essential && t.space == space && !t.pinned))
             .and_then(|a| self.index_of(a))
             .map_or_else(|| self.section_index(space, false), |i| i + 1);
         self.tabs.insert(
@@ -338,11 +375,13 @@ impl State {
             Tab {
                 id,
                 space,
+                essential: false,
                 pinned: false,
                 pinned_url: None,
                 url: url.to_string(),
                 title: String::new(),
                 favicon: None,
+                theme_color: None,
                 loading: true,
                 can_go_back: false,
                 can_go_forward: false,
@@ -376,20 +415,20 @@ impl State {
     }
 
     fn activate(&mut self, id: TabId, fx: &mut Vec<Effect>) {
-        let Some(space) = self.tab(id).map(|t| t.space) else { return };
-        if space == self.current_space && self.active() == Some(id) && self.active_live().is_some() {
+        let Some((tab_space, essential)) = self.tab(id).map(|t| (t.space, t.essential)) else { return };
+        let target_space = if essential { self.current_space } else { tab_space };
+        if target_space == self.current_space && self.active() == Some(id) && self.active_live().is_some() {
             return;
         }
         if self.active() != Some(id) {
             self.hide_active(fx);
         }
-        self.current_space = space;
-        self.show_tab(id, fx);
+        self.current_space = target_space;
+        self.show_tab(id, target_space, fx);
     }
 
-    /// Makes `id` the visible tab of its space (creating its webview if needed).
-    fn show_tab(&mut self, id: TabId, fx: &mut Vec<Effect>) {
-        let Some(space) = self.tab(id).map(|t| t.space) else { return };
+    /// Makes `id` the visible tab of `space` (creating its webview if needed).
+    fn show_tab(&mut self, id: TabId, space: SpaceId, fx: &mut Vec<Effect>) {
         self.set_active(space, Some(id));
         let Some(t) = self.tab_mut(id) else { return };
         t.last_active = now_ms();
@@ -415,14 +454,15 @@ impl State {
 
     fn close(&mut self, id: TabId, fx: &mut Vec<Effect>) {
         let Some(tab) = self.tab(id).cloned() else { return };
-        let was_active = self.spaces.iter().any(|s| s.active == Some(id));
-        let back = tab.opener.filter(|o| self.tab(*o).is_some_and(|t| t.space == tab.space));
-        let next = if was_active { back.or_else(|| self.neighbor(id)) } else { None };
+        let active_spaces: Vec<SpaceId> = self.spaces.iter().filter(|s| s.active == Some(id)).map(|s| s.id).collect();
+        let was_current_active = active_spaces.contains(&self.current_space);
+        let back = tab.opener.filter(|o| self.tab(*o).is_some_and(|t| t.essential || t.space == self.current_space));
+        let next = if was_current_active { back.or_else(|| self.neighbor(id)) } else { None };
         if tab.life != Life::Discarded {
             fx.push(Effect::Close(id));
         }
-        if tab.pinned {
-            // Arc semantics: closing a pinned tab unloads it and resets it home.
+        if tab.pinned || tab.essential {
+            // Arc/Zen semantics: closing an essential or pinned tab unloads it and resets it home.
             let t = self.tab_mut(id).expect("exists");
             t.life = Life::Discarded;
             t.loading = false;
@@ -432,13 +472,31 @@ impl State {
             if let Some(home) = t.pinned_url.clone().filter(|h| *h != t.url) {
                 t.url = home;
                 t.title.clear();
+                t.theme_color = None;
             }
         } else {
             self.tabs.retain(|t| t.id != id);
             self.remember(tab.clone());
         }
-        if was_active {
-            self.select_after_removal(tab.space, next, fx);
+        for sp in active_spaces {
+            let pick = if sp == self.current_space { next } else { None };
+            self.select_after_removal(sp, pick, fx);
+        }
+    }
+
+    fn force_close(&mut self, id: TabId, fx: &mut Vec<Effect>) {
+        let Some(tab) = self.tab(id).cloned() else { return };
+        let active_spaces: Vec<SpaceId> = self.spaces.iter().filter(|s| s.active == Some(id)).map(|s| s.id).collect();
+        let was_current_active = active_spaces.contains(&self.current_space);
+        let next = if was_current_active { self.neighbor(id) } else { None };
+        if tab.life != Life::Discarded {
+            fx.push(Effect::Close(id));
+        }
+        self.tabs.retain(|t| t.id != id);
+        self.remember(tab);
+        for sp in active_spaces {
+            let pick = if sp == self.current_space { next } else { None };
+            self.select_after_removal(sp, pick, fx);
         }
     }
 
@@ -459,22 +517,50 @@ impl State {
         self.activate(list[next as usize], fx);
     }
 
-    fn place(&mut self, id: TabId, before: Option<TabId>, pinned: bool) {
+    fn place(&mut self, id: TabId, before: Option<TabId>, pinned: bool, essential: bool) {
         let Some(i) = self.index_of(id) else { return };
         let mut tab = self.tabs.remove(i);
+        if essential {
+            tab.essential = true;
+            tab.pinned = false;
+            if tab.pinned_url.is_none() {
+                tab.pinned_url = Some(tab.url.clone());
+            }
+            let at = before
+                .filter(|b| *b != id && self.tab(*b).is_some_and(|t| t.essential))
+                .and_then(|b| self.index_of(b))
+                .unwrap_or_else(|| self.essential_end());
+            self.tabs.insert(at, tab);
+            return;
+        }
+        if tab.essential {
+            tab.essential = false;
+            tab.space = self.current_space;
+            for s in &mut self.spaces {
+                if s.id != tab.space && s.active == Some(id) {
+                    s.active = None;
+                }
+            }
+            if !pinned {
+                tab.pinned_url = None;
+            }
+        }
         if tab.pinned != pinned {
             tab.pinned = pinned;
             tab.pinned_url = pinned.then(|| tab.url.clone());
         }
         let space = tab.space;
         let at = before
-            .filter(|b| *b != id && self.tab(*b).is_some_and(|t| t.space == space && t.pinned == pinned))
+            .filter(|b| *b != id && self.tab(*b).is_some_and(|t| !t.essential && t.space == space && t.pinned == pinned))
             .and_then(|b| self.index_of(b))
             .unwrap_or_else(|| {
                 if pinned {
                     self.section_index(space, true)
                 } else {
-                    self.tabs.iter().rposition(|t| t.space == space).map_or(self.tabs.len(), |i| i + 1)
+                    self.tabs
+                        .iter()
+                        .rposition(|t| !t.essential && t.space == space)
+                        .map_or_else(|| self.tabs.len().max(self.essential_end()), |i| i + 1)
                 }
             });
         self.tabs.insert(at, tab);
@@ -484,10 +570,16 @@ impl State {
         if id == self.current_space || !self.spaces.iter().any(|s| s.id == id) {
             return;
         }
+        let prev = self.active();
+        let next = self.spaces.iter().find(|s| s.id == id).and_then(|s| s.active);
+        if prev == next && self.active_live().is_some() {
+            self.current_space = id;
+            return;
+        }
         self.hide_active(fx);
         self.current_space = id;
         match self.active() {
-            Some(tab) => self.show_tab(tab, fx),
+            Some(tab) => self.show_tab(tab, id, fx),
             None => fx.push(Effect::Relayout),
         }
     }
@@ -569,12 +661,29 @@ impl State {
             }
             Action::TogglePin { id } => {
                 if let Some(t) = id.or(self.active()).and_then(|id| self.tab(id)) {
-                    let (id, pinned) = (t.id, !t.pinned);
-                    let before = if pinned { None } else { self.tabs.iter().find(|x| x.space == t.space && !x.pinned).map(|x| x.id) };
-                    self.place(id, before, pinned);
+                    let (id, pinned, space) = (t.id, !t.pinned, if t.essential { self.current_space } else { t.space });
+                    let before = if pinned {
+                        None
+                    } else {
+                        self.tabs.iter().find(|x| !x.essential && x.space == space && !x.pinned).map(|x| x.id)
+                    };
+                    self.place(id, before, pinned, false);
                 }
             }
-            Action::Move { id, before, pinned } => self.place(id, before, pinned),
+            Action::ToggleEssential { id } => {
+                if let Some(t) = id.or(self.active()).and_then(|id| self.tab(id)) {
+                    let (id, make_essential) = (t.id, !t.essential);
+                    let space = self.current_space;
+                    let before = if make_essential {
+                        None
+                    } else {
+                        self.tabs.iter().find(|x| !x.essential && x.space == space && !x.pinned).map(|x| x.id)
+                    };
+                    self.place(id, before, false, make_essential);
+                }
+            }
+            Action::ForceCloseTab { id } => self.force_close(id, fx),
+            Action::Move { id, before, pinned, essential } => self.place(id, before, pinned, essential),
             Action::Duplicate { id } => {
                 if let Some(url) = self.tab(id).and_then(|t| Url::parse(&t.url).ok()) {
                     self.open_at(url, Some(id), fx);
@@ -593,23 +702,28 @@ impl State {
                 }
             }
             Action::MoveToSpace { id, space } => {
-                let valid = self.spaces.iter().any(|s| s.id == space) && self.tab(id).is_some_and(|t| t.space != space);
+                let valid = self.spaces.iter().any(|s| s.id == space)
+                    && self.tab(id).is_some_and(|t| t.essential || t.space != space);
                 if valid {
-                    let old = self.tab(id).expect("exists").space;
+                    let old = self.tab(id).map(|t| if t.essential { self.current_space } else { t.space }).expect("exists");
                     let was_active = self.spaces.iter().any(|s| s.active == Some(id));
                     let next = if was_active { self.neighbor(id) } else { None };
-                    if was_active && old == self.current_space && self.tab(id).is_some_and(|t| t.life != Life::Discarded) {
+                    if was_active && self.active() == Some(id) && self.tab(id).is_some_and(|t| t.life != Life::Discarded) {
                         fx.push(Effect::Hide(id));
                     }
                     let i = self.index_of(id).expect("exists");
                     let mut tab = self.tabs.remove(i);
+                    tab.essential = false;
                     tab.space = space;
                     tab.pinned = false;
                     tab.pinned_url = None;
                     let at = self.section_index(space, false);
                     self.tabs.insert(at, tab);
-                    if was_active {
-                        self.select_after_removal(old, next, fx);
+                    for s in self.spaces.iter().map(|s| s.id).collect::<Vec<_>>() {
+                        if self.spaces.iter().any(|sp| sp.id == s && sp.active == Some(id)) {
+                            let pick = if s == old { next } else { None };
+                            self.select_after_removal(s, pick, fx);
+                        }
                     }
                 }
             }
@@ -629,7 +743,7 @@ impl State {
             }
             Action::ClearToday => {
                 let space = self.current_space;
-                let ids: Vec<TabId> = self.tabs.iter().filter(|t| t.space == space && !t.pinned).map(|t| t.id).collect();
+                let ids: Vec<TabId> = self.tabs.iter().filter(|t| !t.essential && t.space == space && !t.pinned).map(|t| t.id).collect();
                 self.remove_tabs(&ids, fx);
             }
             Action::NewSpace { name } => {
@@ -661,7 +775,7 @@ impl State {
                         let other = self.spaces.iter().find(|s| s.id != id).expect("another space").id;
                         self.switch_space(other, fx);
                     }
-                    let ids: Vec<TabId> = self.tabs.iter().filter(|t| t.space == id).map(|t| t.id).collect();
+                    let ids: Vec<TabId> = self.tabs.iter().filter(|t| !t.essential && t.space == id).map(|t| t.id).collect();
                     self.remove_tabs(&ids, fx);
                     self.spaces.retain(|s| s.id != id);
                 }
@@ -687,6 +801,9 @@ impl State {
                 }
                 if before.theme != self.settings.theme {
                     fx.push(Effect::Theme);
+                }
+                if before.nav_in_page != self.settings.nav_in_page || before.nav_style != self.settings.nav_style {
+                    fx.push(Effect::Relayout);
                 }
             }
             Action::ToggleMute { id } => {
@@ -844,13 +961,32 @@ mod tests {
     #[test]
     fn drag_reorders_and_crosses_sections() {
         let mut s = with(3); // [4, 3, 2]
-        s.reduce(Action::Move { id: 2, before: Some(4), pinned: false });
+        s.reduce(Action::Move { id: 2, before: Some(4), pinned: false, essential: false });
         assert_eq!(order(&s), vec![2, 4, 3]);
-        s.reduce(Action::Move { id: 3, before: None, pinned: true });
+        s.reduce(Action::Move { id: 3, before: None, pinned: true, essential: false });
         assert_eq!(order(&s), vec![3, 2, 4]);
         assert_eq!(s.tab(3).unwrap().pinned_url.as_deref(), Some("https://e1.com/"));
-        s.reduce(Action::Move { id: 2, before: None, pinned: false });
+        s.reduce(Action::Move { id: 2, before: None, pinned: false, essential: false });
         assert_eq!(order(&s), vec![3, 4, 2]);
+    }
+
+    #[test]
+    fn essentials_are_global_across_spaces() {
+        let mut s = with(2); // space 1: [3, 2]
+        s.reduce(Action::ToggleEssential { id: Some(2) });
+        assert!(s.tab(2).unwrap().essential);
+        assert!(!s.tab(2).unwrap().pinned);
+        assert_eq!(order(&s), vec![2, 3]);
+        s.reduce(Action::NewSpace { name: Some("Dev.".into()) });
+        let dev = s.current_space;
+        // Essential tab 2 appears in Dev space too, and activating it stays in Dev space.
+        assert_eq!(order(&s), vec![2]);
+        s.reduce(Action::Activate { id: 2 });
+        assert_eq!(s.current_space, dev);
+        assert_eq!(s.active(), Some(2));
+        // Deleting Dev space keeps global essentials intact.
+        s.reduce(Action::DeleteSpace { id: dev });
+        assert!(s.tab(2).is_some());
     }
 
     #[test]

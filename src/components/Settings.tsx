@@ -96,6 +96,18 @@ export default function SettingsPanel() {
             onChange={(v) => set({ navInPage: v === "top" })}
           />
 
+          <Show when={state.settings.navInPage}>
+            <p class="settings-label">Top bar style</p>
+            <Segmented
+              value={state.settings.navStyle}
+              options={[
+                ["mirage", "Mirage (Framed)"],
+                ["aside", "Aside (Matches site)"],
+              ]}
+              onChange={(navStyle) => set({ navStyle })}
+            />
+          </Show>
+
           <p class="settings-label">Search engine</p>
           <Segmented
             value={state.settings.search}
@@ -104,8 +116,8 @@ export default function SettingsPanel() {
           />
 
           <p class="settings-hint">
-            Shortcuts: <kbd>Ctrl</kbd> <kbd>T</kbd> command bar · <kbd>Ctrl</kbd> <kbd>S</kbd> sidebar · <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>S</kbd> screenshot ·{" "}
-            <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>C</kbd> copy link · <kbd>Ctrl</kbd> <kbd>D</kbd> pin
+            Shortcuts: <kbd>Ctrl</kbd> <kbd>T</kbd> command bar · <kbd>Ctrl</kbd> <kbd>S</kbd> sidebar · <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>D</kbd> essential ·{" "}
+            <kbd>Ctrl</kbd> <kbd>D</kbd> pin · <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>S</kbd> screenshot · <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>C</kbd> copy link
           </p>
         </div>
       </div>

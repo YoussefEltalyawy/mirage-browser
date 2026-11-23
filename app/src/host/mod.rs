@@ -283,12 +283,15 @@ impl Host {
         if self.fullscreen.is_some() {
             return RECT { left: 0, top: 0, right: w, bottom: h };
         }
+        if self.state.is_aside() {
+            return RECT { left: self.px(self.state.content_left()), top: self.px(TOPBAR), right: w, bottom: h };
+        }
         let inset = self.px(INSET);
         RECT { left: self.px(self.state.content_left()), top: self.px(TOPBAR), right: w - inset, bottom: h - inset }
     }
 
     pub fn radius(&self) -> f32 {
-        if self.fullscreen.is_some() {
+        if self.fullscreen.is_some() || self.state.is_aside() {
             0.0
         } else {
             (RADIUS * self.scale) as f32
@@ -429,6 +432,7 @@ impl Host {
                     v.fade_in(&self.dcomp, FADE_MS);
                     self.focus(Target::Tab(id));
                 }
+                self.sample_theme_color(id);
             }
             Effect::Hide(id) => {
                 if let Some(v) = self.views.get(&id) {
@@ -494,13 +498,25 @@ impl Host {
                     tabs::try_suspend(v);
                 }
             }
-            Effect::Relayout => self.layout(true),
+            Effect::Relayout => {
+                self.layout(true);
+                if let Some(id) = self.visible_tab() {
+                    self.sample_theme_color(id);
+                }
+            }
             Effect::Mute(id, muted) => {
                 if let Some(v) = self.views.get(&id) {
                     tabs::set_muted(v, muted);
                 }
             }
-            Effect::Theme => self.apply_theme(),
+            Effect::Theme => {
+                self.apply_theme();
+                self.after(200, |h| {
+                    if let Some(id) = h.visible_tab() {
+                        h.sample_theme_color(id);
+                    }
+                });
+            }
             Effect::Screenshot(id, mode) => self.screenshot(id, &mode, None),
             Effect::Ui(name) => {
                 self.focus(Target::Ui);

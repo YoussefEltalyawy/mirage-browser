@@ -10,9 +10,16 @@ $ErrorActionPreference = "Stop"
 $src = Resolve-Path $Exe
 $dir = Join-Path $env:LOCALAPPDATA "Programs\Mirage"
 $dest = Join-Path $dir "Mirage.exe"
-$version = "0.3.0"
+$version = "0.4.0"
 
-Get-Process -Name mirage -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $dest } | ForEach-Object { $_.CloseMainWindow() | Out-Null; $_.WaitForExit(5000) | Out-Null }
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class CloseUtil { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); }
+"@
+Get-Process -Name mirage -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $dest } | ForEach-Object {
+  if ($_.MainWindowHandle -ne 0) { [CloseUtil]::PostMessage($_.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+  if (-not $_.WaitForExit(4000)) { Stop-Process -Id $_.Id -Force }
+}
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 Copy-Item $src $dest -Force
 

@@ -13,6 +13,7 @@ use crate::state::{Action, TabId};
 
 const MAX_FAVICON: usize = 64 * 1024;
 const STORE_HOST: &str = "chromewebstore.google.com";
+const THEME_COLOR_SCRIPT: &str = include_str!("theme_color.js");
 
 fn take(p: PWSTR) -> String {
     webview2_com::take_pwstr(p)
@@ -134,6 +135,28 @@ impl Host {
             self.exit_fullscreen();
         }
     }
+
+    /// Samples the active header / theme colour of tab `id` for Aside-style top bar matching.
+    pub fn sample_theme_color(&self, id: TabId) {
+        let Some(v) = self.views.get(&id) else { return };
+        sample_core(&v.core, id);
+    }
+}
+
+fn sample_core(core: &ICoreWebView2, id: TabId) {
+    unsafe {
+        let _ = core.ExecuteScript(
+            &HSTRING::from(THEME_COLOR_SCRIPT),
+            &ExecuteScriptCompletedHandler::create(Box::new(move |hr, json| {
+                if hr.is_ok() {
+                    if let Ok(rgb) = serde_json::from_str::<[u8; 3]>(&json) {
+                        defer(move |h| h.update_tab(id, |t| t.theme_color != Some(rgb) && { t.theme_color = Some(rgb); true }));
+                    }
+                }
+                Ok(())
+            })),
+        );
+    }
 }
 
 pub fn set_muted(v: &View, muted: bool) {
@@ -249,8 +272,16 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
         )?;
 
         core.add_NavigationCompleted(
-            &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
-                defer(move |h| h.update_tab(id, |t| t.loading && { t.loading = false; true }));
+            &NavigationCompletedEventHandler::create(Box::new(move |wv, _| {
+                if let Some(wv) = wv {
+                    sample_core(&wv, id);
+                }
+                defer(move |h| {
+                    h.update_tab(id, |t| t.loading && { t.loading = false; true });
+                    h.after(450, move |h| h.sample_theme_color(id));
+                    h.after(1500, move |h| h.sample_theme_color(id));
+                    h.after(3200, move |h| h.sample_theme_color(id));
+                });
                 Ok(())
             })),
             &mut token,
@@ -263,7 +294,15 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 wv.Source(&mut p)?;
                 let url = take(p);
                 if !url.is_empty() {
-                    defer(move |h| h.update_tab(id, |t| t.url != url && { t.url = url; true }));
+                    defer(move |h| {
+                        let host_changed = h.state.tab(id).is_some_and(|t| host_of(&t.url) != host_of(&url));
+                        h.update_tab(id, |t| {
+                            if host_changed {
+                                t.theme_color = None;
+                            }
+                            t.url != url && { t.url = url; true }
+                        });
+                    });
                 }
                 Ok(())
             })),
@@ -277,6 +316,7 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 wv.CanGoBack(&mut back)?;
                 wv.CanGoForward(&mut fwd)?;
                 let (back, fwd) = (back.as_bool(), fwd.as_bool());
+                sample_core(&wv, id);
                 defer(move |h| {
                     h.update_tab(id, |t| {
                         let changed = t.can_go_back != back || t.can_go_forward != fwd;
@@ -296,6 +336,7 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 let mut p = PWSTR::null();
                 wv.DocumentTitle(&mut p)?;
                 let title = take(p);
+                sample_core(&wv, id);
                 defer(move |h| h.update_tab(id, |t| t.title != title && { t.title = title; true }));
                 Ok(())
             })),

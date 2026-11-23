@@ -49,7 +49,8 @@ function commands(): Item[] {
   const t = activeTab();
   const c = (key: string, title: string, a: Action, subtitle?: string): Item => ({ key, title, subtitle, kind: "command", run: run(a) });
   return [
-    ...(t ? [c("pin", t.pinned ? "Unpin tab" : "Pin tab", { type: "togglePin", id: t.id }, "Ctrl+D"),
+    ...(t ? [c("ess", t.essential ? "Remove from Essentials" : "Add to Essentials", { type: "toggleEssential", id: t.id }, "Ctrl+Shift+D"),
+             c("pin", t.pinned ? "Unpin tab" : "Pin tab", { type: "togglePin", id: t.id }, "Ctrl+D"),
              c("dup", "Duplicate tab", { type: "duplicate", id: t.id }),
              c("close", "Close tab", { type: "closeTab", id: t.id }, "Ctrl+W"),
              c("reload", "Reload", { type: "reload" }, "Ctrl+R"),
@@ -62,6 +63,7 @@ function commands(): Item[] {
     c("shotf", "Screenshot: full page", { type: "screenshot", mode: "full" }),
     c("theme", "Toggle light / dark mode", { type: "updateSettings", patch: { theme: dark() ? "light" : "dark" } }),
     c("nav", state.settings.navInPage ? "Move navigation bar to the sidebar" : "Move navigation bar above the page", { type: "updateSettings", patch: { navInPage: !state.settings.navInPage } }),
+    c("aside", state.settings.navStyle === "aside" ? "Top bar style: Mirage (Framed)" : "Top bar style: Aside (Matches site)", { type: "updateSettings", patch: { navInPage: true, navStyle: state.settings.navStyle === "aside" ? "mirage" : "aside" } }),
     { key: "settings", title: "Settings", subtitle: "Ctrl+,", kind: "command" as const, run: () => { setCommandOpen(false); setSettingsOpen(true); } },
     c("sidebar", "Toggle sidebar", { type: "toggleSidebar" }, "Ctrl+S"),
     c("clear", "Clear Today tabs", { type: "clearToday" }),
@@ -95,13 +97,13 @@ export default function CommandBar() {
     if (!commandOpen()) return [];
     const q = query().trim();
     const ql = q.toLowerCase();
-    const spaceName = (id: number) => (id === state.currentSpace ? undefined : state.spaces.find((s) => s.id === id)?.name);
+    const badge = (t: Tab) => (t.essential ? "Essential" : t.space === state.currentSpace ? undefined : state.spaces.find((s) => s.id === t.space)?.name);
     const tabs = state.tabs.filter((t) => t.id !== currentSpace()?.active);
     if (!q) {
       const recent = [...tabs].sort((a, b) => b.lastActive - a.lastActive).slice(0, 6);
       return [
         ...recent.map((t): Item => ({
-          key: `t${t.id}`, kind: "tab", title: t.title || host(t.url), subtitle: spaceName(t.space) ?? host(t.url),
+          key: `t${t.id}`, kind: "tab", title: t.title || host(t.url), subtitle: badge(t) ?? host(t.url),
           icon: <TabIcon tab={t} />, run: run({ type: "activate", id: t.id }),
         })),
         ...state.closed.slice(0, 3).map((c, i): Item => ({
@@ -122,7 +124,7 @@ export default function CommandBar() {
       const s = Math.max(score(t.title, ql), score(host(t.url), ql, true) - 5, score(t.url, ql) - 15);
       if (s > 0) ranked.push([s + 5, {
         key: `t${t.id}`, kind: "tab", title: t.title || host(t.url),
-        subtitle: spaceName(t.space) ? `${spaceName(t.space)} · ${host(t.url)}` : host(t.url),
+        subtitle: badge(t) ? `${badge(t)} · ${host(t.url)}` : host(t.url),
         icon: <TabIcon tab={t} />, run: run({ type: "activate", id: t.id }),
       }]);
     }
