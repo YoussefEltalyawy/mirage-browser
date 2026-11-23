@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
 import { act, on, type Action, type Tab } from "../ipc";
-import { activeTab, commandOpen, currentSpace, setCommandOpen, state } from "../store";
+import { activeTab, commandOpen, currentSpace, dark, setCommandOpen, setSettingsOpen, state } from "../store";
 import { IconGlobe, IconPlus, IconSearch } from "./icons";
 
 interface Item {
@@ -53,9 +53,16 @@ function commands(): Item[] {
              c("dup", "Duplicate tab", { type: "duplicate", id: t.id }),
              c("close", "Close tab", { type: "closeTab", id: t.id }, "Ctrl+W"),
              c("reload", "Reload", { type: "reload" }, "Ctrl+R"),
+             c("mute", t.muted ? "Unmute tab" : "Mute tab", { type: "toggleMute", id: t.id }),
              { key: "copy", title: "Copy URL", kind: "command" as const, run: () => void navigator.clipboard.writeText(t.url).finally(() => { setCommandOpen(false); act({ type: "focusContent" }); }) }]
         : []),
     c("reopen", "Reopen closed tab", { type: "reopenClosed" }, "Ctrl+Shift+T"),
+    c("shot", "Screenshot: select area", { type: "screenshot", mode: "region" }, "Ctrl+Shift+S"),
+    c("shotv", "Screenshot: visible page", { type: "screenshot", mode: "visible" }),
+    c("shotf", "Screenshot: full page", { type: "screenshot", mode: "full" }),
+    c("theme", "Toggle light / dark mode", { type: "updateSettings", patch: { theme: dark() ? "light" : "dark" } }),
+    c("nav", state.settings.navInPage ? "Move navigation bar to the sidebar" : "Move navigation bar above the page", { type: "updateSettings", patch: { navInPage: !state.settings.navInPage } }),
+    { key: "settings", title: "Settings", subtitle: "Ctrl+,", kind: "command" as const, run: () => { setCommandOpen(false); setSettingsOpen(true); } },
     c("sidebar", "Toggle sidebar", { type: "toggleSidebar" }, "Ctrl+S"),
     c("clear", "Clear Today tabs", { type: "clearToday" }),
     c("space", "New space", { type: "newSpace" }),

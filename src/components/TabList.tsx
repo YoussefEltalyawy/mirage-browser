@@ -1,8 +1,8 @@
-import { createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { act, type Tab } from "../ipc";
 import { pinnedTabs, state, todayTabs, currentSpace, stateHooks } from "../store";
 import { collapse, flipper } from "../motion";
-import { IconClose, IconGlobe, IconPlus, IconSpeaker } from "./icons";
+import { IconClose, IconGlobe, IconMuted, IconPlus, IconSpeaker } from "./icons";
 import { openMenu, type MenuItem } from "./Menu";
 
 function tabTitle(t: Tab): string {
@@ -143,14 +143,22 @@ function TabRow(p: { tab: Tab; list: () => HTMLElement }) {
       onAuxClick={(e) => e.button === 1 && close()}
       onContextMenu={(e) => openMenu(e, tabMenu(p.tab))}
     >
-      <span class="tab-icon" classList={{ spinning: p.tab.loading }}>
+      <span class="tab-icon" classList={{ spinning: p.tab.loading, popped: !p.tab.loading }}>
         <Show when={p.tab.favicon} fallback={<IconGlobe />}>
           <img src={p.tab.favicon!} alt="" width="16" height="16" draggable={false} />
         </Show>
       </span>
       <span class="tab-title">{tabTitle(p.tab)}</span>
-      <Show when={p.tab.audible}>
-        <span class="tab-audio"><IconSpeaker /></span>
+      <Show when={p.tab.audible || p.tab.muted}>
+        <button
+          class="tab-audio"
+          classList={{ muted: p.tab.muted }}
+          title={p.tab.muted ? "Unmute tab" : "Mute tab"}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => act({ type: "toggleMute", id: p.tab.id })}
+        >
+          <Show when={p.tab.muted} fallback={<IconSpeaker />}><IconMuted /></Show>
+        </button>
       </Show>
       <button
         class="tab-close"
@@ -189,8 +197,35 @@ export default function TabList() {
       },
     }),
   );
+  const [glide, setGlide] = createSignal<{ top: number; height: number } | null>(null);
+  const placeGlider = () =>
+    requestAnimationFrame(() => {
+      const id = currentSpace()?.active;
+      const row = id == null ? null : list?.querySelector<HTMLElement>(`[data-tab-id="${id}"]`);
+      if (!row || !list) return setGlide(null);
+      // Layout offsets (not bounding boxes): rows may be mid-FLIP-animation (translated).
+      let top = 0;
+      for (let e: HTMLElement | null = row; e && e !== list; e = e.offsetParent as HTMLElement | null) top += e.offsetTop;
+      setGlide({ top, height: row.offsetHeight });
+    });
+  createEffect(() => {
+    currentSpace()?.active;
+    state.tabs.length;
+    placeGlider();
+  });
+  onCleanup(stateHooks.add({ before: () => {}, after: placeGlider }));
+  // Anything that moves rows (renders, pin sections, resizes) re-places the highlight.
+  queueMicrotask(() => {
+    if (!list) return;
+    const mo = new MutationObserver(placeGlider);
+    mo.observe(list, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+    const ro = new ResizeObserver(placeGlider);
+    ro.observe(list);
+    onCleanup(() => (mo.disconnect(), ro.disconnect()));
+  });
   return (
     <div class="tabs" role="tablist" ref={list}>
+      <Show when={glide()}>{(g) => <div class="tab-glider" style={{ transform: `translateY(${g().top}px)`, height: `${g().height}px` }} />}</Show>
       <div class="section" data-section="pinned" classList={{ empty: pinnedTabs().length === 0, armed: pinnedTabs().length === 0 && dragging() != null }}>
         <For each={pinnedTabs()}>{(tab) => <TabRow tab={tab} list={getList} />}</For>
         <Show when={pinnedTabs().length === 0 && dragging() != null}>

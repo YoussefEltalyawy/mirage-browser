@@ -8,6 +8,7 @@ const [state, setState] = createStore<Snapshot>({
   tabs: [],
   sidebarCollapsed: false,
   closed: [],
+  settings: { theme: "system", navInPage: false, tint: 0.5, search: "google" },
 });
 
 export { state };
@@ -24,6 +25,16 @@ export const [hoverLink, setHoverLink] = createSignal("");
 export const [extensions, setExtensions] = createSignal<Extension[]>([]);
 
 export const currentSpace = (): Space | undefined => state.spaces.find((s) => s.id === state.currentSpace);
+
+/** UI-only: settings panel / screenshot region picker. */
+export const [settingsOpen, setSettingsOpen] = createSignal(false);
+export const [regionPicking, setRegionPicking] = createSignal(false);
+
+const systemDark = matchMedia("(prefers-color-scheme: dark)");
+const [systemIsDark, setSystemIsDark] = createSignal(systemDark.matches);
+systemDark.addEventListener("change", (e) => setSystemIsDark(e.matches));
+/** The effective theme, resolving "system". */
+export const dark = () => (state.settings.theme === "system" ? systemIsDark() : state.settings.theme === "dark");
 
 export const activeTab = (): Tab | undefined => {
   const id = currentSpace()?.active;

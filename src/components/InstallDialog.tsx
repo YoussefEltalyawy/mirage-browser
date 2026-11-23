@@ -1,10 +1,10 @@
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import { extensionOp, on, type HostMessages } from "../ipc";
+import { hideToast, showToast } from "../toast";
 
 type Install = HostMessages["install"];
 
 const [current, setCurrent] = createSignal<Install | null>(null);
-const [toast, setToast] = createSignal<string | null>(null);
 
 /** The confirmation dialog is modal: the host routes all input to the UI while it's open. */
 export const installOpen = () => {
@@ -12,12 +12,6 @@ export const installOpen = () => {
   return p === "confirm" || p === "installing" || p === "error";
 };
 
-let toastTimer: number | undefined;
-function showToast(text: string) {
-  setToast(text);
-  clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => setToast(null), 2600);
-}
 
 export default function InstallDialog() {
   onCleanup(
@@ -28,10 +22,9 @@ export default function InstallDialog() {
       } else if (m.phase === "cancelled") {
         setCurrent(null);
       } else if (m.phase === "loading") {
-        clearTimeout(toastTimer);
-        setToast("Fetching extension…");
+        showToast("Fetching extension…", 0);
       } else {
-        setToast(null);
+        hideToast();
         if (m.phase === "confirm") shownAt = performance.now();
         setCurrent((prev) => ({ ...prev, ...m }));
       }
@@ -93,9 +86,6 @@ export default function InstallDialog() {
             </Show>
           </div>
         </div>
-      </Show>
-      <Show when={toast()}>
-        <div class="toast" role="status">{toast()}</div>
       </Show>
     </>
   );

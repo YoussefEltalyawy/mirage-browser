@@ -11,6 +11,8 @@ pub type SpaceId = u64;
 
 /// Keep in sync with `--inset`, `--sidebar-w` and `--radius` in src/styles.css.
 pub const INSET: f64 = 8.0;
+/// Height of the top bar above the page (window controls, optional navigation bar).
+pub const TOPBAR: f64 = 40.0;
 pub const SIDEBAR_WIDTH: f64 = 248.0;
 pub const RADIUS: f64 = 8.0;
 const MAX_CLOSED: usize = 25;
@@ -54,6 +56,8 @@ pub struct Tab {
     #[serde(default)]
     pub audible: bool,
     #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
     pub life: Life,
     /// Unix ms of the last time this tab was shown or hidden.
     #[serde(default)]
@@ -94,6 +98,28 @@ pub struct State {
     pub sidebar_collapsed: bool,
     #[serde(default)]
     pub closed: Vec<Closed>,
+    #[serde(default)]
+    pub settings: Settings,
+}
+
+/// User preferences (persisted with the session).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    /// "system" | "light" | "dark"
+    pub theme: String,
+    /// Navigation bar (back/forward/reload, address, extensions) in the top bar instead of the sidebar.
+    pub nav_in_page: bool,
+    /// Strength of the space colour tint, 0..1.
+    pub tint: f64,
+    /// "google" | "bing" | "duckduckgo" | "brave"
+    pub search: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { theme: "system".into(), nav_in_page: false, tint: 0.5, search: "google".into() }
+    }
 }
 
 impl Default for State {
@@ -105,6 +131,7 @@ impl Default for State {
             next_id: 2,
             sidebar_collapsed: false,
             closed: Vec::new(),
+            settings: Settings::default(),
         }
     }
 }
@@ -141,6 +168,11 @@ pub enum Action {
     FocusOmnibox,
     FocusContent,
     CommandBar,
+    UpdateSettings { patch: serde_json::Value },
+    ToggleMute { id: Option<TabId> },
+    CopyUrl,
+    /// "visible" | "full" | "region"
+    Screenshot { mode: String },
     /// Hibernation pass (sent by a timer): suspend, then discard, idle background tabs.
     Sweep { now: u64, suspend_after: u64, discard_after: u64 },
 }
@@ -165,6 +197,10 @@ pub enum Effect {
     /// Freeze a hidden tab's page (WebView2 TrySuspend).
     Suspend(TabId),
     Relayout,
+    Mute(TabId, bool),
+    /// Theme setting changed (window frame + page colour scheme).
+    Theme,
+    Screenshot(TabId, String),
     /// UI-only action, forwarded to the chrome webview (focusing it first).
     Ui(&'static str),
 }
@@ -311,6 +347,7 @@ impl State {
                 can_go_back: false,
                 can_go_forward: false,
                 audible: false,
+                muted: false,
                 life: Life::Discarded,
                 last_active: now_ms(),
                 opener: None,
@@ -483,12 +520,12 @@ impl State {
     fn reduce_inner(&mut self, action: Action, fx: &mut Vec<Effect>) {
         match action {
             Action::NewTab { url: Some(input) } if !input.trim().is_empty() => {
-                self.open(omnibox::resolve(&input), fx);
+                self.open(omnibox::resolve_with(&input, &self.settings.search), fx);
             }
             Action::NewTab { .. } | Action::CommandBar | Action::Sweep { .. } => {}
             Action::Navigate { input } if input.trim().is_empty() => {}
             Action::Navigate { input } => {
-                let url = omnibox::resolve(&input);
+                let url = omnibox::resolve_with(&input, &self.settings.search);
                 match self.active_live() {
                     Some(id) => {
                         let t = self.tab_mut(id).expect("active tab exists");
@@ -636,6 +673,37 @@ impl State {
             Action::FocusOmnibox => {
                 fx.push(Effect::Ui("focus-omnibox"));
             }
+            Action::UpdateSettings { patch } => {
+                let before = self.settings.clone();
+                let mut value = serde_json::to_value(&self.settings).unwrap_or_default();
+                if let (Some(obj), Some(p)) = (value.as_object_mut(), patch.as_object()) {
+                    for (k, v) in p {
+                        obj.insert(k.clone(), v.clone());
+                    }
+                }
+                if let Ok(mut s) = serde_json::from_value::<Settings>(value) {
+                    s.tint = s.tint.clamp(0.0, 1.0);
+                    self.settings = s;
+                }
+                if before.theme != self.settings.theme {
+                    fx.push(Effect::Theme);
+                }
+            }
+            Action::ToggleMute { id } => {
+                if let Some(t) = id.or(self.active()).and_then(|id| self.tab_mut(id)) {
+                    t.muted = !t.muted;
+                    let (id, muted, live) = (t.id, t.muted, t.life != Life::Discarded);
+                    if live {
+                        fx.push(Effect::Mute(id, muted));
+                    }
+                }
+            }
+            Action::CopyUrl => fx.push(Effect::Ui("copy-url")),
+            Action::Screenshot { mode } => match (mode.as_str(), self.active_live()) {
+                ("region", Some(_)) => fx.push(Effect::Ui("screenshot-region")),
+                (_, Some(id)) => fx.push(Effect::Screenshot(id, mode)),
+                _ => {}
+            },
             Action::FocusContent => {
                 if let Some(id) = self.active_live() {
                     fx.push(Effect::Focus(id));

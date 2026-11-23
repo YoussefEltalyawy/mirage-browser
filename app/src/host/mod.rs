@@ -6,6 +6,7 @@
 //! directly: they `defer` a job that runs from the message loop with exclusive access.
 
 pub mod input;
+pub mod screenshot;
 pub mod tabs;
 pub mod ui;
 pub mod view;
@@ -17,13 +18,14 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 
 use serde_json::{json, Value};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use windows::core::Interface;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ext::Extensions;
 use crate::session::Writer;
-use crate::state::{Action, Effect, Nav, State, TabId, INSET, RADIUS};
+use crate::state::{Action, Effect, Nav, State, TabId, INSET, RADIUS, TOPBAR};
 use view::View;
 
 pub const WM_APP_DRAIN: u32 = WM_APP + 1;
@@ -282,7 +284,7 @@ impl Host {
             return RECT { left: 0, top: 0, right: w, bottom: h };
         }
         let inset = self.px(INSET);
-        RECT { left: self.px(self.state.content_left()), top: inset, right: w - inset, bottom: h - inset }
+        RECT { left: self.px(self.state.content_left()), top: self.px(TOPBAR), right: w - inset, bottom: h - inset }
     }
 
     pub fn radius(&self) -> f32 {
@@ -365,6 +367,7 @@ impl Host {
             "tabs": s.tabs,
             "sidebarCollapsed": s.sidebar_collapsed,
             "closed": closed,
+            "settings": s.settings,
         }}));
     }
 
@@ -492,9 +495,42 @@ impl Host {
                 }
             }
             Effect::Relayout => self.layout(true),
+            Effect::Mute(id, muted) => {
+                if let Some(v) = self.views.get(&id) {
+                    tabs::set_muted(v, muted);
+                }
+            }
+            Effect::Theme => self.apply_theme(),
+            Effect::Screenshot(id, mode) => self.screenshot(id, &mode, None),
             Effect::Ui(name) => {
                 self.focus(Target::Ui);
                 self.send(json!({ "kind": "ui-action", "name": name }));
+            }
+        }
+    }
+
+    /// Applies the theme setting to the window frame and to pages (prefers-color-scheme).
+    pub fn apply_theme(&self) {
+        let mode = match self.state.settings.theme.as_str() {
+            "light" => 1,
+            "dark" => 2,
+            _ => 0,
+        };
+        window::set_theme_override(mode);
+        window::apply_theme(self.hwnd);
+        let scheme = match mode {
+            1 => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+            2 => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
+            _ => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO,
+        };
+        // The setting is per profile: the chrome UI's and the pages' profile.
+        let ui = self.ui.iter().map(|v| &v.core);
+        let page = self.views.values().next().map(|v| &v.core);
+        for core in ui.chain(page) {
+            unsafe {
+                if let Ok(p) = core.cast::<ICoreWebView2_13>().and_then(|c| c.Profile()) {
+                    let _ = p.SetPreferredColorScheme(scheme);
+                }
             }
         }
     }

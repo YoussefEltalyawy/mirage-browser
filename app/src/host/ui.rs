@@ -111,6 +111,7 @@ impl Host {
             Some("ready") => {
                 trace("ui ready");
                 self.ui_ready = true;
+                self.apply_theme();
                 self.emit_state();
                 self.emit_window();
                 self.emit_extensions();
@@ -145,6 +146,17 @@ impl Host {
                 }
             }
             Some("extension") => self.on_extension_message(&msg),
+            Some("screenshot") => {
+                let rect: Option<[f64; 4]> = serde_json::from_value(msg["rect"].clone()).ok();
+                if let (Some(rect), Some(id)) = (rect, self.visible_tab()) {
+                    self.screenshot(id, "region", Some(rect));
+                }
+            }
+            Some("reveal") => {
+                if let Some(path) = msg["path"].as_str() {
+                    self.reveal_file(path);
+                }
+            }
             _ => {}
         }
     }

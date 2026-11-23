@@ -90,7 +90,14 @@ impl Host {
                 let _ = v.core.Navigate(&HSTRING::from(url));
             }
         }
+        if self.state.tab(id).is_some_and(|t| t.muted) {
+            set_muted(&v, true);
+        }
+        let first = self.views.is_empty();
         self.views.insert(id, v);
+        if first {
+            self.apply_theme(); // the page profile's colour scheme
+        }
         if visible {
             self.focus(Target::Tab(id));
         }
@@ -125,6 +132,14 @@ impl Host {
             self.enter_fullscreen();
         } else if !on {
             self.exit_fullscreen();
+        }
+    }
+}
+
+pub fn set_muted(v: &View, muted: bool) {
+    unsafe {
+        if let Ok(core8) = v.core.cast::<ICoreWebView2_8>() {
+            let _ = core8.SetIsMuted(muted);
         }
     }
 }

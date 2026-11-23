@@ -85,8 +85,20 @@ fn dark_mode() -> bool {
     value == 0
 }
 
+static THEME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// 0 = follow Windows, 1 = light, 2 = dark.
+pub fn set_theme_override(mode: u8) {
+    THEME.store(mode, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn apply_theme(hwnd: HWND) {
-    let dark: BOOL = dark_mode().into();
+    let dark = match THEME.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => dark_mode(),
+    };
+    let dark: BOOL = dark.into();
     unsafe {
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
     }

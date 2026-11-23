@@ -5,6 +5,10 @@ const SCHEMES: &[&str] = &["http", "https", "file", "about", "data", "mailto", "
 
 /// Turns whatever the user typed into a URL: a full URL, a bare host, or a search.
 pub fn resolve(input: &str) -> Url {
+    resolve_with(input, "google")
+}
+
+pub fn resolve_with(input: &str, engine: &str) -> Url {
     let s = input.trim();
     if let Ok(url) = Url::parse(s) {
         if SCHEMES.contains(&url.scheme()) {
@@ -19,11 +23,17 @@ pub fn resolve(input: &str) -> Url {
             }
         }
     }
-    search(s)
+    search(s, engine)
 }
 
-pub fn search(query: &str) -> Url {
-    let mut url = Url::parse(SEARCH).expect("valid search url");
+pub fn search(query: &str, engine: &str) -> Url {
+    let base = match engine {
+        "bing" => "https://www.bing.com/search",
+        "duckduckgo" => "https://duckduckgo.com/",
+        "brave" => "https://search.brave.com/search",
+        _ => SEARCH,
+    };
+    let mut url = Url::parse(base).expect("valid search url");
     url.query_pairs_mut().append_pair("q", query);
     url
 }

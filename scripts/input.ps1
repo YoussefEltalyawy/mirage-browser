@@ -3,7 +3,7 @@
 #   -Type "hello"                   type text into the focused element
 #   -Keys "ctrl+t"                  key chords (space separated)
 #   -Wheel -240 -At 600,400         mouse wheel at client coords
-param([string]$Proc = "mirage", [string]$Move, [string]$Click, [string]$Type, [string]$Keys, [int]$Wheel = 0, [string]$At, [switch]$Right)
+param([string]$Proc = "mirage", [string]$Drag, [string]$Move, [string]$Click, [string]$Type, [string]$Keys, [int]$Wheel = 0, [string]$At, [switch]$Right)
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type @"
 using System; using System.Runtime.InteropServices;
@@ -54,4 +54,11 @@ if ($Keys) {
     foreach ($v in $vks) { [I]::keybd_event([byte]$v, 0, 2, [UIntPtr]::Zero) }
     Start-Sleep -Milliseconds 40
   }
+}
+if ($Drag) {
+  $c = $Drag.Split(","); $a = ToScreen "$($c[0]),$($c[1])"; $b = ToScreen "$($c[2]),$($c[3])"
+  [I]::SetCursorPos($a.X, $a.Y) | Out-Null; Start-Sleep -Milliseconds 80
+  [I]::mouse_event(0x02, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60
+  for ($i = 1; $i -le 12; $i++) { [I]::SetCursorPos([int]($a.X + ($b.X - $a.X) * $i / 12), [int]($a.Y + ($b.Y - $a.Y) * $i / 12)) | Out-Null; Start-Sleep -Milliseconds 16 }
+  [I]::mouse_event(0x04, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 100
 }

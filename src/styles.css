@@ -3,6 +3,8 @@
   --inset: 8px;
   --sidebar-w: 248px;
   --radius: 8px;
+  /* Keep in sync with TOPBAR in app/src/state.rs */
+  --topbar: 40px;
   /* Keep in sync with SIDEBAR_MS in app/src/host/mod.rs (the page slides on the GPU in step). */
   --motion-sidebar: 220ms;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -12,13 +14,13 @@
   --fg-3: rgba(29, 27, 34, 0.42);
   --hover: rgba(0, 0, 0, 0.05);
   --press: rgba(0, 0, 0, 0.08);
-  --selected: rgba(255, 255, 255, 0.78);
+  --selected: #ffffff;
   --selected-edge: rgba(0, 0, 0, 0.06);
   --field: rgba(255, 255, 255, 0.5);
   --card: #ffffff;
   --card-edge: rgba(0, 0, 0, 0.08);
 
-  color-scheme: light dark;
+  color-scheme: light;
   font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   font-size: 13px;
   line-height: 1.3;
@@ -26,8 +28,9 @@
   -webkit-font-smoothing: antialiased;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
+
+  :root[data-theme="dark"] {
+    color-scheme: dark;
     --fg: #f1eff6;
     --fg-2: rgba(241, 239, 246, 0.66);
     --fg-3: rgba(241, 239, 246, 0.4);
@@ -39,7 +42,7 @@
     --card: #1d1c21;
     --card-edge: rgba(255, 255, 255, 0.07);
   }
-}
+
 
 * {
   box-sizing: border-box;
@@ -74,7 +77,7 @@ input:focus-visible {
 
 .app {
   /* Per-space colour; --hue is set inline from the current space. */
-  --tint: hsl(var(--hue) 70% 62% / 0.09);
+  --tint: hsl(var(--hue) 70% 62% / calc(0.18 * var(--tint-k, 0.5)));
   --accent: hsl(var(--hue) 72% 58%);
   --accent-strong: hsl(var(--hue) 62% 50%);
   --peek-bg: hsl(var(--hue) 30% 97%);
@@ -83,14 +86,14 @@ input:focus-visible {
   background: var(--tint);
 }
 
-@media (prefers-color-scheme: dark) {
-  .app {
-    --tint: hsl(var(--hue) 60% 55% / 0.08);
+
+  [data-theme="dark"] .app {
+    --tint: hsl(var(--hue) 60% 55% / calc(0.16 * var(--tint-k, 0.5)));
     --accent: hsl(var(--hue) 85% 72%);
     --accent-strong: hsl(var(--hue) 55% 52%);
     --peek-bg: hsl(var(--hue) 14% 13%);
   }
-}
+
 
 .sidebar-wrap {
   position: absolute;
@@ -115,7 +118,7 @@ input:focus-visible {
 
 .content {
   position: absolute;
-  top: var(--inset);
+  top: var(--topbar);
   right: var(--inset);
   bottom: var(--inset);
   left: var(--sidebar-w);
@@ -149,7 +152,7 @@ input:focus-visible {
 }
 
 .toolbar {
-  height: 44px;
+  height: var(--topbar);
   flex: none;
   display: flex;
   align-items: center;
@@ -611,11 +614,11 @@ kbd {
   color: var(--fg);
 }
 
-@media (prefers-color-scheme: dark) {
-  .space-dot {
+
+  [data-theme="dark"] .space-dot {
     color: hsl(var(--h) 80% 78%);
   }
-}
+
 
 /* ---------- menu ---------- */
 
@@ -699,12 +702,12 @@ kbd {
   min-height: 34px;
 }
 
-@media (prefers-color-scheme: dark) {
+
   /* Lifts dark favicons (GitHub, X...) off the dark sidebar without boxing colourful ones. */
-  .tab-icon img {
+  [data-theme="dark"] .tab-icon img {
     filter: drop-shadow(0 0 0.6px rgba(255, 255, 255, 0.9));
   }
-}
+
 
 /* ---------- command bar ---------- */
 
@@ -1139,4 +1142,432 @@ kbd {
   box-shadow: 0 0 0 1px var(--card-edge), 0 10px 30px rgba(0, 0, 0, 0.2);
   pointer-events: none;
   animation: pop-in 160ms var(--ease);
+}
+
+/* =================================================================== v3: top bar, settings, life */
+
+/* Colours morph smoothly between spaces (registered so --hue can be interpolated). */
+@property --hue {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 262;
+}
+
+.app {
+  transition: --hue 420ms var(--ease);
+  /* A soft glow of the space colour at the top of the sidebar. */
+  background:
+    radial-gradient(120% 60% at 0% 0%, hsl(var(--hue) 80% 65% / calc(0.16 * var(--tint-k, 0.5))), transparent 70%),
+    var(--tint);
+}
+
+.topbar {
+  position: absolute;
+  z-index: 4;
+  top: 0;
+  right: 0;
+  left: var(--sidebar-w);
+  height: var(--topbar);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px 0 6px;
+  transition: left var(--motion-sidebar) var(--ease);
+}
+
+.app.collapsed .topbar {
+  left: 0;
+  padding-left: 8px;
+}
+
+.topbar-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 1 720px;
+  min-width: 0;
+}
+
+.topbar-nav .omnibox {
+  flex: 1;
+  min-width: 120px;
+  height: 30px;
+  margin: 0 4px;
+}
+
+.app.fullscreen .topbar,
+.app.fullscreen .sidebar-wrap {
+  display: none;
+}
+
+.theme-icon {
+  display: grid;
+  transition: transform 420ms cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+
+.theme-icon.dark {
+  transform: rotate(180deg);
+}
+
+.theme-icon > svg {
+  transform: rotate(0deg);
+}
+
+.theme-icon.dark > svg {
+  transform: rotate(-180deg);
+}
+
+/* Buttons feel physical. */
+.icon-btn,
+.cap,
+.btn,
+.space-dot,
+.tab-close,
+.ext-more,
+.seg-item {
+  transition: background-color 120ms, color 120ms, transform 160ms var(--ease);
+}
+
+.icon-btn:active:not(:disabled),
+.cap:active,
+.btn:active:not(:disabled),
+.space-dot:active,
+.seg-item:active {
+  transform: scale(0.92);
+}
+
+.nudge-left:hover:not(:disabled) svg {
+  transform: translateX(-1.5px);
+}
+
+.nudge-right:hover:not(:disabled) svg {
+  transform: translateX(1.5px);
+}
+
+.icon-btn svg {
+  transition: transform 160ms var(--ease);
+}
+
+.spin-on-click.spin svg {
+  animation: spin-once 520ms var(--ease);
+}
+
+@keyframes spin-once {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.new-tab .tab-icon svg {
+  transition: transform 220ms cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+
+.new-tab:hover .tab-icon svg {
+  transform: rotate(90deg);
+}
+
+/* The active-tab highlight glides between tabs with a little spring. */
+.tab-glider {
+  position: absolute;
+  z-index: 0;
+  left: 0;
+  right: 0;
+  top: 0;
+  border-radius: 8px;
+  background: var(--selected);
+  box-shadow: 0 0 0 1px var(--selected-edge), 0 1px 2px rgba(0, 0, 0, 0.06), 0 4px 12px hsl(var(--hue) 40% 30% / 0.06);
+  transition: transform 300ms cubic-bezier(0.3, 1.25, 0.5, 1), height 200ms var(--ease);
+  pointer-events: none;
+}
+
+.tabs > .section,
+.tabs > .divider,
+.tabs > .new-tab {
+  position: relative;
+  z-index: 1;
+}
+
+.tab.active {
+  background: transparent;
+  box-shadow: none;
+  font-weight: 500;
+}
+
+.tab.active:hover {
+  background: transparent;
+}
+
+/* Favicons pop in when a page finishes loading. */
+.tab-icon.popped img {
+  animation: pop 260ms cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+
+@keyframes pop {
+  from {
+    transform: scale(0.6);
+    opacity: 0.4;
+  }
+}
+
+.tab-audio {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--fg-2);
+}
+
+.tab-audio:hover {
+  background: var(--press);
+  color: var(--fg);
+}
+
+.tab-audio:not(.muted) svg {
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.space-dot {
+  transition: transform 260ms cubic-bezier(0.3, 1.5, 0.5, 1), background-color 200ms;
+}
+
+.space-dot.active {
+  transform: scale(1.1);
+}
+
+.omnibox {
+  transition: background-color 160ms, box-shadow 200ms var(--ease);
+}
+
+.omnibox.focused {
+  box-shadow: 0 0 0 1px var(--accent), 0 0 0 4px hsl(var(--hue) 80% 60% / 0.15);
+}
+
+/* The empty page breathes a little. */
+.empty-mark {
+  animation: float 6s ease-in-out infinite;
+  box-shadow: 0 10px 30px hsl(var(--hue) 70% 50% / 0.35);
+}
+
+@keyframes float {
+  50% {
+    transform: translateY(-6px) rotate(-3deg);
+  }
+}
+
+.sidebar-foot {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sidebar-foot .spacebar {
+  flex: 1;
+}
+
+.gear svg {
+  transition: transform 400ms var(--ease);
+}
+
+.gear:hover svg {
+  transform: rotate(60deg);
+}
+
+/* ---------- settings ---------- */
+
+.dialog.settings {
+  width: min(460px, calc(100vw - 48px));
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
+}
+
+.settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.settings-label {
+  margin: 16px 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-2);
+}
+
+.seg {
+  display: flex;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 9px;
+  background: var(--hover);
+}
+
+.seg-item {
+  flex: 1;
+  height: 28px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+
+.seg-item.on {
+  color: var(--fg);
+  background: var(--selected);
+  box-shadow: 0 0 0 1px var(--selected-edge), 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+.hue-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.swatch.big {
+  width: 22px;
+  height: 22px;
+}
+
+.hue-slider,
+.range {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.hue-slider {
+  appearance: none;
+  height: 10px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, hsl(0 65% 56%), hsl(60 65% 56%), hsl(120 65% 56%), hsl(180 65% 56%), hsl(240 65% 56%), hsl(300 65% 56%), hsl(359 65% 56%));
+}
+
+.hue-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.2), 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+.settings-hint {
+  margin: 18px 0 0;
+  font-size: 11px;
+  color: var(--fg-3);
+  line-height: 1.9;
+}
+
+/* ---------- screenshots ---------- */
+
+.region-picker {
+  position: fixed;
+  z-index: 35;
+  inset: 0;
+  cursor: crosshair;
+  background: rgba(10, 8, 20, 0.25);
+  animation: fade-in 120ms var(--ease);
+}
+
+.region-hint {
+  position: absolute;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 14px;
+  border-radius: 9px;
+  font-size: 12px;
+  color: var(--fg);
+  background: var(--card);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
+  pointer-events: none;
+}
+
+.region-box {
+  position: absolute;
+  border-radius: 4px;
+  outline: 2px solid var(--accent);
+  box-shadow: 0 0 0 9999px rgba(10, 8, 20, 0.35);
+  pointer-events: none;
+}
+
+.region-size {
+  position: absolute;
+  right: 0;
+  bottom: -26px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  color: #fff;
+  background: var(--accent-strong);
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.toast.rich {
+  padding: 8px;
+  pointer-events: auto;
+}
+
+.toast-thumb {
+  width: 120px;
+  max-height: 80px;
+  object-fit: cover;
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px var(--card-edge);
+}
+
+.toast-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+  padding-right: 6px;
+}
+
+.toast-action {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  pointer-events: auto;
+}
+
+.toast-action:hover {
+  text-decoration: underline;
+}
+
+/* Window controls: Windows-style, flush in the top-right corner. */
+.topbar {
+  padding-right: 0;
+}
+
+.topbar .caption {
+  align-self: stretch;
+  gap: 0;
+  margin-left: 6px;
+}
+
+.topbar .cap {
+  width: 46px;
+  height: 100%;
+  border-radius: 0;
+}
+
+.topbar .cap:active {
+  transform: none;
+}
+
+.app:not(.fullscreen) .topbar .cap-close {
+  border-top-right-radius: 7px;
 }

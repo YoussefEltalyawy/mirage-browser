@@ -18,6 +18,8 @@ export function shortcut(e: KeyboardEvent): Action | null {
   const digit = /^Digit([1-9])$/.exec(e.code);
   if (e.shiftKey) {
     if (digit) return { type: "switchSpaceIndex", index: Number(digit[1]) - 1 };
+    if (e.code === "KeyC") return { type: "copyUrl" };
+    if (e.code === "KeyS") return { type: "screenshot", mode: "region" };
     return e.code === "KeyT" ? { type: "reopenClosed" } : null;
   }
   if (digit) return digit[1] === "9" ? { type: "selectLast" } : { type: "selectIndex", index: Number(digit[1]) - 1 };

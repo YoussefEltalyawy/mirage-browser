@@ -15,6 +15,7 @@ export interface Tab {
   canGoBack: boolean;
   canGoForward: boolean;
   audible: boolean;
+  muted: boolean;
   life: Life;
   lastActive: number;
 }
@@ -32,12 +33,20 @@ export interface Closed {
   space: number;
 }
 
+export interface Settings {
+  theme: "system" | "light" | "dark";
+  navInPage: boolean;
+  tint: number;
+  search: "google" | "bing" | "duckduckgo" | "brave";
+}
+
 export interface Snapshot {
   spaces: Space[];
   currentSpace: number;
   tabs: Tab[];
   sidebarCollapsed: boolean;
   closed: Closed[];
+  settings: Settings;
 }
 
 export interface Extension {
@@ -77,13 +86,18 @@ export type Action =
   | { type: "toggleSidebar" }
   | { type: "focusOmnibox" }
   | { type: "focusContent" }
-  | { type: "commandBar" };
+  | { type: "commandBar" }
+  | { type: "updateSettings"; patch: Partial<Settings> }
+  | { type: "toggleMute"; id?: number | null }
+  | { type: "copyUrl" }
+  | { type: "screenshot"; mode: "visible" | "full" | "region" };
 
 /** Messages from the host, keyed by `kind`. */
 export interface HostMessages {
   state: { state: Snapshot };
   tab: { tab: Tab };
-  "ui-action": { name: "command-bar" | "focus-omnibox" };
+  "ui-action": { name: "command-bar" | "focus-omnibox" | "copy-url" | "screenshot-region" };
+  screenshot: { path?: string; thumb?: string; error?: string };
   window: { maximized: boolean; fullscreen: boolean };
   maxHover: { on: boolean };
   active: { on: boolean };
@@ -129,7 +143,7 @@ const demo = new URLSearchParams(location.search).has("demo");
 let nextId = 3;
 const mk = (url: string, title: string, pinned = false, space = 1): Tab => ({
   id: nextId++, space, pinned, pinnedUrl: pinned ? url : null, url, title, favicon: null,
-  loading: false, canGoBack: true, canGoForward: false, audible: false, life: "live", lastActive: Date.now() - nextId * 1000,
+  loading: false, canGoBack: true, canGoForward: false, audible: false, muted: false, life: "live", lastActive: Date.now() - nextId * 1000,
 });
 const tabs = demo
   ? [mk("https://mail.google.com/", "Inbox", true), mk("https://calendar.google.com/", "Calendar", true),
@@ -139,6 +153,7 @@ const tabs = demo
 const mockState: Snapshot = {
   spaces: [{ id: 1, name: "Personal", hue: 262, active: tabs[2]?.id ?? null }, ...(demo ? [{ id: 2, name: "Work", hue: 200, active: null }] : [])],
   currentSpace: 1, tabs, sidebarCollapsed: false, closed: [],
+  settings: { theme: "system", navInPage: false, tint: 0.5, search: "google" },
 };
 
 function mock(msg: { kind: string; [k: string]: unknown }) {
@@ -175,6 +190,7 @@ function mock(msg: { kind: string; [k: string]: unknown }) {
     case "newSpace": mockState.spaces.push({ id: nextId++, name: a.name ?? "Space", hue: 152, active: null }); break;
     case "updateSpace": Object.assign(mockState.spaces.find((x) => x.id === a.id)!, a.name ? { name: a.name } : {}, a.hue != null ? { hue: a.hue } : {}); break;
     case "toggleSidebar": mockState.sidebarCollapsed = !mockState.sidebarCollapsed; break;
+    case "updateSettings": Object.assign(mockState.settings, a.patch); break;
     default: return;
   }
   emit();

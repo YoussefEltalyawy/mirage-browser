@@ -1,0 +1,260 @@
+//! Built-in screenshots: visible area, full page (DevTools protocol), or a dragged region.
+//! Results are copied to the clipboard (PNG + DIB) and saved to Pictures\Mirage.
+
+use base64::Engine;
+use serde_json::{json, Value};
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::{CallDevToolsProtocolMethodCompletedHandler, CapturePreviewCompletedHandler};
+use windows::core::{w, Interface, HSTRING, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::*;
+use windows::Win32::System::Memory::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+use super::{defer, tabs::read_stream, Host};
+use crate::state::TabId;
+
+const MAX_PNG: usize = 256 * 1024 * 1024;
+/// Chromium can't capture taller than this in one image.
+const MAX_FULL_HEIGHT: f64 = 16384.0;
+
+impl Host {
+    pub fn screenshot(&mut self, id: TabId, mode: &str, region: Option<[f64; 4]>) {
+        let Some(v) = self.views.get(&id) else { return };
+        // Region: convert the window-space selection to page-local physical pixels.
+        let crop = region.map(|[x, y, w, h]| {
+            let s = self.scale;
+            WICRect { X: ((x * s) as i32 - v.rect.left).max(0), Y: ((y * s) as i32 - v.rect.top).max(0), Width: (w * s) as i32, Height: (h * s) as i32 }
+        });
+        let core = v.core.clone();
+        if mode == "full" {
+            full_page(core);
+        } else {
+            visible(core, crop);
+        }
+    }
+
+    fn screenshot_done(&mut self, result: Result<Vec<u8>, String>) {
+        let msg = match result.and_then(|png| finish(self.hwnd, &png)) {
+            Ok((path, thumb)) => json!({ "kind": "screenshot", "path": path, "thumb": thumb }),
+            Err(e) => json!({ "kind": "screenshot", "error": e }),
+        };
+        self.send(msg);
+    }
+
+    pub fn reveal_file(&self, path: &str) {
+        unsafe {
+            let args = HSTRING::from(format!("/select,\"{path}\""));
+            ShellExecuteW(None, w!("open"), w!("explorer.exe"), &args, PCWSTR::null(), SW_SHOWNORMAL);
+        }
+    }
+}
+
+fn visible(core: ICoreWebView2, crop: Option<WICRect>) {
+    unsafe {
+        let Ok(stream) = CreateStreamOnHGlobal(Default::default(), true) else { return };
+        let s = stream.clone();
+        let _ = core.CapturePreview(
+            COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+            &stream,
+            &CapturePreviewCompletedHandler::create(Box::new(move |hr| {
+                let res = hr.map_err(|e| e.to_string()).and_then(|()| {
+                    let png = read_stream(&s, MAX_PNG);
+                    match crop {
+                        Some(r) => wic::crop(&png, r),
+                        None => Ok(png),
+                    }
+                });
+                defer(move |h| h.screenshot_done(res));
+                Ok(())
+            })),
+        );
+    }
+}
+
+fn devtools(core: &ICoreWebView2, method: &str, params: &str, done: impl FnOnce(Result<Value, String>) + 'static) {
+    unsafe {
+        let _ = core.CallDevToolsProtocolMethod(
+            &HSTRING::from(method),
+            &HSTRING::from(params),
+            &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, json| {
+                done(hr.map_err(|e| e.to_string()).and_then(|()| serde_json::from_str(&json).map_err(|e| e.to_string())));
+                Ok(())
+            })),
+        );
+    }
+}
+
+fn full_page(core: ICoreWebView2) {
+    let c = core.clone();
+    devtools(&core, "Page.getLayoutMetrics", "{}", move |res| {
+        let size = res.ok().map(|m| (m["cssContentSize"]["width"].as_f64().unwrap_or(0.0), m["cssContentSize"]["height"].as_f64().unwrap_or(0.0)));
+        let Some((w, h)) = size.filter(|(w, h)| *w > 0.0 && *h > 0.0) else {
+            return defer(|h| h.screenshot_done(Err("couldn't measure the page".into())));
+        };
+        let params = json!({ "format": "png", "captureBeyondViewport": true,
+            "clip": { "x": 0, "y": 0, "width": w, "height": h.min(MAX_FULL_HEIGHT), "scale": 1 } });
+        devtools(&c, "Page.captureScreenshot", &params.to_string(), |res| {
+            let png = res.and_then(|v| {
+                base64::engine::general_purpose::STANDARD.decode(v["data"].as_str().unwrap_or_default()).map_err(|e| e.to_string())
+            });
+            defer(move |h| h.screenshot_done(png));
+        });
+    });
+}
+
+fn pictures_dir() -> std::path::PathBuf {
+    unsafe {
+        let base = SHGetKnownFolderPath(&FOLDERID_Pictures, KNOWN_FOLDER_FLAG(0), None)
+            .ok()
+            .map(|p| {
+                let s = p.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(p.0 as _));
+                std::path::PathBuf::from(s)
+            })
+            .unwrap_or_else(std::env::temp_dir);
+        base.join("Mirage")
+    }
+}
+
+/// Saves, copies to the clipboard, and returns (path, thumbnail data URL).
+fn finish(hwnd: HWND, png: &[u8]) -> Result<(String, String), String> {
+    if png.is_empty() {
+        return Err("capture failed".into());
+    }
+    let dir = pictures_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stamp = {
+        let t = crate::state::now_ms() / 1000;
+        format!("{}-{:03}", t, crate::state::now_ms() % 1000)
+    };
+    let path = dir.join(format!("Mirage {stamp}.png"));
+    std::fs::write(&path, png).map_err(|e| e.to_string())?;
+    let (bgra, w, h) = wic::decode_bgra(png)?;
+    clipboard(hwnd, png, &bgra, w, h);
+    let thumb = wic::thumbnail(png, 360).map(|t| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(t))).unwrap_or_default();
+    Ok((path.display().to_string(), thumb))
+}
+
+fn clipboard(hwnd: HWND, png: &[u8], bgra: &[u8], w: u32, h: u32) {
+    unsafe {
+        if OpenClipboard(Some(hwnd)).is_err() {
+            return;
+        }
+        let _ = EmptyClipboard();
+        // DIB (bottom-up BGRA) for classic apps like Paint.
+        let header = std::mem::size_of::<windows::Win32::Graphics::Gdi::BITMAPINFOHEADER>();
+        let stride = (w * 4) as usize;
+        if let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, header + bgra.len()) {
+            let ptr = GlobalLock(mem) as *mut u8;
+            if !ptr.is_null() {
+                let bih = windows::Win32::Graphics::Gdi::BITMAPINFOHEADER {
+                    biSize: header as u32,
+                    biWidth: w as i32,
+                    biHeight: h as i32,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biSizeImage: bgra.len() as u32,
+                    ..Default::default()
+                };
+                std::ptr::copy_nonoverlapping(&bih as *const _ as *const u8, ptr, header);
+                for row in 0..h as usize {
+                    let src = &bgra[row * stride..(row + 1) * stride];
+                    let dst = ptr.add(header + (h as usize - 1 - row) * stride);
+                    std::ptr::copy_nonoverlapping(src.as_ptr(), dst, stride);
+                }
+                let _ = GlobalUnlock(mem);
+                let _ = SetClipboardData(8 /* CF_DIB */, Some(HANDLE(mem.0)));
+            }
+        }
+        // PNG keeps transparency and is what browsers/chat apps prefer.
+        let fmt = RegisterClipboardFormatW(w!("PNG"));
+        if let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, png.len()) {
+            let ptr = GlobalLock(mem) as *mut u8;
+            if !ptr.is_null() {
+                std::ptr::copy_nonoverlapping(png.as_ptr(), ptr, png.len());
+                let _ = GlobalUnlock(mem);
+                let _ = SetClipboardData(fmt, Some(HANDLE(mem.0)));
+            }
+        }
+        let _ = CloseClipboard();
+    }
+}
+
+/// Windows Imaging Component helpers (decode, crop, scale, encode PNG).
+mod wic {
+    use super::*;
+
+    fn factory() -> Result<IWICImagingFactory, String> {
+        unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string()) }
+    }
+
+    fn decode(f: &IWICImagingFactory, png: &[u8]) -> Result<IWICBitmapSource, String> {
+        unsafe {
+            let stream = f.CreateStream().map_err(|e| e.to_string())?;
+            stream.InitializeFromMemory(png).map_err(|e| e.to_string())?;
+            let dec = f.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad).map_err(|e| e.to_string())?;
+            let frame = dec.GetFrame(0).map_err(|e| e.to_string())?;
+            WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, &frame).map_err(|e| e.to_string())
+        }
+    }
+
+    fn encode(f: &IWICImagingFactory, src: &IWICBitmapSource) -> Result<Vec<u8>, String> {
+        unsafe {
+            let stream = CreateStreamOnHGlobal(Default::default(), true).map_err(|e| e.to_string())?;
+            let enc = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null()).map_err(|e| e.to_string())?;
+            enc.Initialize(&stream, WICBitmapEncoderNoCache).map_err(|e| e.to_string())?;
+            let mut frame = None;
+            enc.CreateNewFrame(&mut frame, std::ptr::null_mut()).map_err(|e| e.to_string())?;
+            let frame = frame.ok_or("no frame")?;
+            frame.Initialize(None).map_err(|e| e.to_string())?;
+            frame.WriteSource(src, std::ptr::null()).map_err(|e| e.to_string())?;
+            frame.Commit().map_err(|e| e.to_string())?;
+            enc.Commit().map_err(|e| e.to_string())?;
+            Ok(read_stream(&stream, MAX_PNG))
+        }
+    }
+
+    pub fn crop(png: &[u8], r: WICRect) -> Result<Vec<u8>, String> {
+        let f = factory()?;
+        let src = decode(&f, png)?;
+        unsafe {
+            let (mut w, mut h) = (0u32, 0u32);
+            src.GetSize(&mut w, &mut h).map_err(|e| e.to_string())?;
+            let r = WICRect { X: r.X.min(w as i32 - 1), Y: r.Y.min(h as i32 - 1), Width: r.Width.min(w as i32 - r.X).max(1), Height: r.Height.min(h as i32 - r.Y).max(1) };
+            let clip = f.CreateBitmapClipper().map_err(|e| e.to_string())?;
+            clip.Initialize(&src, &r).map_err(|e| e.to_string())?;
+            encode(&f, &clip.cast().map_err(|e| e.to_string())?)
+        }
+    }
+
+    pub fn thumbnail(png: &[u8], max_w: u32) -> Result<Vec<u8>, String> {
+        let f = factory()?;
+        let src = decode(&f, png)?;
+        unsafe {
+            let (mut w, mut h) = (0u32, 0u32);
+            src.GetSize(&mut w, &mut h).map_err(|e| e.to_string())?;
+            let tw = w.min(max_w).max(1);
+            let th = ((h as u64 * tw as u64) / w.max(1) as u64).clamp(1, 600) as u32;
+            let scaler = f.CreateBitmapScaler().map_err(|e| e.to_string())?;
+            scaler.Initialize(&src, tw, th, WICBitmapInterpolationModeHighQualityCubic).map_err(|e| e.to_string())?;
+            encode(&f, &scaler.cast().map_err(|e| e.to_string())?)
+        }
+    }
+
+    pub fn decode_bgra(png: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+        let f = factory()?;
+        let src = decode(&f, png)?;
+        unsafe {
+            let (mut w, mut h) = (0u32, 0u32);
+            src.GetSize(&mut w, &mut h).map_err(|e| e.to_string())?;
+            let mut buf = vec![0u8; (w * h * 4) as usize];
+            src.CopyPixels(std::ptr::null(), w * 4, &mut buf).map_err(|e| e.to_string())?;
+            Ok((buf, w, h))
+        }
+    }
+}

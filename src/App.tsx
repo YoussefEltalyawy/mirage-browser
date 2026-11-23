@@ -1,12 +1,15 @@
-import { createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { act, on } from "./ipc";
 import { shortcut } from "./shortcuts";
-import { activeTab, commandOpen, currentSpace, fullscreen, hoverLink, peek, setPeek, state, windowActive } from "./store";
+import { activeTab, commandOpen, currentSpace, dark, fullscreen, hoverLink, peek, regionPicking, setPeek, settingsOpen, state, windowActive } from "./store";
 import { trackRegions } from "./regions";
 import Sidebar from "./components/Sidebar";
 import { MenuHost, menuOpen } from "./components/Menu";
 import CommandBar from "./components/CommandBar";
 import InstallDialog, { installOpen } from "./components/InstallDialog";
+import TopBar from "./components/TopBar";
+import SettingsPanel from "./components/Settings";
+import { RegionPicker, ToastHost, useBrowserActions } from "./components/Screenshot";
 
 /** Hover dwell before the collapsed sidebar peeks, so window-edge resizing doesn't trigger it. */
 const PEEK_DWELL_MS = 160;
@@ -29,7 +32,11 @@ export default function App() {
   });
   onCleanup(on("popup", (m) => setPopupRect(m.rect)));
 
-  trackRegions(() => commandOpen() || installOpen());
+  trackRegions(() => commandOpen() || installOpen() || settingsOpen() || regionPicking());
+  useBrowserActions();
+  createEffect(() => {
+    document.documentElement.dataset.theme = dark() ? "dark" : "light";
+  });
 
   const unpeek = () => {
     clearTimeout(dwell);
@@ -45,7 +52,7 @@ export default function App() {
     <div
       class="app"
       classList={{ collapsed: collapsed(), peeking: peeking(), inactive: !windowActive(), fullscreen: fullscreen() }}
-      style={{ "--hue": currentSpace()?.hue ?? 262 }}
+      style={{ "--hue": currentSpace()?.hue ?? 262, "--tint-k": state.settings.tint }}
     >
       <main class="content" classList={{ live: !!activeTab() }}>
         <Show when={!activeTab()}>
@@ -58,6 +65,7 @@ export default function App() {
           </div>
         </Show>
       </main>
+      <TopBar />
       <div
         class="sidebar-wrap"
         data-overlay={peeking() ? "" : undefined}
@@ -82,6 +90,9 @@ export default function App() {
       </Show>
       <CommandBar />
       <InstallDialog />
+      <SettingsPanel />
+      <RegionPicker />
+      <ToastHost />
       <MenuHost />
     </div>
   );
