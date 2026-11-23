@@ -38,7 +38,7 @@ if ([I]::GetForegroundWindow() -ne $h) {
 function ToScreen($xy) { $a = $xy.Split(","); $pt = New-Object I+P; $pt.X = [int]$a[0]; $pt.Y = [int]$a[1]; [I]::ClientToScreen($h, [ref]$pt) | Out-Null; return $pt }
 if ($Move) { $pt = ToScreen $Move; [I]::SetCursorPos($pt.X, $pt.Y) | Out-Null; Start-Sleep -Milliseconds 30; $pt.X += 1; [I]::SetCursorPos($pt.X, $pt.Y) | Out-Null; Start-Sleep -Milliseconds 100 }
 if ($Click) {
-  $pt = ToScreen $Click; [I]::SetCursorPos($pt.X, $pt.Y) | Out-Null; Start-Sleep -Milliseconds 60
+  $pt = ToScreen $Click; [I]::SetCursorPos($pt.X - 3, $pt.Y) | Out-Null; Start-Sleep -Milliseconds 40; [I]::SetCursorPos($pt.X, $pt.Y) | Out-Null; Start-Sleep -Milliseconds 60
   if ($Right) { [I]::mouse_event(0x08, 0, 0, 0, [UIntPtr]::Zero); [I]::mouse_event(0x10, 0, 0, 0, [UIntPtr]::Zero) }
   else { [I]::mouse_event(0x02, 0, 0, 0, [UIntPtr]::Zero); [I]::mouse_event(0x04, 0, 0, 0, [UIntPtr]::Zero) }
   Start-Sleep -Milliseconds 150

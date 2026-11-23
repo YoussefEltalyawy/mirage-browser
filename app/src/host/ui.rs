@@ -166,6 +166,11 @@ impl Host {
         for arg in args.split('\u{1f}').filter(|a| !a.is_empty()) {
             if arg.starts_with("http://") || arg.starts_with("https://") || arg.starts_with("file:") {
                 self.dispatch(Action::NewTab { url: Some(arg.to_string()) });
+            } else if std::path::Path::new(arg).is_file() {
+                // Files opened with Mirage from Explorer (.html, .pdf, .svg).
+                if let Some(url) = std::path::absolute(arg).ok().and_then(|p| url::Url::from_file_path(p).ok()) {
+                    self.dispatch(Action::NewTab { url: Some(url.to_string()) });
+                }
             }
         }
         unsafe {

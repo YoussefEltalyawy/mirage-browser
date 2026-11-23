@@ -44,7 +44,9 @@ pub fn create() -> Result<HWND> {
             WS_EX_NOREDIRECTIONBITMAP,
             CLASS,
             w!("Mirage"),
-            WS_OVERLAPPEDWINDOW,
+            // No WS_SYSMENU: with the frame extended over the client, DWM would otherwise paint its
+            // own caption buttons under ours. Thick frame + min/max boxes keep resize and snap.
+            WINDOW_STYLE(WS_OVERLAPPEDWINDOW.0 & !WS_SYSMENU.0),
             (sw - w).max(0) / 2,
             (sh - h).max(0) / 2,
             w,

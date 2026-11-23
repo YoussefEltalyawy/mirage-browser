@@ -1571,3 +1571,8 @@ kbd {
 .app:not(.fullscreen) .topbar .cap-close {
   border-top-right-radius: 7px;
 }
+
+/* Light mode: a faint chip keeps white favicons visible on the light sidebar. */
+:root:not([data-theme="dark"]) .tab-icon img {
+  filter: drop-shadow(0 0 0.6px rgba(0, 0, 0, 0.45));
+}

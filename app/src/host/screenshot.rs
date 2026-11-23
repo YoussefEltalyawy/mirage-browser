@@ -128,11 +128,17 @@ fn finish(hwnd: HWND, png: &[u8]) -> Result<(String, String), String> {
     }
     let dir = pictures_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let stamp = {
-        let t = crate::state::now_ms() / 1000;
-        format!("{}-{:03}", t, crate::state::now_ms() % 1000)
+    let stamp = unsafe {
+        let t = windows::Win32::System::SystemInformation::GetLocalTime();
+        format!("{:04}-{:02}-{:02} {:02}.{:02}.{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
     };
-    let path = dir.join(format!("Mirage {stamp}.png"));
+    let mut path = dir.join(format!("Mirage {stamp}.png"));
+    for n in 2.. {
+        if !path.exists() {
+            break;
+        }
+        path = dir.join(format!("Mirage {stamp} ({n}).png"));
+    }
     std::fs::write(&path, png).map_err(|e| e.to_string())?;
     let (bgra, w, h) = wic::decode_bgra(png)?;
     clipboard(hwnd, png, &bgra, w, h);
