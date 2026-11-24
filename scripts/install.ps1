@@ -10,7 +10,7 @@ $ErrorActionPreference = "Stop"
 $src = Resolve-Path $Exe
 $dir = Join-Path $env:LOCALAPPDATA "Programs\Mirage"
 $dest = Join-Path $dir "Mirage.exe"
-$version = "0.8.1"
+$version = "0.8.2"
 
 Add-Type @"
 using System; using System.Runtime.InteropServices;

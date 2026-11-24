@@ -35,6 +35,8 @@ export interface Closed {
   space: number;
 }
 
+export type ScreenshotAction = "both" | "copy" | "save";
+
 export interface Settings {
   theme: "system" | "light" | "dark";
   material: "solid" | "mica" | "acrylic";
@@ -43,6 +45,8 @@ export interface Settings {
   tint: number;
   search: "google" | "bing" | "duckduckgo" | "brave";
   savePasswords: boolean;
+  screenshotAction: ScreenshotAction;
+  screenshotDir: string;
 }
 
 export interface SavedCredential {
@@ -140,7 +144,8 @@ export interface HostMessages {
   state: { state: Snapshot };
   tab: { tab: Tab };
   "ui-action": { name: "command-bar" | "focus-omnibox" | "copy-url" | "screenshot-region" | "toggle-settings" };
-  screenshot: { path?: string; thumb?: string; error?: string };
+  screenshot: { path?: string | null; copied?: boolean; thumb?: string; error?: string };
+  screenshotInfo: { defaultDir: string };
   pdfSaved: { path?: string; name?: string; error?: string };
   window: { maximized: boolean; fullscreen: boolean };
   maxHover: { on: boolean };
@@ -189,6 +194,7 @@ export const act = (action: Action) => send({ kind: "action", action });
 export const windowOp = (op: "minimize" | "toggleMaximize" | "close") => send({ kind: "window", op });
 export const extensionOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "extension", op, ...extra });
 export const passwordOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "password", op, ...extra });
+export const screenshotOp = (op: "pickDir" | "openDir") => send({ kind: "screenshot", op });
 
 // ---------------------------------------------------------------- in-browser mock
 
@@ -206,7 +212,7 @@ const tabs = demo
 const mockState: Snapshot = {
   spaces: [{ id: 1, name: "Personal", hue: 262, active: tabs[4]?.id ?? null }, ...(demo ? [{ id: 2, name: "Work", hue: 200, active: null }] : [])],
   currentSpace: 1, tabs, sidebarCollapsed: false, closed: [],
-  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true },
+  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true, screenshotAction: "both", screenshotDir: "" },
 };
 
 function mock(msg: { kind: string; [k: string]: unknown }) {

@@ -1,8 +1,9 @@
 import { For, onCleanup, Show } from "solid-js";
-import { act, extensionOp, on, type Settings as S } from "../ipc";
+import { act, extensionOp, on, screenshotOp, type Settings as S } from "../ipc";
 import {
   activeTab,
   currentSpace,
+  defaultScreenshotDir,
   extensions,
   setSettingsOpen,
   setSettingsSection,
@@ -11,7 +12,7 @@ import {
   state,
   vault,
 } from "../store";
-import { IconClose, IconGlobe, IconKey, IconMoon, IconPlus, IconPuzzle, IconSidebar, IconSun } from "./icons";
+import { IconCamera, IconClose, IconGlobe, IconKey, IconMoon, IconPlus, IconPuzzle, IconSidebar, IconSun } from "./icons";
 import { PasswordsSettings } from "./Passwords";
 
 const PRESETS = [262, 228, 200, 172, 152, 96, 46, 24, 0, 340, 300];
@@ -62,6 +63,10 @@ export default function SettingsPage() {
         <button class="st-nav-item" classList={{ on: sec() === "layout" }} onClick={() => setSec("layout")}>
           <IconSidebar />
           <span>Layout & Tabs</span>
+        </button>
+        <button class="st-nav-item" classList={{ on: sec() === "screenshots" }} onClick={() => setSec("screenshots")}>
+          <IconCamera />
+          <span>Screenshots</span>
         </button>
         <button class="st-nav-item" classList={{ on: sec() === "passwords" }} onClick={() => setSec("passwords")}>
           <IconKey />
@@ -340,6 +345,91 @@ export default function SettingsPage() {
                 <button class="btn" onClick={() => act({ type: "toggleSidebar" })}>
                   {state.sidebarCollapsed ? "Pin Sidebar Open" : "Collapse Sidebar"}
                 </button>
+              </div>
+            </section>
+          </Show>
+
+          <Show when={sec() === "screenshots"}>
+            <div class="st-header">
+              <div>
+                <h1 class="st-title">Screenshots</h1>
+                <p class="st-desc">Configure what happens when you capture an area, visible page, or full page.</p>
+              </div>
+              <Show when={activeTab()}>
+                <button class="icon-btn" title="Close settings (Esc)" onClick={close}><IconClose /></button>
+              </Show>
+            </div>
+
+            <section class="st-card">
+              <div class="st-card-head">
+                <h2>Default Behavior</h2>
+                <p>Choose whether screenshots are copied to your clipboard, saved as PNG files, or both.</p>
+              </div>
+              <div class="st-choice-grid cols-3">
+                <button
+                  class="st-choice"
+                  classList={{ on: (state.settings.screenshotAction || "both") === "both" }}
+                  onClick={() => set({ screenshotAction: "both" })}
+                >
+                  <div class="st-choice-text">
+                    <strong>Copy & Save</strong>
+                    <span>Copy to clipboard and save a PNG file to your folder.</span>
+                  </div>
+                </button>
+
+                <button
+                  class="st-choice"
+                  classList={{ on: state.settings.screenshotAction === "copy" }}
+                  onClick={() => set({ screenshotAction: "copy" })}
+                >
+                  <div class="st-choice-text">
+                    <strong>Copy Only</strong>
+                    <span>Copy directly to clipboard without saving files to disk.</span>
+                  </div>
+                </button>
+
+                <button
+                  class="st-choice"
+                  classList={{ on: state.settings.screenshotAction === "save" }}
+                  onClick={() => set({ screenshotAction: "save" })}
+                >
+                  <div class="st-choice-text">
+                    <strong>Save Only</strong>
+                    <span>Save PNG file to disk without overwriting your clipboard.</span>
+                  </div>
+                </button>
+              </div>
+            </section>
+
+            <section class="st-card" classList={{ muted: state.settings.screenshotAction === "copy" }}>
+              <div class="st-card-head">
+                <h2>Save Location</h2>
+                <p>
+                  {state.settings.screenshotAction === "copy"
+                    ? "Currently set to Copy Only — files won't be written to disk unless Copy & Save or Save Only is selected."
+                    : "Where Mirage saves captured PNG screenshots."}
+                </p>
+              </div>
+              <div class="shot-dir-row">
+                <code class="shot-dir-path" title={state.settings.screenshotDir || defaultScreenshotDir()}>
+                  {state.settings.screenshotDir || defaultScreenshotDir()}
+                </code>
+                <button type="button" class="btn" onClick={() => screenshotOp("pickDir")}>
+                  Choose Folder…
+                </button>
+                <button type="button" class="btn" onClick={() => screenshotOp("openDir")}>
+                  Open Folder
+                </button>
+                <Show when={state.settings.screenshotDir.trim().length > 0}>
+                  <button
+                    type="button"
+                    class="btn"
+                    title="Reset to Pictures\Mirage"
+                    onClick={() => set({ screenshotDir: "" })}
+                  >
+                    Reset
+                  </button>
+                </Show>
               </div>
             </section>
           </Show>

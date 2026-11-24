@@ -127,10 +127,20 @@ pub struct Settings {
     /// Prompt to save or update logins when submitting forms.
     #[serde(default = "default_true")]
     pub save_passwords: bool,
+    /// Screenshot behavior: "both" | "copy" | "save"
+    #[serde(default = "default_screenshot_action")]
+    pub screenshot_action: String,
+    /// Custom screenshot directory (empty = default `Pictures\Mirage`).
+    #[serde(default)]
+    pub screenshot_dir: String,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_screenshot_action() -> String {
+    "both".into()
 }
 
 impl Default for Settings {
@@ -143,6 +153,8 @@ impl Default for Settings {
             tint: 0.5,
             search: "google".into(),
             save_passwords: true,
+            screenshot_action: "both".into(),
+            screenshot_dir: String::new(),
         }
     }
 }

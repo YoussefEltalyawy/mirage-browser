@@ -116,6 +116,7 @@ impl Host {
                 self.emit_window();
                 self.emit_extensions();
                 self.emit_passwords();
+                self.emit_screenshot_info();
                 // Restore the visible tab only after the chrome has painted.
                 if let Some(id) = self.state.active() {
                     if !self.views.contains_key(&id) && !self.creating.contains_key(&id) {
@@ -149,12 +150,16 @@ impl Host {
             }
             Some("extension") => self.on_extension_message(&msg),
             Some("password") => self.on_password_ui_message(&msg),
-            Some("screenshot") => {
-                let rect: Option<[f64; 4]> = serde_json::from_value(msg["rect"].clone()).ok();
-                if let (Some(rect), Some(id)) = (rect, self.visible_tab()) {
-                    self.screenshot(id, "region", Some(rect));
+            Some("screenshot") => match msg["op"].as_str() {
+                Some("pickDir") => self.pick_screenshot_dir(),
+                Some("openDir") => self.open_screenshot_dir(),
+                _ => {
+                    let rect: Option<[f64; 4]> = serde_json::from_value(msg["rect"].clone()).ok();
+                    if let (Some(rect), Some(id)) = (rect, self.visible_tab()) {
+                        self.screenshot(id, "region", Some(rect));
+                    }
                 }
-            }
+            },
             Some("reveal") => {
                 if let Some(path) = msg["path"].as_str() {
                     self.reveal_file(path);

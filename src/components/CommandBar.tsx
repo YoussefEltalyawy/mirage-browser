@@ -63,6 +63,7 @@ function commands(): Item[] {
     c("shot", "Screenshot: select area", { type: "screenshot", mode: "region" }, "Ctrl+Shift+S"),
     c("shotv", "Screenshot: visible page", { type: "screenshot", mode: "visible" }),
     c("shotf", "Screenshot: full page", { type: "screenshot", mode: "full" }),
+    { key: "shotset", title: "Screenshot Settings", subtitle: "Folder & copy/save behavior", kind: "command" as const, run: () => { setCommandOpen(false); openSettings("screenshots"); } },
     c("theme", "Toggle light / dark mode", { type: "updateSettings", patch: { theme: dark() ? "light" : "dark" } }),
     c("acrylic", state.settings.material === "acrylic" ? "Window material: Mica" : "Window material: Acrylic Glass", { type: "updateSettings", patch: { material: state.settings.material === "acrylic" ? "mica" : "acrylic" } }),
     c("nav", state.settings.navInPage ? "Move navigation bar to the sidebar" : "Move navigation bar above the page", { type: "updateSettings", patch: { navInPage: !state.settings.navInPage } }),

@@ -1,8 +1,9 @@
 //! Built-in screenshots: visible area, full page (DevTools protocol), or a dragged region.
-//! Results are copied to the clipboard (PNG + DIB) and saved to Pictures\Mirage.
+//! Supports Copy & Save, Copy Only, or Save Only, with a configurable save directory.
 
 use base64::Engine;
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{CallDevToolsProtocolMethodCompletedHandler, CapturePreviewCompletedHandler};
 use windows::core::{w, Interface, HSTRING, PCWSTR};
@@ -16,13 +17,84 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use super::{defer, tabs::read_stream, Host};
-use crate::state::TabId;
+use crate::state::{Action, TabId};
 
 const MAX_PNG: usize = 256 * 1024 * 1024;
 /// Chromium can't capture taller than this in one image.
 const MAX_FULL_HEIGHT: f64 = 16384.0;
 
+pub fn default_pictures_dir() -> PathBuf {
+    unsafe {
+        let base = SHGetKnownFolderPath(&FOLDERID_Pictures, KNOWN_FOLDER_FLAG(0), None)
+            .ok()
+            .map(|p| {
+                let s = p.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(p.0 as _));
+                PathBuf::from(s)
+            })
+            .unwrap_or_else(std::env::temp_dir);
+        base.join("Mirage")
+    }
+}
+
+fn pick_folder(hwnd: HWND, initial: &std::path::Path) -> Option<PathBuf> {
+    unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = dlg.GetOptions().unwrap_or_default();
+        let _ = dlg.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        let _ = dlg.SetTitle(w!("Choose Screenshot Folder"));
+        if initial.exists() {
+            if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(initial.as_os_str()), None) {
+                let _ = dlg.SetFolder(&folder);
+            }
+        }
+        dlg.Show(Some(hwnd)).ok()?;
+        let item = dlg.GetResult().ok()?;
+        let raw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = raw.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(raw.0 as _));
+        path
+    }
+}
+
 impl Host {
+    pub fn emit_screenshot_info(&self) {
+        self.send(json!({
+            "kind": "screenshotInfo",
+            "defaultDir": default_pictures_dir().display().to_string(),
+        }));
+    }
+
+    pub fn effective_screenshot_dir(&self) -> PathBuf {
+        let custom = self.state.settings.screenshot_dir.trim();
+        if custom.is_empty() {
+            default_pictures_dir()
+        } else {
+            PathBuf::from(custom)
+        }
+    }
+
+    pub fn pick_screenshot_dir(&mut self) {
+        let hwnd = self.hwnd;
+        let current = self.effective_screenshot_dir();
+        defer(move |h| {
+            if let Some(chosen) = pick_folder(hwnd, &current) {
+                h.dispatch(Action::UpdateSettings {
+                    patch: json!({ "screenshotDir": chosen.display().to_string() }),
+                });
+            }
+        });
+    }
+
+    pub fn open_screenshot_dir(&self) {
+        let dir = self.effective_screenshot_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        unsafe {
+            let path = HSTRING::from(dir.as_os_str());
+            ShellExecuteW(None, w!("open"), &path, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        }
+    }
+
     pub fn screenshot(&mut self, id: TabId, mode: &str, region: Option<[f64; 4]>) {
         let Some(v) = self.views.get(&id) else { return };
         // Region: convert the window-space selection to page-local physical pixels.
@@ -39,8 +111,15 @@ impl Host {
     }
 
     fn screenshot_done(&mut self, result: Result<Vec<u8>, String>) {
-        let msg = match result.and_then(|png| finish(self.hwnd, &png)) {
-            Ok((path, thumb)) => json!({ "kind": "screenshot", "path": path, "thumb": thumb }),
+        let action = self.state.settings.screenshot_action.as_str();
+        let dir = self.effective_screenshot_dir();
+        let msg = match result.and_then(|png| finish(self.hwnd, &png, action, &dir)) {
+            Ok((path, copied, thumb)) => json!({
+                "kind": "screenshot",
+                "path": path,
+                "copied": copied,
+                "thumb": thumb,
+            }),
             Err(e) => json!({ "kind": "screenshot", "error": e }),
         };
         self.send(msg);
@@ -107,43 +186,43 @@ fn full_page(core: ICoreWebView2) {
     });
 }
 
-fn pictures_dir() -> std::path::PathBuf {
-    unsafe {
-        let base = SHGetKnownFolderPath(&FOLDERID_Pictures, KNOWN_FOLDER_FLAG(0), None)
-            .ok()
-            .map(|p| {
-                let s = p.to_string().unwrap_or_default();
-                CoTaskMemFree(Some(p.0 as _));
-                std::path::PathBuf::from(s)
-            })
-            .unwrap_or_else(std::env::temp_dir);
-        base.join("Mirage")
-    }
-}
-
-/// Saves, copies to the clipboard, and returns (path, thumbnail data URL).
-fn finish(hwnd: HWND, png: &[u8]) -> Result<(String, String), String> {
+/// Saves and/or copies to the clipboard according to `action` ("both" | "copy" | "save"),
+/// returning `(saved_path, copied, thumbnail_data_url)`.
+fn finish(hwnd: HWND, png: &[u8], action: &str, dir: &std::path::Path) -> Result<(Option<String>, bool, String), String> {
     if png.is_empty() {
         return Err("capture failed".into());
     }
-    let dir = pictures_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let stamp = unsafe {
-        let t = windows::Win32::System::SystemInformation::GetLocalTime();
-        format!("{:04}-{:02}-{:02} {:02}.{:02}.{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+    let (do_copy, do_save) = match action {
+        "copy" => (true, false),
+        "save" => (false, true),
+        _ => (true, true),
     };
-    let mut path = dir.join(format!("Mirage {stamp}.png"));
-    for n in 2.. {
-        if !path.exists() {
-            break;
+    let saved_path = if do_save {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let stamp = unsafe {
+            let t = windows::Win32::System::SystemInformation::GetLocalTime();
+            format!("{:04}-{:02}-{:02} {:02}.{:02}.{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+        };
+        let mut path = dir.join(format!("Mirage {stamp}.png"));
+        for n in 2.. {
+            if !path.exists() {
+                break;
+            }
+            path = dir.join(format!("Mirage {stamp} ({n}).png"));
         }
-        path = dir.join(format!("Mirage {stamp} ({n}).png"));
+        std::fs::write(&path, png).map_err(|e| e.to_string())?;
+        Some(path.display().to_string())
+    } else {
+        None
+    };
+    if do_copy {
+        let (bgra, w, h) = wic::decode_bgra(png)?;
+        clipboard(hwnd, png, &bgra, w, h);
     }
-    std::fs::write(&path, png).map_err(|e| e.to_string())?;
-    let (bgra, w, h) = wic::decode_bgra(png)?;
-    clipboard(hwnd, png, &bgra, w, h);
-    let thumb = wic::thumbnail(png, 360).map(|t| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(t))).unwrap_or_default();
-    Ok((path.display().to_string(), thumb))
+    let thumb = wic::thumbnail(png, 360)
+        .map(|t| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(t)))
+        .unwrap_or_default();
+    Ok((saved_path, do_copy, thumb))
 }
 
 fn clipboard(hwnd: HWND, png: &[u8], bgra: &[u8], w: u32, h: u32) {

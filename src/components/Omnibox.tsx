@@ -70,6 +70,10 @@ export default function Omnibox(p: { adaptive?: boolean }) {
       openSettings("passwords");
       return;
     }
+    if (/^(mirage:\/\/screenshots|about:screenshots)$/i.test(text)) {
+      openSettings("screenshots");
+      return;
+    }
     setSettingsOpen(false);
     act(newTab() || !activeTab() ? { type: "newTab", url: text } : { type: "navigate", input: text });
   };

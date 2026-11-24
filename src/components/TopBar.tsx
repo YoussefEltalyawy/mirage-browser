@@ -1,6 +1,6 @@
 import { createMemo, Show, type JSX } from "solid-js";
-import { act } from "../ipc";
-import { activeTab, dark, isAdaptive, settingsOpen, state } from "../store";
+import { act, type ScreenshotAction } from "../ipc";
+import { activeTab, dark, isAdaptive, openSettings, settingsOpen, state } from "../store";
 import { IconCamera, IconSidebar } from "./icons";
 import { openMenuAt } from "./Menu";
 import ExtensionsButton from "./Extensions";
@@ -10,11 +10,23 @@ import WindowControls from "./WindowControls";
 
 export function screenshotMenu(e: MouseEvent) {
   const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-  openMenuAt(r.right - 208, r.bottom + 6, [
-    { heading: "Screenshot" },
+  const cur = state.settings.screenshotAction || "both";
+  const opt = (id: ScreenshotAction, label: string) => ({
+    label: `${cur === id ? "✓ " : "    "}${label}`,
+    onSelect: () => act({ type: "updateSettings", patch: { screenshotAction: id } }),
+  });
+  openMenuAt(r.right - 220, r.bottom + 6, [
+    { heading: "Capture" },
     { label: "Select area", hint: "Ctrl+Shift+S", onSelect: () => act({ type: "screenshot", mode: "region" }) },
     { label: "Visible page", onSelect: () => act({ type: "screenshot", mode: "visible" }) },
     { label: "Full page", onSelect: () => act({ type: "screenshot", mode: "full" }) },
+    { separator: true },
+    { heading: "Default behavior" },
+    opt("both", "Copy & save file"),
+    opt("copy", "Copy to clipboard only"),
+    opt("save", "Save file only"),
+    { separator: true },
+    { label: "Screenshot settings…", onSelect: () => openSettings("screenshots") },
   ]);
 }
 

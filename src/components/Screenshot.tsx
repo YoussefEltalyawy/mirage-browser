@@ -70,9 +70,15 @@ export function useBrowserActions() {
   onCleanup(
     on("screenshot", (m) => {
       if (m.error) return showToast(`Screenshot failed: ${m.error}`);
+      const text =
+        m.copied && m.path
+          ? "Screenshot copied and saved"
+          : m.copied
+            ? "Screenshot copied to clipboard"
+            : "Screenshot saved";
       showToast(
         {
-          text: "Screenshot copied and saved",
+          text,
           thumb: m.thumb,
           action: m.path ? { label: "Show in folder", run: () => send({ kind: "reveal", path: m.path! }) } : undefined,
         },

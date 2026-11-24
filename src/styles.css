@@ -2929,3 +2929,34 @@ kbd {
   background: var(--hover);
   color: var(--fg);
 }
+
+/* ---------- Screenshot Settings ---------- */
+
+.st-card.muted {
+  opacity: 0.72;
+}
+
+.shot-dir-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.shot-dir-path {
+  flex: 1 1 240px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--card-edge);
+  background: var(--card);
+  color: var(--fg);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
