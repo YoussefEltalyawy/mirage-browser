@@ -1,7 +1,7 @@
 import { Show } from "solid-js";
 import { act } from "../ipc";
 import { setSettingsOpen, settingsOpen, state } from "../store";
-import { IconGear, IconSearch, IconSidebar } from "./icons";
+import { IconGear, IconMirage, IconSearch, IconSidebar } from "./icons";
 import ExtensionsButton from "./Extensions";
 import NavButtons from "./NavButtons";
 import Omnibox from "./Omnibox";
@@ -12,6 +12,13 @@ export default function Sidebar() {
   return (
     <aside class="sidebar">
       <div class="toolbar">
+        <button
+          class="icon-btn brand-btn"
+          title="Mirage — Settings (Ctrl+,)"
+          onClick={() => setSettingsOpen(!settingsOpen())}
+        >
+          <IconMirage />
+        </button>
         <Show
           when={!state.settings.navInPage}
           fallback={
@@ -26,11 +33,11 @@ export default function Sidebar() {
             </>
           }
         >
+          <NavButtons />
+          <div class="drag-fill" data-drag />
           <button class="icon-btn" title="Toggle sidebar (Ctrl+S)" onClick={() => act({ type: "toggleSidebar" })}>
             <IconSidebar />
           </button>
-          <NavButtons />
-          <div class="drag-fill" data-drag />
         </Show>
       </div>
       <Show when={!state.settings.navInPage}>

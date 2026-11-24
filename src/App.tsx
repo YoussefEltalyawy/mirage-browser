@@ -72,7 +72,7 @@ export default function App() {
           fallback={
             <Show when={!activeTab()}>
               <div class="empty">
-                <div class="empty-mark" />
+                <img class="empty-mark" src="/mirage-icon.png" alt="" draggable={false} />
                 <p class="empty-title">Mirage</p>
                 <p class="empty-hint">
                   <kbd>Ctrl</kbd> <kbd>T</kbd> to open a tab

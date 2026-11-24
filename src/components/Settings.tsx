@@ -48,7 +48,7 @@ export default function SettingsPage() {
     <div class="settings-page" data-overlay>
       <nav class="st-nav" aria-label="Settings sections">
         <div class="st-brand">
-          <div class="st-logo" />
+          <img class="st-logo" src="/mirage-icon.png" alt="" draggable={false} />
           <div>
             <p class="st-brand-name">Mirage</p>
             <p class="st-brand-sub">Settings</p>

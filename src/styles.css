@@ -427,12 +427,12 @@ input:focus-visible {
 }
 
 .empty-mark {
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   border-radius: 11px;
-  background: linear-gradient(180deg, #6d5bff, #c46bff 55%, #ff9a6b);
   margin-bottom: 6px;
-  opacity: 0.9;
+  object-fit: cover;
+  user-select: none;
 }
 
 .empty-title {
@@ -1952,11 +1952,12 @@ kbd {
 }
 
 .st-logo {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: linear-gradient(180deg, #6d5bff, #c46bff 55%, #ff9a6b);
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  object-fit: cover;
   flex: none;
+  user-select: none;
 }
 
 .st-brand-name {

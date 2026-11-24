@@ -10,7 +10,7 @@ $ErrorActionPreference = "Stop"
 $src = Resolve-Path $Exe
 $dir = Join-Path $env:LOCALAPPDATA "Programs\Mirage"
 $dest = Join-Path $dir "Mirage.exe"
-$version = "0.8.0"
+$version = "0.8.1"
 
 Add-Type @"
 using System; using System.Runtime.InteropServices;
@@ -33,6 +33,7 @@ foreach ($lnk in @((Join-Path ([Environment]::GetFolderPath("Programs")) "Mirage
   $s.Description = "Mirage browser"
   $s.Save()
 }
+ie4uinit.exe -show | Out-Null
 
 # Uninstaller
 $uninstall = Join-Path $dir "uninstall.ps1"

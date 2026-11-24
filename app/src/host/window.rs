@@ -24,7 +24,19 @@ pub const COPYDATA_OPEN: usize = 0x4D49;
 pub fn create() -> Result<HWND> {
     unsafe {
         let instance = GetModuleHandleW(None)?;
-        let icon = LoadIconW(Some(instance.into()), PCWSTR(1 as _)).unwrap_or_default();
+        let icon_big = LoadImageW(Some(instance.into()), PCWSTR(1 as _), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_DEFAULTCOLOR)
+            .map(|h| HICON(h.0))
+            .unwrap_or_default();
+        let icon_sm = LoadImageW(
+            Some(instance.into()),
+            PCWSTR(1 as _),
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_DEFAULTCOLOR,
+        )
+        .map(|h| HICON(h.0))
+        .unwrap_or(icon_big);
         RegisterClassExW(&WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: CS_DBLCLKS,
@@ -32,8 +44,8 @@ pub fn create() -> Result<HWND> {
             hInstance: instance.into(),
             lpszClassName: CLASS,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hIcon: icon,
-            hIconSm: icon,
+            hIcon: icon_big,
+            hIconSm: icon_sm,
             ..Default::default()
         });
         // Size in logical pixels for the primary monitor's DPI, centered.

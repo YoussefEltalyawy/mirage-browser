@@ -92,3 +92,34 @@ export const IconTrash = () => (
 export const IconEdit = () => (
   <Svg size={14}><path d="M10.8 2.6a1.4 1.4 0 0 1 2 2L5.5 12l-2.8.7.7-2.8z" /></Svg>
 );
+
+/** Monoline outline version of Mirage's sunset/horizon/waves emblem, staggered for crisp 1x/2x sidebar rendering. */
+export const IconMirage = () => (
+  <svg
+    width={17}
+    height={17}
+    viewBox="0 0 18 18"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.25"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+  >
+    <defs>
+      <clipPath id="mirage-logo-clip">
+        <rect x="1.5" y="1.5" width="15" height="15" rx="3.6" />
+      </clipPath>
+    </defs>
+    <g clip-path="url(#mirage-logo-clip)">
+      {/* Horizon & rising/setting sun */}
+      <path d="M1.5 7.3H16.5" />
+      <path d="M5.2 7.3a3.8 3.8 0 0 1 7.6 0" />
+      {/* Upper wave: crests left, dips right-of-center, rises right */}
+      <path d="M1.2 9.9c2-.75 4-.15 6.4.62 2.3.74 4.7.3 9.2-.92" />
+      {/* Lower wave: rises left-center, slopes down right — 3px+ clear separation everywhere */}
+      <path d="M1.2 14.2c2.3-1.25 4.5-1.35 7-.55 2.4.76 4.8.85 8.6.55" />
+    </g>
+    <rect x="1.5" y="1.5" width="15" height="15" rx="3.6" stroke-width="1.3" />
+  </svg>
+);

@@ -1,13 +1,37 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#6D5BFF"/>
-      <stop offset="0.55" stop-color="#C46BFF"/>
-      <stop offset="1" stop-color="#FF9A6B"/>
+    <linearGradient id="sky" x1="0.1" y1="0" x2="0.9" y2="0.6">
+      <stop offset="0" stop-color="#FF9A44"/>
+      <stop offset="0.55" stop-color="#FB5968"/>
+      <stop offset="1" stop-color="#D72F9B"/>
     </linearGradient>
+    <linearGradient id="sea" x1="0.5" y1="0.45" x2="0.5" y2="0.8">
+      <stop offset="0" stop-color="#F64F77"/>
+      <stop offset="0.45" stop-color="#FF8C5A"/>
+      <stop offset="1" stop-color="#C834A8"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0.5" y1="0.2" x2="0.5" y2="0.5">
+      <stop offset="0" stop-color="#FFFBE0"/>
+      <stop offset="1" stop-color="#FFCB74"/>
+    </linearGradient>
+    <linearGradient id="wave1" x1="0" y1="0.6" x2="1" y2="0.85">
+      <stop offset="0" stop-color="#6A11B8"/>
+      <stop offset="0.55" stop-color="#B82B96"/>
+      <stop offset="1" stop-color="#CE2E9C"/>
+    </linearGradient>
+    <linearGradient id="wave2" x1="0.2" y1="0.7" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#35088A"/>
+      <stop offset="1" stop-color="#6B19C8"/>
+    </linearGradient>
+    <clipPath id="sq">
+      <rect x="40" y="40" width="944" height="944" rx="216"/>
+    </clipPath>
   </defs>
-  <rect x="64" y="64" width="896" height="896" rx="224" fill="url(#sky)"/>
-  <circle cx="512" cy="470" r="150" fill="#FFF3E6" opacity="0.95"/>
-  <path d="M184 640 C 300 590, 400 690, 512 640 S 724 590, 840 640" fill="none" stroke="#FFF3E6" stroke-width="44" stroke-linecap="round"/>
-  <path d="M264 748 C 350 712, 430 784, 512 748 S 676 712, 760 748" fill="none" stroke="#FFF3E6" stroke-opacity="0.6" stroke-width="40" stroke-linecap="round"/>
+  <g clip-path="url(#sq)">
+    <rect x="40" y="40" width="944" height="462" fill="url(#sky)"/>
+    <circle cx="512" cy="502" r="268" fill="url(#sun)"/>
+    <rect x="40" y="502" width="944" height="482" fill="url(#sea)"/>
+    <path d="M40 622 C 210 550, 390 615, 580 690 C 745 752, 875 700, 984 612 L 984 984 L 40 984 Z" fill="url(#wave1)"/>
+    <path d="M40 838 C 230 715, 420 695, 625 772 C 785 832, 895 846, 984 826 L 984 984 L 40 984 Z" fill="url(#wave2)"/>
+  </g>
 </svg>
