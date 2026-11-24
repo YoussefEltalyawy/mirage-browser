@@ -1,6 +1,19 @@
-import { createSignal } from "solid-js";
+import { createMemo, createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { on, send, type Extension, type Snapshot, type Space, type Tab } from "./ipc";
+import {
+  on,
+  send,
+  type AutofillState,
+  type Extension,
+  type PasswordVaultState,
+  type PwPromptState,
+  type SavedCredential,
+  type Snapshot,
+  type Space,
+  type Tab,
+} from "./ipc";
+
+export type SettingsSection = "appearance" | "layout" | "passwords" | "search" | "extensions" | "shortcuts";
 
 const [state, setState] = createStore<Snapshot>({
   spaces: [],
@@ -8,7 +21,7 @@ const [state, setState] = createStore<Snapshot>({
   tabs: [],
   sidebarCollapsed: false,
   closed: [],
-  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google" },
+  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true },
 });
 
 export { state };
@@ -27,11 +40,19 @@ export const [maxHover, setMaxHover] = createSignal(false);
 export const [windowActive, setWindowActive] = createSignal(true);
 export const [hoverLink, setHoverLink] = createSignal("");
 export const [extensions, setExtensions] = createSignal<Extension[]>([]);
+export const [vault, setVault] = createSignal<PasswordVaultState>({ items: [], neverSave: [] });
+export const [autofill, setAutofill] = createSignal<AutofillState | null>(null);
+export const [pwPrompt, setPwPrompt] = createSignal<PwPromptState | null>(null);
 
 export const currentSpace = (): Space | undefined => state.spaces.find((s) => s.id === state.currentSpace);
 
 /** UI-only: settings panel / screenshot region picker. */
 export const [settingsOpen, setSettingsOpen] = createSignal(false);
+export const [settingsSection, setSettingsSection] = createSignal<SettingsSection>("appearance");
+export const openSettings = (sec: SettingsSection = "appearance") => {
+  setSettingsSection(sec);
+  setSettingsOpen(true);
+};
 export const [regionPicking, setRegionPicking] = createSignal(false);
 
 const systemDark = matchMedia("(prefers-color-scheme: dark)");
@@ -44,6 +65,29 @@ export const activeTab = (): Tab | undefined => {
   const id = currentSpace()?.active;
   return id == null ? undefined : state.tabs.find((t) => t.id === id);
 };
+
+/** Saved credentials matching the active tab's URL (https creds never match http). */
+export const siteLogins = createMemo<SavedCredential[]>(() => {
+  const raw = activeTab()?.url;
+  if (!raw) return [];
+  try {
+    const page = new URL(raw);
+    if (page.protocol !== "https:" && page.protocol !== "http:") return [];
+    const pageHost = page.hostname.toLowerCase().replace(/^www\./, "");
+    return vault().items.filter((c) => {
+      try {
+        const saved = new URL(c.origin);
+        if (saved.protocol === "https:" && page.protocol !== "https:") return false;
+        if (saved.port !== page.port) return false;
+        return c.host === pageHost;
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return [];
+  }
+});
 
 export const isAdaptive = () => state.settings.navInPage && state.settings.navStyle === "adaptive";
 export const essentialTabs = () => state.tabs.filter((t) => t.essential);
@@ -76,4 +120,7 @@ export function initStore() {
   on("peek", (m) => setPeek(m.on));
   on("link", (m) => setHoverLink(m.url));
   on("extensions", (m) => setExtensions(m.list));
+  on("passwords", (m) => setVault(m.vault));
+  on("autofill", (m) => setAutofill(m.open ? m : null));
+  on("pwPrompt", (m) => setPwPrompt(m.open ? m : null));
 }

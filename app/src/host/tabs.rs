@@ -204,10 +204,12 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
         settings.SetIsWebMessageEnabled(false)?; // enabled per-navigation for the extension store only
         settings.SetAreDevToolsEnabled(true)?;
         if let Ok(s4) = settings.cast::<ICoreWebView2Settings4>() {
-            let _ = s4.SetIsPasswordAutosaveEnabled(true);
+            // Mirage provides its own DPAPI-encrypted password manager & autofill UI.
+            let _ = s4.SetIsPasswordAutosaveEnabled(false);
             let _ = s4.SetIsGeneralAutofillEnabled(true);
         }
         core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(crate::ext::STORE_SCRIPT), None)?;
+        core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(super::passwords_host::AUTOFILL_SCRIPT), None)?;
         super::pdf::attach(core, id)?;
 
         let mut token = 0i64;
@@ -265,10 +267,10 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                     });
                     return Ok(());
                 }
-                // window.chrome.webview is enabled only on the extension store and Mirage's PDF editor.
-                let host = host_of(&uri);
-                let privileged = matches!(host.as_deref(), Some(STORE_HOST) | Some(super::pdf::PDF_HOST));
-                wv.Settings()?.SetIsWebMessageEnabled(privileged)?;
+                // Enable web messaging on http(s) pages for login form detection; every incoming
+                // message is strictly origin-checked via args.Source() in WebMessageReceived.
+                let web_origin = uri.starts_with("https://") || uri.starts_with("http://");
+                wv.Settings()?.SetIsWebMessageEnabled(web_origin)?;
                 defer(move |h| h.update_tab(id, |t| !t.loading && { t.loading = true; true }));
                 Ok(())
             })),
@@ -519,6 +521,9 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 match host.as_deref() {
                     Some(STORE_HOST) => defer(move |h| h.on_store_message(id, &json)),
                     Some(super::pdf::PDF_HOST) => defer(move |h| h.on_pdf_message(id, &json)),
+                    _ if !super::ui::is_app_url(&source) => {
+                        defer(move |h| h.on_page_password_event(id, &source, &json))
+                    }
                     _ => {}
                 }
                 Ok(())

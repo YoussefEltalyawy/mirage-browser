@@ -19,7 +19,7 @@ public static class I {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, int d, UIntPtr e);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
-  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
   public struct R { public int L, T, Ri, B; }
   public struct P { public int X, Y; }
   public static IntPtr Find(uint pid) { IntPtr res = IntPtr.Zero;
@@ -28,7 +28,7 @@ public static class I {
     return res; }
 }
 "@
-[I]::SetProcessDPIAware() | Out-Null
+[I]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null
 $p = Get-Process -Name $Proc | Select-Object -First 1
 $h = [I]::Find([uint32]$p.Id)
 if ([I]::GetForegroundWindow() -ne $h) {

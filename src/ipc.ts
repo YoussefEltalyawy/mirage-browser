@@ -42,6 +42,42 @@ export interface Settings {
   navStyle: "framed" | "adaptive";
   tint: number;
   search: "google" | "bing" | "duckduckgo" | "brave";
+  savePasswords: boolean;
+}
+
+export interface SavedCredential {
+  id: number;
+  origin: string;
+  host: string;
+  username: string;
+  updatedAt: number;
+  lastUsed: number;
+}
+
+export interface PasswordVaultState {
+  items: SavedCredential[];
+  neverSave: string[];
+}
+
+export interface AutofillState {
+  open: boolean;
+  tab?: number;
+  x?: number;
+  y?: number;
+  inputTop?: number;
+  width?: number;
+  field?: string;
+  items?: { id: number; username: string; host: string }[];
+  suggest?: boolean;
+}
+
+export interface PwPromptState {
+  open: boolean;
+  update?: boolean;
+  host?: string;
+  origin?: string;
+  username?: string;
+  password?: string;
 }
 
 export interface Snapshot {
@@ -114,6 +150,13 @@ export interface HostMessages {
   extensions: { list: Extension[] };
   install: { phase: "loading" | "confirm" | "installing" | "done" | "error" | "cancelled"; id?: string; name?: string; icon?: string | null; permissions?: string[]; update?: boolean; error?: string };
   popup: { rect: [number, number, number, number] | null };
+  passwords: { vault: PasswordVaultState };
+  autofill: AutofillState;
+  pwPrompt: PwPromptState;
+  pwRevealed: { id: number; purpose: string; password: string };
+  pwGenerated: { password: string };
+  pwImported: { count: number };
+  pwExported: { path: string };
 }
 
 type Kind = keyof HostMessages;
@@ -145,6 +188,7 @@ export function send(msg: { kind: string; [k: string]: unknown }) {
 export const act = (action: Action) => send({ kind: "action", action });
 export const windowOp = (op: "minimize" | "toggleMaximize" | "close") => send({ kind: "window", op });
 export const extensionOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "extension", op, ...extra });
+export const passwordOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "password", op, ...extra });
 
 // ---------------------------------------------------------------- in-browser mock
 
@@ -162,7 +206,7 @@ const tabs = demo
 const mockState: Snapshot = {
   spaces: [{ id: 1, name: "Personal", hue: 262, active: tabs[4]?.id ?? null }, ...(demo ? [{ id: 2, name: "Work", hue: 200, active: null }] : [])],
   currentSpace: 1, tabs, sidebarCollapsed: false, closed: [],
-  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google" },
+  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true },
 };
 
 function mock(msg: { kind: string; [k: string]: unknown }) {

@@ -6,6 +6,7 @@
 //! directly: they `defer` a job that runs from the message loop with exclusive access.
 
 pub mod input;
+pub mod passwords_host;
 pub mod pdf;
 pub mod screenshot;
 pub mod tabs;
@@ -183,6 +184,7 @@ pub struct Host {
     pub input: input::InputState,
     pub fullscreen: Option<Fullscreen>,
     pub ext: Extensions,
+    pub passwords: crate::passwords::PasswordVault,
     pub popup: Option<crate::ext::popup::Popup>,
     /// (token, extension id) of a popup whose controller is still being created.
     pub popup_pending: Option<(u64, String)>,
@@ -235,6 +237,7 @@ impl Host {
                 input: input::InputState::default(),
                 fullscreen: None,
                 ext: Extensions::load(),
+                passwords: crate::passwords::PasswordVault::load(),
                 popup: None,
                 popup_pending: None,
                 popup_seq: 0,
@@ -409,6 +412,7 @@ impl Host {
                 | Action::Sweep { .. }
         );
         let fx = self.state.reduce(action);
+        self.dismiss_autofill();
         let (ui, rest): (Vec<_>, Vec<_>) = fx.into_iter().partition(|e| matches!(e, Effect::Ui(..)));
         self.apply_all(rest);
         self.emit_state();

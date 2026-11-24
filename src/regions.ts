@@ -42,7 +42,10 @@ function report() {
 export function scheduleRegions() {
   if (!scheduled) {
     scheduled = true;
-    requestAnimationFrame(report);
+    setTimeout(report, 0);
+    requestAnimationFrame(() => {
+      if (!scheduled) report();
+    });
   }
 }
 

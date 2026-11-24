@@ -115,6 +115,7 @@ impl Host {
                 self.emit_state();
                 self.emit_window();
                 self.emit_extensions();
+                self.emit_passwords();
                 // Restore the visible tab only after the chrome has painted.
                 if let Some(id) = self.state.active() {
                     if !self.views.contains_key(&id) && !self.creating.contains_key(&id) {
@@ -147,6 +148,7 @@ impl Host {
                 }
             }
             Some("extension") => self.on_extension_message(&msg),
+            Some("password") => self.on_password_ui_message(&msg),
             Some("screenshot") => {
                 let rect: Option<[f64; 4]> = serde_json::from_value(msg["rect"].clone()).ok();
                 if let (Some(rect), Some(id)) = (rect, self.visible_tab()) {

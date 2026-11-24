@@ -1,7 +1,8 @@
 import { createSignal, onCleanup, Show } from "solid-js";
 import { act, on } from "../ipc";
-import { activeTab, peek, requestPeek, setSettingsOpen, state } from "../store";
+import { activeTab, openSettings, peek, requestPeek, setSettingsOpen, state } from "../store";
 import { IconLock, IconSearch } from "./icons";
+import { OmniboxKeyButton } from "./Passwords";
 
 export function realTabUrl(url: string): string {
   if (url.startsWith("https://mirage.pdf/")) {
@@ -62,7 +63,11 @@ export default function Omnibox(p: { adaptive?: boolean }) {
     if (!text) return;
     setFocused(false);
     if (/^(mirage:\/\/settings|about:settings)$/i.test(text)) {
-      setSettingsOpen(true);
+      openSettings("appearance");
+      return;
+    }
+    if (/^(mirage:\/\/passwords|about:passwords)$/i.test(text)) {
+      openSettings("passwords");
       return;
     }
     setSettingsOpen(false);
@@ -82,19 +87,22 @@ export default function Omnibox(p: { adaptive?: boolean }) {
     <Show
       when={!p.adaptive || focused() || !activeTab()}
       fallback={
-        <button
-          type="button"
-          class="adaptive-url"
-          classList={{ loading: !!activeTab()?.loading }}
-          title={currentUrl()}
-          onClick={() => open(false)}
-        >
-          <span class="adaptive-host">{host()}</span>
-          <Show when={title()}>
-            <span class="adaptive-title">{title()}</span>
-          </Show>
-          <span class="omni-progress" />
-        </button>
+        <div class="adaptive-url-wrap">
+          <button
+            type="button"
+            class="adaptive-url"
+            classList={{ loading: !!activeTab()?.loading }}
+            title={currentUrl()}
+            onClick={() => open(false)}
+          >
+            <span class="adaptive-host">{host()}</span>
+            <Show when={title()}>
+              <span class="adaptive-title">{title()}</span>
+            </Show>
+            <span class="omni-progress" />
+          </button>
+          <OmniboxKeyButton />
+        </div>
       }
     >
       <form class="omnibox" classList={{ focused: focused(), loading: !!activeTab()?.loading, adaptive: !!p.adaptive }} onSubmit={submit}>
@@ -127,6 +135,9 @@ export default function Omnibox(p: { adaptive?: boolean }) {
         />
         <Show when={focused() && newTab()}>
           <span class="omni-chip">New tab</span>
+        </Show>
+        <Show when={!focused()}>
+          <OmniboxKeyButton />
         </Show>
         <span class="omni-progress" />
       </form>

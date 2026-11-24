@@ -71,3 +71,24 @@ export const IconGear = () => (
 export const IconMuted = () => (
   <Svg size={14}><path d="M3 6.2h2L8 4v8L5 9.8H3z" /><path d="M10.5 6.5l3 3M13.5 6.5l-3 3" /></Svg>
 );
+export const IconKey = () => (
+  <Svg size={14}><circle cx="5.5" cy="8.5" r="3" /><path d="M7.8 6.5 13.5 3M11.5 4.2l1.6 1.8M9.8 5.3l1.4 1.6" /></Svg>
+);
+export const IconEye = () => (
+  <Svg size={14}><path d="M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8z" /><circle cx="8" cy="8" r="1.9" /></Svg>
+);
+export const IconEyeOff = () => (
+  <Svg size={14}><path d="M2.5 2.5l11 11M6.5 6.6a2 2 0 0 0 2.9 2.9M3.6 5.2C2.4 6.3 1.8 8 1.8 8s2.3 4.2 6.2 4.2c1.3 0 2.4-.4 3.3-1M6.3 4c.5-.1 1.1-.2 1.7-.2 3.9 0 6.2 4.2 6.2 4.2a10.4 10.4 0 0 1-1.9 2.5" /></Svg>
+);
+export const IconCopy = () => (
+  <Svg size={14}><rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.5" /><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3.5A1.5 1.5 0 0 1 3 2h5.5A1.5 1.5 0 0 1 10 3.5V4" /></Svg>
+);
+export const IconSparkle = () => (
+  <Svg size={14}><path d="M8 2l1.3 3.7L13 7l-3.7 1.3L8 12 6.7 8.3 3 7l3.7-1.3z" /></Svg>
+);
+export const IconTrash = () => (
+  <Svg size={14}><path d="M3 4.5h10M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4.5 4.5l.6 8a1.2 1.2 0 0 0 1.2 1.1h3.4a1.2 1.2 0 0 0 1.2-1.1l.6-8" /></Svg>
+);
+export const IconEdit = () => (
+  <Svg size={14}><path d="M10.8 2.6a1.4 1.4 0 0 1 2 2L5.5 12l-2.8.7.7-2.8z" /></Svg>
+);

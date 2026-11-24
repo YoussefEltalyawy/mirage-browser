@@ -60,6 +60,9 @@ impl Host {
         if self.state.sidebar_collapsed && self.input.peek && lx < SIDEBAR_WIDTH {
             return Target::Ui;
         }
+        if self.passwords.autofill_rect.as_ref().is_some_and(|r| contains(r, lx, ly)) {
+            return Target::Ui;
+        }
         if self.regions.overlays.iter().any(|r| contains(r, lx, ly)) {
             return Target::Ui;
         }

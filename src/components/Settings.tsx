@@ -1,9 +1,18 @@
-import { createSignal, For, onCleanup, Show } from "solid-js";
+import { For, onCleanup, Show } from "solid-js";
 import { act, extensionOp, on, type Settings as S } from "../ipc";
-import { activeTab, currentSpace, extensions, setSettingsOpen, settingsOpen, state } from "../store";
-import { IconClose, IconGlobe, IconMoon, IconPlus, IconPuzzle, IconSidebar, IconSun } from "./icons";
-
-type Section = "appearance" | "layout" | "search" | "extensions" | "shortcuts";
+import {
+  activeTab,
+  currentSpace,
+  extensions,
+  setSettingsOpen,
+  setSettingsSection,
+  settingsOpen,
+  settingsSection,
+  state,
+  vault,
+} from "../store";
+import { IconClose, IconGlobe, IconKey, IconMoon, IconPlus, IconPuzzle, IconSidebar, IconSun } from "./icons";
+import { PasswordsSettings } from "./Passwords";
 
 const PRESETS = [262, 228, 200, 172, 152, 96, 46, 24, 0, 340, 300];
 const STORE_URL = "https://chromewebstore.google.com/category/extensions";
@@ -27,7 +36,8 @@ const SHORTCUTS: [string, string][] = [
 ];
 
 export default function SettingsPage() {
-  const [sec, setSec] = createSignal<Section>("appearance");
+  const sec = settingsSection;
+  const setSec = setSettingsSection;
 
   const close = () => {
     setSettingsOpen(false);
@@ -52,6 +62,13 @@ export default function SettingsPage() {
         <button class="st-nav-item" classList={{ on: sec() === "layout" }} onClick={() => setSec("layout")}>
           <IconSidebar />
           <span>Layout & Tabs</span>
+        </button>
+        <button class="st-nav-item" classList={{ on: sec() === "passwords" }} onClick={() => setSec("passwords")}>
+          <IconKey />
+          <span>Passwords</span>
+          <Show when={vault().items.length > 0}>
+            <span class="st-badge">{vault().items.length}</span>
+          </Show>
         </button>
         <button class="st-nav-item" classList={{ on: sec() === "search" }} onClick={() => setSec("search")}>
           <IconGlobe />
@@ -325,6 +342,10 @@ export default function SettingsPage() {
                 </button>
               </div>
             </section>
+          </Show>
+
+          <Show when={sec() === "passwords"}>
+            <PasswordsSettings onClose={close} />
           </Show>
 
           <Show when={sec() === "search"}>

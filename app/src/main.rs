@@ -3,6 +3,7 @@
 mod ext;
 mod host;
 mod omnibox;
+mod passwords;
 mod session;
 mod shortcuts;
 mod state;

@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
-import { act, on, type Action, type Tab } from "../ipc";
-import { activeTab, commandOpen, currentSpace, dark, setCommandOpen, setSettingsOpen, state } from "../store";
+import { act, on, passwordOp, type Action, type Tab } from "../ipc";
+import { activeTab, commandOpen, currentSpace, dark, openSettings, setCommandOpen, setSettingsOpen, state } from "../store";
 import { IconGlobe, IconPlus, IconSearch } from "./icons";
 
 interface Item {
@@ -67,7 +67,9 @@ function commands(): Item[] {
     c("acrylic", state.settings.material === "acrylic" ? "Window material: Mica" : "Window material: Acrylic Glass", { type: "updateSettings", patch: { material: state.settings.material === "acrylic" ? "mica" : "acrylic" } }),
     c("nav", state.settings.navInPage ? "Move navigation bar to the sidebar" : "Move navigation bar above the page", { type: "updateSettings", patch: { navInPage: !state.settings.navInPage } }),
     c("adaptive", state.settings.navStyle === "adaptive" ? "Top bar style: Framed" : "Top bar style: Adaptive (Matches site)", { type: "updateSettings", patch: { navInPage: true, navStyle: state.settings.navStyle === "adaptive" ? "framed" : "adaptive" } }),
-    { key: "settings", title: "Settings", subtitle: "Ctrl+,", kind: "command" as const, run: () => { setCommandOpen(false); setSettingsOpen(true); } },
+    { key: "passwords", title: "Passwords & Autofill", subtitle: "mirage://passwords", kind: "command" as const, run: () => { setCommandOpen(false); openSettings("passwords"); } },
+    { key: "genpw", title: "Suggest Strong Password", subtitle: "Fill & save", kind: "command" as const, run: () => { setCommandOpen(false); passwordOp("fillGenerated"); } },
+    { key: "settings", title: "Settings", subtitle: "Ctrl+,", kind: "command" as const, run: () => { setCommandOpen(false); openSettings("appearance"); } },
     c("sidebar", "Toggle sidebar", { type: "toggleSidebar" }, "Ctrl+S"),
     c("clear", "Clear Today tabs", { type: "clearToday" }),
     c("space", "New space", { type: "newSpace" }),

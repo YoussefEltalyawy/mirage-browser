@@ -124,6 +124,13 @@ pub struct Settings {
     pub tint: f64,
     /// "google" | "bing" | "duckduckgo" | "brave"
     pub search: String,
+    /// Prompt to save or update logins when submitting forms.
+    #[serde(default = "default_true")]
+    pub save_passwords: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -135,6 +142,7 @@ impl Default for Settings {
             nav_style: "framed".into(),
             tint: 0.5,
             search: "google".into(),
+            save_passwords: true,
         }
     }
 }

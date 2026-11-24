@@ -22,6 +22,7 @@ import CommandBar from "./components/CommandBar";
 import InstallDialog, { installOpen } from "./components/InstallDialog";
 import TopBar from "./components/TopBar";
 import SettingsPage, { bindSettingsKeys } from "./components/Settings";
+import { AutofillPopover, PasswordPrompt, usePasswordEvents } from "./components/Passwords";
 import { RegionPicker, ToastHost, useBrowserActions } from "./components/Screenshot";
 
 export default function App() {
@@ -42,6 +43,7 @@ export default function App() {
   // so the sidebar and window drag bar stay naturally interactive beside Settings!
   trackRegions(() => commandOpen() || installOpen() || regionPicking());
   useBrowserActions();
+  usePasswordEvents();
   bindSettingsKeys();
 
   createEffect(() => {
@@ -95,6 +97,8 @@ export default function App() {
       <Show when={popupRect()}>
         {(r) => <div class="popup-shadow" style={{ left: `${r()[0]}px`, top: `${r()[1]}px`, width: `${r()[2]}px`, height: `${r()[3]}px` }} />}
       </Show>
+      <AutofillPopover />
+      <PasswordPrompt />
       <CommandBar />
       <InstallDialog />
       <RegionPicker />
