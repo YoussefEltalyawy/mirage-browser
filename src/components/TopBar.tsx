@@ -1,7 +1,7 @@
 import { createMemo, Show, type JSX } from "solid-js";
 import { act, type ScreenshotAction } from "../ipc";
-import { activeTab, dark, isAdaptive, openSettings, settingsOpen, state } from "../store";
-import { IconCamera, IconSidebar } from "./icons";
+import { activeTab, dark, isAdaptive, openSettings, overviewOpen, setOverviewOpen, settingsOpen, state } from "../store";
+import { IconCamera, IconGrid, IconSidebar } from "./icons";
 import { openMenuAt } from "./Menu";
 import ExtensionsButton from "./Extensions";
 import NavButtons from "./NavButtons";
@@ -50,6 +50,9 @@ function adaptiveVars(rgb: [number, number, number] | null | undefined, isDark: 
  * the navigation bar in either Framed or Adaptive (seamless site-matched) style.
  */
 export default function TopBar() {
+  const agentSpaces = () => state.spaces.filter((s) => s.agent);
+  const agentCount = () => agentSpaces().length;
+  const delegatedSpace = () => agentSpaces().find((s) => s.agent?.ownership === "agentDelegatedToUser");
   const adaptiveOn = () => isAdaptive() && !settingsOpen();
   const style = createMemo<JSX.CSSProperties | undefined>(() =>
     adaptiveOn() ? adaptiveVars(activeTab()?.themeColor, dark()) : undefined,
@@ -75,6 +78,19 @@ export default function TopBar() {
       <Show when={adaptiveOn()}>
         <ExtensionsButton />
       </Show>
+      <button
+        class="icon-btn ov-btn"
+        title="Spaces overview (Ctrl+Shift+O)"
+        classList={{ on: overviewOpen() }}
+        onClick={() => setOverviewOpen((o) => !o)}
+      >
+        <IconGrid />
+        <Show when={agentCount() > 0}>
+          <span class="ov-badge" classList={{ delegated: delegatedSpace() != null }} style={delegatedSpace() ? { "--hue": delegatedSpace()!.hue } : undefined}>
+            {agentCount()}
+          </span>
+        </Show>
+      </button>
       <button class="icon-btn" title="Screenshot" onClick={screenshotMenu}>
         <IconCamera />
       </button>

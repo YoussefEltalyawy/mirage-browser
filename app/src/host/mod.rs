@@ -191,6 +191,11 @@ pub struct Host {
     pub popup_seq: u64,
     /// Agent bridge state (named-pipe connections, CDP sessions, approvals).
     pub agent: crate::agent::AgentState,
+    /// Spaces-overview thumbnails: tab -> cached JPEG data URL, and in-flight
+    /// captures (tab -> capture seq, so a timed-out capture can't block retries).
+    pub thumb_cache: HashMap<TabId, String>,
+    pub thumb_pending: HashMap<TabId, u64>,
+    thumb_seq: u64,
     timers: HashMap<usize, Job>,
     next_timer: usize,
     pub sweep: (u64, u64),
@@ -244,6 +249,9 @@ impl Host {
                 popup_pending: None,
                 popup_seq: 0,
                 agent: crate::agent::AgentState::default(),
+                thumb_cache: HashMap::new(),
+                thumb_pending: HashMap::new(),
+                thumb_seq: 0,
                 timers: HashMap::new(),
                 next_timer: FIRST_ONESHOT_TIMER,
                 sweep,
@@ -471,6 +479,9 @@ impl Host {
                 // Let the incoming page fade in over this one before hiding it.
                 let hide = move |h: &mut Host| {
                     if h.state.active() != Some(id) || h.fullscreen.is_some() {
+                        // Cache a thumbnail while the surface is still renderable:
+                        // once set_visible(false) lands, CapturePreview goes blank.
+                        h.capture_thumb(id);
                         let bg = h.bg_render(id);
                         if let Some(v) = h.views.get_mut(&id) {
                             if bg {

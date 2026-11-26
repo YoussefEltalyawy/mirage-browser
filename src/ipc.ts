@@ -156,13 +156,14 @@ export type Action =
   | { type: "agentTakeOver"; id: number }
   | { type: "agentHandOff"; id: number; reason: string }
   | { type: "agentCompleteSpace"; id: number }
-  | { type: "agentCloseSpace"; id: number };
+  | { type: "agentCloseSpace"; id: number }
+  | { type: "spacesOverview" };
 
 /** Messages from the host, keyed by `kind`. */
 export interface HostMessages {
   state: { state: Snapshot };
   tab: { tab: Tab };
-  "ui-action": { name: "command-bar" | "focus-omnibox" | "copy-url" | "screenshot-region" | "toggle-settings" };
+  "ui-action": { name: "command-bar" | "focus-omnibox" | "copy-url" | "screenshot-region" | "toggle-settings" | "spaces-overview" };
   screenshot: { path?: string | null; copied?: boolean; thumb?: string; error?: string };
   screenshotInfo: { defaultDir: string };
   pdfSaved: { path?: string; name?: string; error?: string };
@@ -182,7 +183,9 @@ export interface HostMessages {
   pwImported: { count: number };
   pwExported: { path: string };
   agentPrompt: { id: number; agent: string; task: string };
-  agentHighlight: { space: number; x: number; y: number };
+  agentCursor: { space: number; tab: number | null; x: number; y: number; click?: boolean };
+  thumbs: { thumbs: Record<string, string> };
+  thumb: { space: number; tab: number; url: string };
   agents: {
     enabled: boolean;
     profiles: { id: string; name: string; createdBy: string; createdAt: number; spaces: number }[];

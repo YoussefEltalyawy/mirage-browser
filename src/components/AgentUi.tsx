@@ -1,6 +1,7 @@
-// Agent task-space chrome: personal-profile approval prompts, the takeover overlay,
-// the hand-off banner, and the animated mouse highlight. All coordinates for the
-// highlight are page CSS px, which map 1:1 onto .content (same window DPI).
+// Agent task-space chrome: personal-profile approval prompts, the live
+// "agent in control" surface (edge glow, agent cursor, bottom control pill),
+// and hand-off toasts. Cursor coordinates are page CSS px, mapping 1:1 onto
+// .content (same window DPI).
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { act, on, send } from "../ipc";
 import { currentSpace, state } from "../store";
@@ -12,24 +13,43 @@ interface AgentPrompt {
   task: string;
 }
 
+interface CursorPos {
+  space: number;
+  tab: number | null;
+  x: number;
+  y: number;
+  ts: number;
+}
+interface Ripple {
+  id: number;
+  x: number;
+  y: number;
+}
+
 const [prompts, setPrompts] = createSignal<AgentPrompt[]>([]);
-const [highlight, setHighlight] = createSignal<{ space: number; x: number; y: number } | null>(null);
+const [ripples, setRipples] = createSignal<Ripple[]>([]);
+/** Last known cursor position per space (kept so switching back shows it at once). */
+const cursors = new Map<number, CursorPos>();
+const [cursorTick, setCursorTick] = createSignal(0);
+let rippleSeq = 0;
 
 const answer = (id: number, allow: boolean) => {
   setPrompts((ps) => ps.filter((p) => p.id !== id));
   send({ kind: "agentPromptResult", id, allow });
 };
 
-let hlTimer: number | undefined;
-
 /** Registers the host->UI agent message handlers; call once from App. */
 export function useAgentEvents() {
   const offs = [
     on("agentPrompt", (m) => setPrompts((ps) => (ps.some((p) => p.id === m.id) ? ps : [...ps, m]))),
-    on("agentHighlight", (m) => {
-      setHighlight({ space: m.space, x: m.x, y: m.y });
-      clearTimeout(hlTimer);
-      hlTimer = window.setTimeout(() => setHighlight(null), 1700);
+    on("agentCursor", (m) => {
+      cursors.set(m.space, { space: m.space, tab: m.tab, x: m.x, y: m.y, ts: Date.now() });
+      if (m.click) {
+        const id = ++rippleSeq;
+        setRipples((rs) => [...rs, { id, x: m.x, y: m.y }]);
+        setTimeout(() => setRipples((rs) => rs.filter((r) => r.id !== id)), 700);
+      }
+      setCursorTick((t) => t + 1);
     }),
   ];
   onCleanup(() => offs.forEach((off) => off()));
@@ -61,41 +81,97 @@ export function useAgentToasts() {
   });
 }
 
+/** Window-wide edge glow while the current Space is agent-controlled.
+ *  Rendered at .app level so it reaches the whole window edge. */
+export function AgentGlow() {
+  const on = () => {
+    const a = currentSpace()?.agent;
+    return !!a && a.ownership === "agent";
+  };
+  // Always mounted so ownership changes fade via opacity instead of unmounting.
+  return <div class="agent-glow" classList={{ on: on() }} />;
+}
+
 /** Rendered inside .content so it lines up with the page viewport exactly. */
 export function AgentSurface() {
   const agent = () => currentSpace()?.agent;
-  const delegated = () => agent()?.ownership === "agentDelegatedToUser";
+  // Re-check cursor freshness ~1/s so an idle cursor fades out.
+  createEffect(() => {
+    if (!agent()) return;
+    const t = window.setInterval(() => setCursorTick((n) => n + 1), 1000);
+    onCleanup(() => clearInterval(t));
+  });
   const working = () => agent()?.ownership === "agent";
-  const hl = () => (highlight() && highlight()!.space === state.currentSpace ? highlight()! : null);
+  const delegated = () => agent()?.ownership === "agentDelegatedToUser";
+  const spaceId = () => state.currentSpace;
+  const cur = () => {
+    cursorTick(); // subscribe: new cursor positions re-evaluate this
+    const c = cursors.get(spaceId());
+    if (!c || !working()) return null;
+    const s = currentSpace();
+    // Hide when the pointer's tab isn't the Space's active tab.
+    if (c.tab != null && s?.active != null && c.tab !== s.active) return null;
+    return c;
+  };
+  // ~8s without events fades the cursor out (element stays mounted for the transition).
+  const cursorFresh = () => !!cur() && Date.now() - cursors.get(spaceId())!.ts <= 8000;
+  const status = () => agent()?.status || "Browsing the web";
   return (
     <>
-      <Show when={delegated() && agent()}>
-        <div class="agent-banner" data-overlay>
-          <span class="agent-banner-text">{agent()!.agent} needs you in this Space</span>
-          <button
-            class="btn primary"
-            onClick={() => currentSpace() && act({ type: "agentTakeOver", id: currentSpace()!.id })}
-          >
-            Give back to {agent()!.agent}
-          </button>
-        </div>
+      {/* Transparent block: the agent owns the page while in control. */}
+      <Show when={working() || delegated()}>
+        <div class="agent-block" data-overlay />
       </Show>
-      <Show when={working() && !delegated()}>
-        <div class="agent-overlay" data-overlay>
-          <div class="agent-overlay-card">
-            <span class="agent-overlay-agent">{agent()!.agent}</span>
-            <span class="agent-overlay-status">{agent()!.status || "is working"}</span>
-            <button
-              class="btn"
-              onClick={() => currentSpace() && act({ type: "agentHandOff", id: currentSpace()!.id, reason: "manual_takeover" })}
-            >
-              Take over
-            </button>
+      <Show when={cur()}>
+        {(c) => (
+          <div class="agent-cursor" style={{ transform: `translate(${c().x}px, ${c().y}px)`, opacity: cursorFresh() ? 1 : 0 }}>
+            <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true">
+              <path d="M2 1.5 13.5 8.2 8.1 9.4 5.9 14.2Z" fill="#fff" stroke="#111" stroke-width="1.4" stroke-linejoin="round" />
+            </svg>
+            <span class="agent-cursor-tag">{status()}</span>
           </div>
-        </div>
+        )}
       </Show>
-      <Show when={hl()}>
-        {(h) => <div class="agent-hl" style={{ left: `${h().x}px`, top: `${h().y}px` }} />}
+      <For each={ripples()}>
+        {(r) => <div class="agent-cursor-ripple" style={{ left: `${r.x}px`, top: `${r.y}px` }} />}
+      </For>
+      <Show when={agent()}>
+        {(a) => (
+          <div class="agent-pill" data-overlay classList={{ delegated: delegated() }}>
+            <Show
+              when={delegated()}
+              fallback={
+                <>
+                  <span class="agent-pill-spin" />
+                  <div class="agent-pill-text">
+                    <span class="agent-pill-title">{currentSpace()?.name}</span>
+                    <span class="agent-pill-sub">{a().agent} is in control</span>
+                  </div>
+                  <button class="btn" onClick={() => currentSpace() && act({ type: "agentHandOff", id: currentSpace()!.id, reason: "manual_takeover" })}>
+                    Take over
+                  </button>
+                  <button class="btn agent-pill-stop" onClick={() => currentSpace() && act({ type: "agentCompleteSpace", id: currentSpace()!.id })}>
+                    Stop
+                  </button>
+                </>
+              }
+            >
+              <span class="agent-pill-dot" />
+              <div class="agent-pill-text">
+                <span class="agent-pill-title">{currentSpace()?.name}</span>
+                <span class="agent-pill-sub">
+                  {a().reason === "manual_takeover" ? "You're in control" : `${a().agent} is waiting for you`}
+                </span>
+              </div>
+              <button class="btn primary" onClick={() => currentSpace() && act({ type: "agentTakeOver", id: currentSpace()!.id })}>
+                Give back to {a().agent}
+              </button>
+              <button class="btn agent-pill-stop" onClick={() => currentSpace() && act({ type: "agentCompleteSpace", id: currentSpace()!.id })}>
+                Stop
+              </button>
+            </Show>
+          </div>
+        )}
       </Show>
     </>
   );

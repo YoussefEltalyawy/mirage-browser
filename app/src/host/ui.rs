@@ -10,9 +10,13 @@ use webview2_com::*;
 use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 
+use super::screenshot::thumbnail_any;
+use super::tabs::read_stream;
 use super::view::{self, View};
 use super::{defer, Host, Regions, Target};
 use crate::state::Action;
+use base64::Engine;
+use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
 
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 
@@ -156,6 +160,7 @@ impl Host {
                 }
             }
             Some("agentSettings") => self.on_agent_settings(&msg),
+            Some("thumbnails") => self.on_thumbnails(&msg),
             Some("password") => self.on_password_ui_message(&msg),
             Some("screenshot") => match msg["op"].as_str() {
                 Some("pickDir") => self.pick_screenshot_dir(),
@@ -356,6 +361,76 @@ impl Host {
                 }
             });
         });
+    }
+
+    /// Spaces-overview thumbnails: serve cached data URLs immediately and
+    /// CapturePreview the rest (one in flight per tab).
+    fn on_thumbnails(&mut self, msg: &Value) {
+        let mut cached = serde_json::Map::new();
+        for sid in msg["spaces"].as_array().into_iter().flatten().filter_map(|v| v.as_u64()) {
+            let space = sid as crate::state::SpaceId;
+            let Some(s) = self.state.space(space) else { continue };
+            let Some(tab) = s.active else { continue };
+            if let Some(url) = self.thumb_cache.get(&tab) {
+                cached.insert(sid.to_string(), json!(url));
+            } else {
+                self.capture_thumb(tab);
+            }
+        }
+        if !cached.is_empty() {
+            self.send(json!({ "kind": "thumbs", "thumbs": Value::Object(cached) }));
+        }
+    }
+
+    /// JPEG CapturePreview of a tab's current surface, downscaled to ~480px and
+    /// cached as a PNG data URL. Safe to call while hidden only before the
+    /// webview is told to stop rendering (see Effect::Hide).
+    pub fn capture_thumb(&mut self, tab: crate::state::TabId) {
+        if self.thumb_pending.contains_key(&tab) {
+            return;
+        }
+        let Some(v) = self.views.get(&tab) else { return };
+        let Some(space) = self.state.tab(tab).map(|t| t.space) else { return };
+        let core = v.core.clone();
+        self.thumb_seq += 1;
+        let seq = self.thumb_seq;
+        self.thumb_pending.insert(tab, seq);
+        // CapturePreview can fail to call back (e.g. webview not yet painting);
+        // don't let one lost callback block this tab forever.
+        self.after(3000, move |h| {
+            if h.thumb_pending.get(&tab) == Some(&seq) {
+                h.thumb_pending.remove(&tab);
+            }
+        });
+        unsafe {
+            let Ok(stream) = CreateStreamOnHGlobal(Default::default(), true) else {
+                self.thumb_pending.remove(&tab);
+                return;
+            };
+            let s = stream.clone();
+            let _ = core.CapturePreview(
+                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+                &stream,
+                &CapturePreviewCompletedHandler::create(Box::new(move |hr| {
+                    let jpeg = hr
+                        .map_err(|e| e.to_string())
+                        .map(|()| read_stream(&s, 16 * 1024 * 1024))
+                        .ok()
+                        .filter(|b| !b.is_empty());
+                    defer(move |h| {
+                        h.thumb_pending.remove(&tab);
+                        if let Some(jpeg) = jpeg {
+                            if let Ok(png) = thumbnail_any(&jpeg, 480) {
+                                let url = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&png));
+                                h.thumb_cache.insert(tab, url.clone());
+                                h.send(json!({ "kind": "thumb", "space": space, "tab": tab, "url": url }));
+                            }
+                        }
+                    });
+                    Ok(())
+                })),
+            );
+        }
     }
 
     /// Install the bundled entry skill into ~/.agents/skills (and ~/.claude

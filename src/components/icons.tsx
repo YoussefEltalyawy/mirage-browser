@@ -62,6 +62,9 @@ export const IconSun = () => (
   <Svg><circle cx="8" cy="8" r="2.75" /><path d="M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.6 3.6l1.05 1.05M11.35 11.35l1.05 1.05M3.6 12.4l1.05-1.05M11.35 4.65l1.05-1.05" /></Svg>
 );
 export const IconMoon = () => <Svg><path d="M13 9.6A5.25 5.25 0 1 1 6.4 3a4.25 4.25 0 0 0 6.6 6.6z" /></Svg>;
+export const IconGrid = () => (
+  <Svg><rect x="2" y="2" width="5" height="5" rx="1.4" /><rect x="9" y="2" width="5" height="5" rx="1.4" /><rect x="2" y="9" width="5" height="5" rx="1.4" /><rect x="9" y="9" width="5" height="5" rx="1.4" /></Svg>
+);
 export const IconCamera = () => (
   <Svg><path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h1.25l1-1.25h3.5l1 1.25H12a1.5 1.5 0 0 1 1.5 1.5v5.5A1.5 1.5 0 0 1 12 12.5H4A1.5 1.5 0 0 1 2.5 11z" /><circle cx="8" cy="8.25" r="2.25" /></Svg>
 );

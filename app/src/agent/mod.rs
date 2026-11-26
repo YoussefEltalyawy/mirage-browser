@@ -26,6 +26,8 @@ pub struct AgentState {
     pub next_prompt: u64,
     /// Lazily fetched devtools targetIds per tab.
     pub target_ids: HashMap<TabId, String>,
+    /// Last agentCursor mouseMoved timestamp per tab (30/s throttle).
+    pub cursor_moves: HashMap<TabId, u64>,
     /// Tabs with protocol-event receivers installed.
     pub subscribed: HashSet<TabId>,
     /// (tab,event) -> (registration token, receiver kept alive).
@@ -228,7 +230,9 @@ fn dispatch(h: &mut Host, conn: u64, req: Value, approved: bool) {
         }),
         // Control-transfer ops stay reachable while the user has control.
         "handOffTaskSpace" => task_op_any(h, conn, task, |h, space| {
-            h.dispatch(Action::AgentHandOff { id: space, reason: "manual_takeover".into() });
+            // Distinct from the UI's "manual_takeover" so the delegated pill can
+            // tell an agent hand-off ("waiting for you") from a user takeover.
+            h.dispatch(Action::AgentHandOff { id: space, reason: "agent_hand_off".into() });
             json!(format!("{} has been handed off to the user.", space))
         }),
         "takeOverTaskSpace" => task_op_any(h, conn, task, |h, space| {
@@ -581,7 +585,9 @@ fn highlight(h: &mut Host, _conn: u64, task: Option<SpaceId>, args: &[Value]) ->
     if !x.is_finite() || !y.is_finite() {
         return Err(("coordinates must be numbers".into(), "EGO_INVALID_ARGUMENT".into()));
     }
-    h.send(json!({"kind": "agentHighlight", "space": space, "x": x, "y": y}));
+    // Same surface as live pointer moves, tagged to the space's active tab.
+    let tab = h.state.space(space).and_then(|s| s.active);
+    h.send(json!({"kind": "agentCursor", "space": space, "tab": tab, "x": x, "y": y}));
     Ok(json!(format!("{} mouse highlight shown.", space)))
 }
 

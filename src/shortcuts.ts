@@ -21,6 +21,7 @@ export function shortcut(e: KeyboardEvent): Action | null {
     if (e.code === "KeyC") return { type: "copyUrl" };
     if (e.code === "KeyD") return { type: "toggleEssential" };
     if (e.code === "KeyS") return { type: "screenshot", mode: "region" };
+    if (e.code === "KeyO") return { type: "spacesOverview" };
     return e.code === "KeyT" ? { type: "reopenClosed" } : null;
   }
   if (digit) return digit[1] === "9" ? { type: "selectLast" } : { type: "selectIndex", index: Number(digit[1]) - 1 };

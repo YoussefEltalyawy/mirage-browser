@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { act, type Space } from "../ipc";
 import { currentSpace, state } from "../store";
 import { IconBot, IconPlus } from "./icons";
@@ -125,28 +125,58 @@ export function SpaceHeader() {
   );
 }
 
-/** Space switcher at the bottom of the sidebar. */
+/** Space switcher at the bottom of the sidebar: dots scroll horizontally when
+ *  they don't fit (wheel scrolls sideways, edge fades mark the clipped sides,
+ *  the current dot auto-scrolls into view); "+" stays pinned outside the scroller. */
 export function SpaceBar() {
+  let dots: HTMLDivElement | undefined;
+  const [edges, setEdges] = createSignal({ l: false, r: false });
+  const measure = () => {
+    const el = dots;
+    if (!el) return;
+    setEdges({ l: el.scrollLeft > 1, r: el.scrollLeft + el.clientWidth < el.scrollWidth - 1 });
+  };
+  createEffect(() => {
+    state.spaces.length;
+    state.currentSpace;
+    requestAnimationFrame(() => {
+      measure();
+      dots?.querySelector<HTMLElement>(".space-dot.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+  });
+  onMount(() => {
+    if (dots) new ResizeObserver(measure).observe(dots);
+    window.addEventListener("resize", measure);
+    dots?.addEventListener("wheel", (e) => {
+      const el = e.currentTarget as HTMLDivElement;
+      if (el.scrollWidth <= el.clientWidth) return;
+      el.scrollLeft += e.deltaY;
+      e.preventDefault();
+    }, { passive: false });
+  });
+  onCleanup(() => window.removeEventListener("resize", measure));
   return (
     <div class="spacebar">
-      <For each={state.spaces}>
-        {(s, i) => (
-          <button
-            class="space-dot"
-            classList={{ active: s.id === state.currentSpace, agent: !!s.agent }}
-            style={{ "--h": s.hue }}
-            title={s.agent ? `${s.name} — ${s.agent.agent}${s.agent.status ? ` · ${s.agent.status}` : ""}${i() < 9 ? `  (Ctrl+Shift+${i() + 1})` : ""}` : i() < 9 ? `${s.name}  (Ctrl+Shift+${i() + 1})` : s.name}
-            onClick={() => act({ type: "switchSpace", id: s.id })}
-            onDblClick={() => startRename(s)}
-            onContextMenu={(e) => openMenu(e, spaceMenu(s))}
-          >
-            {s.name.trim().charAt(0).toUpperCase()}
-            <Show when={s.agent}>
-              <span class="space-dot-bot"><IconBot /></span>
-            </Show>
-          </button>
-        )}
-      </For>
+      <div class="space-dots" classList={{ clipL: edges().l, clipR: edges().r }} ref={dots}>
+        <For each={state.spaces}>
+          {(s, i) => (
+            <button
+              class="space-dot"
+              classList={{ active: s.id === state.currentSpace, agent: !!s.agent }}
+              style={{ "--h": s.hue }}
+              title={s.agent ? `${s.name} — ${s.agent.agent}${s.agent.status ? ` · ${s.agent.status}` : ""}${i() < 9 ? `  (Ctrl+Shift+${i() + 1})` : ""}` : i() < 9 ? `${s.name}  (Ctrl+Shift+${i() + 1})` : s.name}
+              onClick={() => act({ type: "switchSpace", id: s.id })}
+              onDblClick={() => startRename(s)}
+              onContextMenu={(e) => openMenu(e, spaceMenu(s))}
+            >
+              {s.name.trim().charAt(0).toUpperCase()}
+              <Show when={s.agent}>
+                <span class="space-dot-bot"><IconBot /></span>
+              </Show>
+            </button>
+          )}
+        </For>
+      </div>
       <button class="space-add" title="New space" onClick={() => act({ type: "newSpace" })}>
         <IconPlus />
       </button>

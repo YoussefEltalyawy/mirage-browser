@@ -63,6 +63,8 @@ export const openSettings = (sec: SettingsSection = "appearance") => {
   setSettingsSection(sec);
   setSettingsOpen(true);
 };
+/** UI-only: the spaces overview overlay (Ctrl+Shift+O). */
+export const [overviewOpen, setOverviewOpen] = createSignal(false);
 export const [regionPicking, setRegionPicking] = createSignal(false);
 
 const systemDark = matchMedia("(prefers-color-scheme: dark)");

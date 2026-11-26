@@ -9,6 +9,7 @@ import {
   fullscreen,
   hoverLink,
   isAdaptive,
+  overviewOpen,
   peek,
   regionPicking,
   settingsOpen,
@@ -24,7 +25,8 @@ import TopBar from "./components/TopBar";
 import SettingsPage, { bindSettingsKeys } from "./components/Settings";
 import { AutofillPopover, PasswordPrompt, usePasswordEvents } from "./components/Passwords";
 import { RegionPicker, ToastHost, useBrowserActions } from "./components/Screenshot";
-import { AgentPrompts, AgentSurface, useAgentEvents, useAgentToasts } from "./components/AgentUi";
+import { AgentGlow, AgentPrompts, AgentSurface, useAgentEvents, useAgentToasts } from "./components/AgentUi";
+import SpacesOverview, { useOverviewKeys, useThumbEvents } from "./components/SpacesOverview";
 
 export default function App() {
   const collapsed = () => state.sidebarCollapsed;
@@ -42,11 +44,13 @@ export default function App() {
 
   // Note: settingsOpen uses [data-overlay] on .settings-page rather than global modal,
   // so the sidebar and window drag bar stay naturally interactive beside Settings!
-  trackRegions(() => commandOpen() || installOpen() || regionPicking());
+  trackRegions(() => commandOpen() || installOpen() || regionPicking() || overviewOpen());
   useBrowserActions();
   usePasswordEvents();
   useAgentEvents();
   useAgentToasts();
+  useThumbEvents();
+  useOverviewKeys();
   bindSettingsKeys();
 
   createEffect(() => {
@@ -86,6 +90,7 @@ export default function App() {
         >
           <SettingsPage />
         </Show>
+        <AgentGlow />
         <AgentSurface />
       </main>
       <TopBar />
@@ -104,6 +109,7 @@ export default function App() {
       <AutofillPopover />
       <PasswordPrompt />
       <AgentPrompts />
+      <SpacesOverview />
       <CommandBar />
       <InstallDialog />
       <RegionPicker />

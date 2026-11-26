@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
 import { act, on, passwordOp, type Action, type Tab } from "../ipc";
-import { activeTab, commandOpen, currentSpace, dark, openSettings, setCommandOpen, setSettingsOpen, state } from "../store";
+import { activeTab, commandOpen, currentSpace, dark, openSettings, setCommandOpen, setOverviewOpen, setSettingsOpen, state } from "../store";
 import { IconGlobe, IconPlus, IconSearch } from "./icons";
 
 interface Item {
@@ -70,6 +70,7 @@ function commands(): Item[] {
     c("adaptive", state.settings.navStyle === "adaptive" ? "Top bar style: Framed" : "Top bar style: Adaptive (Matches site)", { type: "updateSettings", patch: { navInPage: true, navStyle: state.settings.navStyle === "adaptive" ? "framed" : "adaptive" } }),
     { key: "passwords", title: "Passwords & Autofill", subtitle: "mirage://passwords", kind: "command" as const, run: () => { setCommandOpen(false); openSettings("passwords"); } },
     { key: "agents", title: "AI Agents", subtitle: "mirage://agents", kind: "command" as const, run: () => { setCommandOpen(false); openSettings("agents"); } },
+    { key: "ov", title: "Spaces overview", subtitle: "Ctrl+Shift+O", kind: "command" as const, run: () => { setCommandOpen(false); setOverviewOpen(true); } },
     { key: "genpw", title: "Suggest Strong Password", subtitle: "Fill & save", kind: "command" as const, run: () => { setCommandOpen(false); passwordOp("fillGenerated"); } },
     { key: "settings", title: "Settings", subtitle: "Ctrl+,", kind: "command" as const, run: () => { setCommandOpen(false); openSettings("appearance"); } },
     c("sidebar", "Toggle sidebar", { type: "toggleSidebar" }, "Ctrl+S"),

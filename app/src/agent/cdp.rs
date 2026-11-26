@@ -495,6 +495,32 @@ pub fn handle(h: &mut Host, conn: u64, task: Option<SpaceId>, msg: &str) {
                 return;
             }
             let tab = binding.tab();
+            // Surface the agent's pointer to the UI: page-session mouse events
+            // only (OOPIF child coords are frame-local). Moves are throttled.
+            if method == "Input.dispatchMouseEvent" && matches!(binding, Binding::Page(_)) {
+                let x = params["x"].as_f64().unwrap_or(f64::NAN);
+                let y = params["y"].as_f64().unwrap_or(f64::NAN);
+                let ty = params["type"].as_str().unwrap_or("");
+                if x.is_finite() && y.is_finite() {
+                    let now = crate::state::now_ms();
+                    let fresh = ty != "mouseMoved"
+                        || h.agent
+                            .cursor_moves
+                            .get(&tab)
+                            .map_or(true, |last| now.saturating_sub(*last) >= 33);
+                    if fresh {
+                        h.agent.cursor_moves.insert(tab, now);
+                        h.send(json!({
+                            "kind": "agentCursor",
+                            "space": space,
+                            "tab": tab,
+                            "x": x,
+                            "y": y,
+                            "click": ty == "mousePressed",
+                        }));
+                    }
+                }
+            }
             let child = match &binding {
                 Binding::Page(_) => None,
                 Binding::Child { session, .. } => Some(session.clone()),

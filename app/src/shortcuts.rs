@@ -20,6 +20,7 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Action> {
         (0x44, false) => Action::TogglePin { id: None },
         (0x44, true) => Action::ToggleEssential { id: None },
         (0x4F, false) => Action::OpenPdf,
+        (0x4F, true) => Action::SpacesOverview,
         (0xBC, false) => Action::OpenSettings,
         (0x43, true) => Action::CopyUrl,
         (0x53, true) => Action::Screenshot { mode: "region".into() },

@@ -270,6 +270,11 @@ fn clipboard(hwnd: HWND, png: &[u8], bgra: &[u8], w: u32, h: u32) {
     }
 }
 
+/// Downscales any WIC-decodable image (PNG or JPEG) to `max_w` wide PNG bytes.
+pub(crate) fn thumbnail_any(bytes: &[u8], max_w: u32) -> Result<Vec<u8>, String> {
+    wic::thumbnail(bytes, max_w)
+}
+
 /// Windows Imaging Component helpers (decode, crop, scale, encode PNG).
 mod wic {
     use super::*;

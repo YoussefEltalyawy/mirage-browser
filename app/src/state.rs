@@ -242,6 +242,8 @@ pub enum Action {
     CopyUrl,
     OpenPdf,
     OpenSettings,
+    /// Spaces overview overlay (Ctrl+Shift+O).
+    SpacesOverview,
     /// "visible" | "full" | "region"
     Screenshot { mode: String },
     /// Hibernation pass (sent by a timer): suspend, then discard, idle background tabs.
@@ -927,6 +929,7 @@ impl State {
             Action::CopyUrl => fx.push(Effect::Ui("copy-url")),
             Action::OpenPdf => fx.push(Effect::OpenPdf),
             Action::OpenSettings => fx.push(Effect::Ui("toggle-settings")),
+            Action::SpacesOverview => fx.push(Effect::Ui("spaces-overview")),
             Action::Screenshot { mode } => match (mode.as_str(), self.active_live()) {
                 ("region", Some(_)) => fx.push(Effect::Ui("screenshot-region")),
                 (_, Some(id)) => fx.push(Effect::Screenshot(id, mode)),
