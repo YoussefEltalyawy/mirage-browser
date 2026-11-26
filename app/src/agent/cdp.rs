@@ -1029,7 +1029,7 @@ pub fn download_starting(h: &mut Host, tab: TabId, args: ICoreWebView2DownloadSt
     }
 }
 
-fn suggested_filename(content_disposition: &str, url: &str) -> String {
+pub(crate) fn suggested_filename(content_disposition: &str, url: &str) -> String {
     // filename*=UTF-8''... or filename="..."
     for part in content_disposition.split(';') {
         let p = part.trim();
@@ -1092,7 +1092,7 @@ fn download_progress(h: &mut Host, tab: TabId, guid: &str, op: &ICoreWebView2Dow
 }
 
 /// Called for every tab webview of an agent-profile Space: disable native JS
-/// dialogs (ScriptDialogOpening is emulated over CDP) and route downloads.
+/// dialogs (ScriptDialogOpening is emulated over CDP).
 pub fn wire_agent_webview(core: &ICoreWebView2, tab: TabId) {
     unsafe {
         if let Ok(settings) = core.Settings() {
@@ -1110,16 +1110,8 @@ pub fn wire_agent_webview(core: &ICoreWebView2, tab: TabId) {
             })),
             &mut token,
         );
-        if let Ok(core4) = core.cast::<ICoreWebView2_4>() {
-            let _ = core4.add_DownloadStarting(
-                &DownloadStartingEventHandler::create(Box::new(move |_, args| {
-                    let Some(args) = args else { return Ok(()) };
-                    let deferral = args.GetDeferral().ok();
-                    defer(move |h| download_starting(h, tab, args, deferral));
-                    Ok(())
-                })),
-                &mut token,
-            );
-        }
+        // DownloadStarting is registered centrally in host::tabs::configure and
+        // routed here from Host::download_starting when a download behaviour is
+        // active, so there is exactly one deferral per download.
     }
 }

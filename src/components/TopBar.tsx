@@ -1,7 +1,8 @@
 import { createMemo, Show, type JSX } from "solid-js";
 import { act, type ScreenshotAction } from "../ipc";
-import { activeTab, dark, isAdaptive, openSettings, overviewOpen, setOverviewOpen, settingsOpen, state } from "../store";
-import { IconCamera, IconGrid, IconSidebar } from "./icons";
+import { activeTab, dark, downloads, downloadsUnseen, isAdaptive, openSettings, overviewOpen, setDownloadsPanelOpen, setDownloadsUnseen, setOverviewOpen, settingsOpen, state } from "../store";
+import { aggregateProgress, DownloadsPanel } from "./Downloads";
+import { IconCamera, IconDownload, IconGrid, IconSidebar } from "./icons";
 import { openMenuAt } from "./Menu";
 import ExtensionsButton from "./Extensions";
 import NavButtons from "./NavButtons";
@@ -77,6 +78,42 @@ export default function TopBar() {
       <div class="drag-fill" data-drag />
       <Show when={adaptiveOn()}>
         <ExtensionsButton />
+      </Show>
+      <Show when={downloads().length > 0}>
+        <div class="dl-wrap">
+          <button
+            class="icon-btn dl-btn"
+            title="Downloads (Ctrl+J)"
+            classList={{ on: downloadsUnseen() }}
+            onClick={() => {
+              setDownloadsPanelOpen((o) => !o);
+              setDownloadsUnseen(false);
+            }}
+          >
+            <Show when={aggregateProgress() != null}>
+              <svg class="dl-ring" viewBox="0 0 20 20">
+                <circle class="dl-ring-bg" cx="10" cy="10" r="8.25" />
+                <Show
+                  when={(aggregateProgress() ?? 0) >= 0}
+                  fallback={<circle class="dl-ring-fg indeterminate" cx="10" cy="10" r="8.25" />}
+                >
+                  <circle
+                    class="dl-ring-fg"
+                    cx="10"
+                    cy="10"
+                    r="8.25"
+                    stroke-dasharray={`${((aggregateProgress() ?? 0) * 51.8).toFixed(1)} 51.8`}
+                  />
+                </Show>
+              </svg>
+            </Show>
+            <IconDownload />
+            <Show when={downloadsUnseen()}>
+              <span class="dl-badge" />
+            </Show>
+          </button>
+          <DownloadsPanel />
+        </div>
       </Show>
       <button
         class="icon-btn ov-btn"

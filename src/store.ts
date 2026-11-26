@@ -13,7 +13,7 @@ import {
   type Tab,
 } from "./ipc";
 
-export type SettingsSection = "appearance" | "layout" | "screenshots" | "passwords" | "agents" | "search" | "extensions" | "shortcuts";
+export type SettingsSection = "appearance" | "layout" | "screenshots" | "downloads" | "passwords" | "agents" | "search" | "extensions" | "shortcuts";
 
 const [state, setState] = createStore<Snapshot>({
   spaces: [],
@@ -21,7 +21,7 @@ const [state, setState] = createStore<Snapshot>({
   tabs: [],
   sidebarCollapsed: false,
   closed: [],
-  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true },
+  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true },
 });
 
 export { state };
@@ -65,6 +65,23 @@ export const openSettings = (sec: SettingsSection = "appearance") => {
 };
 /** UI-only: the spaces overview overlay (Ctrl+Shift+O). */
 export const [overviewOpen, setOverviewOpen] = createSignal(false);
+
+// ---------- Downloads ----------
+export const [downloads, setDownloads] = createSignal<import("./ipc").DownloadEntry[]>([]);
+export const [downloadsDir, setDownloadsDir] = createSignal("");
+export const [downloadsPanelOpen, setDownloadsPanelOpen] = createSignal(false);
+export const [downloadsPageOpen, setDownloadsPageOpen] = createSignal(false);
+/** A download finished while the panel was closed (dot badge until opened). */
+export const [downloadsUnseen, setDownloadsUnseen] = createSignal(false);
+export const openDownloadsPage = () => {
+  setDownloadsPageOpen(true);
+  setDownloadsPanelOpen(false);
+  setDownloadsUnseen(false);
+};
+export const toggleDownloadsPage = () => {
+  if (downloadsPageOpen()) setDownloadsPageOpen(false);
+  else openDownloadsPage();
+};
 export const [regionPicking, setRegionPicking] = createSignal(false);
 
 const systemDark = matchMedia("(prefers-color-scheme: dark)");
@@ -137,4 +154,8 @@ export function initStore() {
   on("pwPrompt", (m) => setPwPrompt(m.open ? m : null));
   on("screenshotInfo", (m) => setDefaultScreenshotDir(m.defaultDir));
   on("agents", (m) => setAgentsInfo(m));
+  on("downloads", (m) => {
+    setDownloads(m.list);
+    setDownloadsDir(m.dir);
+  });
 }

@@ -62,6 +62,29 @@ export interface Settings {
   screenshotAction: ScreenshotAction;
   screenshotDir: string;
   agentsEnabled: boolean;
+  downloadDir: string;
+  downloadAsk: boolean;
+  downloadOpenPanel: boolean;
+}
+
+export type DownloadState = "inProgress" | "paused" | "completed" | "canceled" | "failed" | "interrupted";
+
+export interface DownloadEntry {
+  id: number;
+  url: string;
+  name: string;
+  path: string;
+  mime: string;
+  total: number;
+  received: number;
+  state: DownloadState;
+  reason: string;
+  started: number;
+  estEnd: string;
+  tab: number;
+  space: number;
+  profile?: string | null;
+  deleted: boolean;
 }
 
 export interface SavedCredential {
@@ -157,13 +180,15 @@ export type Action =
   | { type: "agentHandOff"; id: number; reason: string }
   | { type: "agentCompleteSpace"; id: number }
   | { type: "agentCloseSpace"; id: number }
-  | { type: "spacesOverview" };
+  | { type: "spacesOverview" }
+  | { type: "downloadsPage" };
 
 /** Messages from the host, keyed by `kind`. */
 export interface HostMessages {
   state: { state: Snapshot };
   tab: { tab: Tab };
-  "ui-action": { name: "command-bar" | "focus-omnibox" | "copy-url" | "screenshot-region" | "toggle-settings" | "spaces-overview" };
+  "ui-action": { name: "command-bar" | "focus-omnibox" | "copy-url" | "screenshot-region" | "toggle-settings" | "spaces-overview" | "downloads-page" | "downloads-panel" };
+  downloads: { list: DownloadEntry[]; dir: string };
   screenshot: { path?: string | null; copied?: boolean; thumb?: string; error?: string };
   screenshotInfo: { defaultDir: string };
   pdfSaved: { path?: string; name?: string; error?: string };
@@ -227,6 +252,8 @@ export const extensionOp = (op: string, extra: Record<string, unknown> = {}) => 
 export const passwordOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "password", op, ...extra });
 export const screenshotOp = (op: "pickDir" | "openDir") => send({ kind: "screenshot", op });
 export const agentSettingsOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "agentSettings", op, ...extra });
+export const downloadOp = (op: "pause" | "resume" | "cancel" | "retry" | "open" | "showInFolder" | "remove" | "clearCompleted" | "clearAll" | "pickDir" | "openDir" | "list", id?: number) =>
+  send({ kind: "download", op, ...(id != null ? { id } : {}) });
 
 // ---------------------------------------------------------------- in-browser mock
 
@@ -244,7 +271,7 @@ const tabs = demo
 const mockState: Snapshot = {
   spaces: [{ id: 1, name: "Personal", hue: 262, active: tabs[4]?.id ?? null }, ...(demo ? [{ id: 2, name: "Work", hue: 200, active: null }] : [])],
   currentSpace: 1, tabs, sidebarCollapsed: false, closed: [],
-  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true },
+  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true },
 };
 
 function mock(msg: { kind: string; [k: string]: unknown }) {

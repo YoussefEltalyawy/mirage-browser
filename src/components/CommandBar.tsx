@@ -71,6 +71,7 @@ function commands(): Item[] {
     { key: "passwords", title: "Passwords & Autofill", subtitle: "mirage://passwords", kind: "command" as const, run: () => { setCommandOpen(false); openSettings("passwords"); } },
     { key: "agents", title: "AI Agents", subtitle: "mirage://agents", kind: "command" as const, run: () => { setCommandOpen(false); openSettings("agents"); } },
     { key: "ov", title: "Spaces overview", subtitle: "Ctrl+Shift+O", kind: "command" as const, run: () => { setCommandOpen(false); setOverviewOpen(true); } },
+    { key: "downloads", title: "Downloads", subtitle: "mirage://downloads · Ctrl+J", kind: "command" as const, run: () => { setCommandOpen(false); act({ type: "downloadsPage" }); } },
     { key: "genpw", title: "Suggest Strong Password", subtitle: "Fill & save", kind: "command" as const, run: () => { setCommandOpen(false); passwordOp("fillGenerated"); } },
     { key: "settings", title: "Settings", subtitle: "Ctrl+,", kind: "command" as const, run: () => { setCommandOpen(false); openSettings("appearance"); } },
     c("sidebar", "Toggle sidebar", { type: "toggleSidebar" }, "Ctrl+S"),

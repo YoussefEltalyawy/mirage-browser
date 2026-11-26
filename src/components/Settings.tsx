@@ -1,9 +1,10 @@
 import { For, onCleanup, Show } from "solid-js";
-import { act, extensionOp, on, screenshotOp, type Settings as S } from "../ipc";
+import { act, downloadOp, extensionOp, on, screenshotOp, type Settings as S } from "../ipc";
 import {
   activeTab,
   currentSpace,
   defaultScreenshotDir,
+  downloadsDir,
   extensions,
   setSettingsOpen,
   setSettingsSection,
@@ -12,7 +13,7 @@ import {
   state,
   vault,
 } from "../store";
-import { IconBot, IconCamera, IconClose, IconGlobe, IconKey, IconMoon, IconPlus, IconPuzzle, IconSidebar, IconSun } from "./icons";
+import { IconBot, IconCamera, IconClose, IconDownload, IconGlobe, IconKey, IconMoon, IconPlus, IconPuzzle, IconSidebar, IconSun } from "./icons";
 import { AgentsSettings } from "./AgentsSettings";
 import { PasswordsSettings } from "./Passwords";
 
@@ -34,6 +35,8 @@ const SHORTCUTS: [string, string][] = [
   ["Screenshot area", "Ctrl + Shift + S"],
   ["Copy page link", "Ctrl + Shift + C"],
   ["Open & Edit PDF", "Ctrl + O"],
+  ["Downloads", "Ctrl + J"],
+  ["Spaces overview", "Ctrl + Shift + O"],
   ["Settings", "Ctrl + ,"],
 ];
 
@@ -68,6 +71,10 @@ export default function SettingsPage() {
         <button class="st-nav-item" classList={{ on: sec() === "screenshots" }} onClick={() => setSec("screenshots")}>
           <IconCamera />
           <span>Screenshots</span>
+        </button>
+        <button class="st-nav-item" classList={{ on: sec() === "downloads" }} onClick={() => setSec("downloads")}>
+          <IconDownload />
+          <span>Downloads</span>
         </button>
         <button class="st-nav-item" classList={{ on: sec() === "passwords" }} onClick={() => setSec("passwords")}>
           <IconKey />
@@ -435,6 +442,76 @@ export default function SettingsPage() {
                     Reset
                   </button>
                 </Show>
+              </div>
+            </section>
+          </Show>
+
+          <Show when={sec() === "downloads"}>
+            <div class="st-header">
+              <div>
+                <h1 class="st-title">Downloads</h1>
+                <p class="st-desc">Where Mirage saves downloaded files and when the downloads panel appears.</p>
+              </div>
+              <Show when={activeTab()}>
+                <button class="icon-btn" title="Close settings (Esc)" onClick={close}><IconClose /></button>
+              </Show>
+            </div>
+
+            <section class="st-card">
+              <div class="st-card-head">
+                <h2>Save Location</h2>
+                <p>Folder for completed downloads. Leave empty to use your Windows Downloads folder.</p>
+              </div>
+              <div class="shot-dir-row">
+                <code class="shot-dir-path" title={state.settings.downloadDir || downloadsDir() || "Downloads"}>
+                  {state.settings.downloadDir || downloadsDir() || "Downloads"}
+                </code>
+                <button type="button" class="btn" onClick={() => downloadOp("pickDir")}>
+                  Choose Folder…
+                </button>
+                <button type="button" class="btn" onClick={() => downloadOp("openDir")}>
+                  Open Folder
+                </button>
+                <Show when={state.settings.downloadDir.trim().length > 0}>
+                  <button type="button" class="btn" title="Reset to the Downloads folder" onClick={() => set({ downloadDir: "" })}>
+                    Reset
+                  </button>
+                </Show>
+              </div>
+            </section>
+
+            <section class="st-card">
+              <div class="st-row-between">
+                <div>
+                  <h2>Ask where to save each file</h2>
+                  <p class="st-sub">Show a save dialog before every download starts.</p>
+                </div>
+                <button
+                  type="button"
+                  class="pw-switch"
+                  role="switch"
+                  aria-checked={state.settings.downloadAsk}
+                  classList={{ on: state.settings.downloadAsk }}
+                  onClick={() => set({ downloadAsk: !state.settings.downloadAsk })}
+                >
+                  <span class="pw-switch-knob" />
+                </button>
+              </div>
+              <div class="st-row-between">
+                <div>
+                  <h2>Show downloads when a download starts</h2>
+                  <p class="st-sub">Open the downloads panel automatically for new downloads.</p>
+                </div>
+                <button
+                  type="button"
+                  class="pw-switch"
+                  role="switch"
+                  aria-checked={state.settings.downloadOpenPanel}
+                  classList={{ on: state.settings.downloadOpenPanel }}
+                  onClick={() => set({ downloadOpenPanel: !state.settings.downloadOpenPanel })}
+                >
+                  <span class="pw-switch-knob" />
+                </button>
               </div>
             </section>
           </Show>

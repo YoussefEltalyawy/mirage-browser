@@ -5,6 +5,7 @@
 //! re-entrant (a COM call may synchronously raise an event), so callbacks never touch `Host`
 //! directly: they `defer` a job that runs from the message loop with exclusive access.
 
+pub mod downloads_host;
 pub mod input;
 pub mod passwords_host;
 pub mod pdf;
@@ -191,11 +192,22 @@ pub struct Host {
     pub popup_seq: u64,
     /// Agent bridge state (named-pipe connections, CDP sessions, approvals).
     pub agent: crate::agent::AgentState,
+    /// Download manager: persisted entries + live WebView2 operations.
+    pub downloads: Vec<crate::downloads::Download>,
+    pub download_ops: HashMap<u64, ICoreWebView2DownloadOperation>,
+    pub next_download_id: u64,
+    /// Last UI emit time per download id (progress throttling).
+    pub download_emit_at: HashMap<u64, u64>,
     /// Spaces-overview thumbnails: tab -> cached JPEG data URL, and in-flight
     /// captures (tab -> capture seq, so a timed-out capture can't block retries).
     pub thumb_cache: HashMap<TabId, String>,
     pub thumb_pending: HashMap<TabId, u64>,
     thumb_seq: u64,
+    /// Persisted thumbnails: tab -> page URL the capture belongs to
+    /// (`<data>/thumbs/<tab>.jpg` + `thumbs.json`), so restored sessions keep
+    /// last-known previews for tabs that haven't rendered yet.
+    pub thumb_disk: HashMap<TabId, String>,
+    thumb_disk_loaded: bool,
     timers: HashMap<usize, Job>,
     next_timer: usize,
     pub sweep: (u64, u64),
@@ -249,9 +261,15 @@ impl Host {
                 popup_pending: None,
                 popup_seq: 0,
                 agent: crate::agent::AgentState::default(),
+                downloads: crate::downloads::load(),
+                download_ops: HashMap::new(),
+                next_download_id: 0,
+                download_emit_at: HashMap::new(),
                 thumb_cache: HashMap::new(),
                 thumb_pending: HashMap::new(),
                 thumb_seq: 0,
+                thumb_disk: HashMap::new(),
+                thumb_disk_loaded: false,
                 timers: HashMap::new(),
                 next_timer: FIRST_ONESHOT_TIMER,
                 sweep,

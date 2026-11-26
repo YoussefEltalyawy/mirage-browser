@@ -5,6 +5,7 @@
 
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
 use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
@@ -122,6 +123,7 @@ impl Host {
                 self.emit_passwords();
                 self.emit_screenshot_info();
                 self.emit_agents();
+                self.emit_downloads();
                 // Restore the visible tab only after the chrome has painted.
                 if let Some(id) = self.state.active() {
                     if !self.views.contains_key(&id) && !self.creating.contains_key(&id) {
@@ -160,6 +162,7 @@ impl Host {
                 }
             }
             Some("agentSettings") => self.on_agent_settings(&msg),
+            Some("download") => self.on_download_message(&msg),
             Some("thumbnails") => self.on_thumbnails(&msg),
             Some("password") => self.on_password_ui_message(&msg),
             Some("screenshot") => match msg["op"].as_str() {
@@ -363,15 +366,72 @@ impl Host {
         });
     }
 
+    fn thumbs_dir() -> std::path::PathBuf {
+        crate::session::data_dir().join("thumbs")
+    }
+
+    fn thumbs_index() -> std::path::PathBuf {
+        crate::session::data_dir().join("thumbs.json")
+    }
+
+    /// Lazily loads the persisted thumbnail index, dropping entries for tabs
+    /// that no longer exist (and their files).
+    fn load_thumb_disk(&mut self) {
+        if self.thumb_disk_loaded {
+            return;
+        }
+        self.thumb_disk_loaded = true;
+        let Ok(bytes) = std::fs::read(Self::thumbs_index()) else { return };
+        let Ok(map) = serde_json::from_slice::<HashMap<crate::state::TabId, String>>(&bytes) else {
+            return;
+        };
+        let dir = Self::thumbs_dir();
+        for (tab, url) in map {
+            if self.state.tab(tab).is_some() {
+                self.thumb_disk.insert(tab, url);
+            } else {
+                let _ = std::fs::remove_file(dir.join(format!("{tab}.jpg")));
+            }
+        }
+    }
+
+    fn save_thumb_disk(&self) {
+        let dir = Self::thumbs_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(bytes) = serde_json::to_vec(&self.thumb_disk) {
+            let _ = std::fs::write(Self::thumbs_index(), bytes);
+        }
+    }
+
+    /// Last persisted preview for `tab`, only if it was captured on the same URL.
+    fn thumb_from_disk(&self, tab: crate::state::TabId) -> Option<String> {
+        let url = self.state.tab(tab).map(|t| t.url.clone())?;
+        if self.thumb_disk.get(&tab) != Some(&url) {
+            return None;
+        }
+        let bytes = std::fs::read(Self::thumbs_dir().join(format!("{tab}.jpg"))).ok()?;
+        if bytes.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "data:image/jpeg;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&bytes)
+        ))
+    }
+
     /// Spaces-overview thumbnails: serve cached data URLs immediately and
     /// CapturePreview the rest (one in flight per tab).
     fn on_thumbnails(&mut self, msg: &Value) {
+        self.load_thumb_disk();
         let mut cached = serde_json::Map::new();
         for sid in msg["spaces"].as_array().into_iter().flatten().filter_map(|v| v.as_u64()) {
             let space = sid as crate::state::SpaceId;
             let Some(s) = self.state.space(space) else { continue };
             let Some(tab) = s.active else { continue };
             if let Some(url) = self.thumb_cache.get(&tab) {
+                cached.insert(sid.to_string(), json!(url));
+            } else if let Some(url) = self.thumb_from_disk(tab) {
+                self.thumb_cache.insert(tab, url.clone());
                 cached.insert(sid.to_string(), json!(url));
             } else {
                 self.capture_thumb(tab);
@@ -383,54 +443,96 @@ impl Host {
     }
 
     /// JPEG CapturePreview of a tab's current surface, downscaled to ~480px and
-    /// cached as a PNG data URL. Safe to call while hidden only before the
-    /// webview is told to stop rendering (see Effect::Hide).
+    /// cached as a PNG data URL. Hidden tabs are briefly made visible for the
+    /// capture (only requested while the overview covers the window, so the
+    /// unhide is never seen) and hidden again once the preview lands.
     pub fn capture_thumb(&mut self, tab: crate::state::TabId) {
         if self.thumb_pending.contains_key(&tab) {
             return;
         }
-        let Some(v) = self.views.get(&tab) else { return };
         let Some(space) = self.state.tab(tab).map(|t| t.space) else { return };
-        let core = v.core.clone();
+        // Unhide a hidden controller so CapturePreview has a surface to read.
+        let rehide = match self.views.get_mut(&tab) {
+            Some(v) if !v.visible => {
+                v.set_visible(true);
+                true
+            }
+            Some(_) => false,
+            None => return,
+        };
+        let core = self.views.get(&tab).map(|v| v.core.clone());
+        let Some(core) = core else { return };
         self.thumb_seq += 1;
         let seq = self.thumb_seq;
         self.thumb_pending.insert(tab, seq);
-        // CapturePreview can fail to call back (e.g. webview not yet painting);
-        // don't let one lost callback block this tab forever.
-        self.after(3000, move |h| {
-            if h.thumb_pending.get(&tab) == Some(&seq) {
-                h.thumb_pending.remove(&tab);
+        // Let the unhidden surface paint a frame, then capture. CapturePreview
+        // can fail to call back (e.g. webview not yet painting); don't let one
+        // lost callback block this tab forever — and always restore visibility.
+        self.after(160, move |h| {
+            if h.thumb_pending.get(&tab) != Some(&seq) {
+                return;
+            }
+            unsafe {
+                let Ok(stream) = CreateStreamOnHGlobal(Default::default(), true) else {
+                    h.thumb_pending.remove(&tab);
+                    if rehide {
+                        if let Some(v) = h.views.get_mut(&tab) {
+                            v.set_visible(false);
+                        }
+                    }
+                    return;
+                };
+                let s = stream.clone();
+                let _ = core.CapturePreview(
+                    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+                    &stream,
+                    &CapturePreviewCompletedHandler::create(Box::new(move |hr| {
+                        let jpeg = hr
+                            .map_err(|e| e.to_string())
+                            .map(|()| read_stream(&s, 16 * 1024 * 1024))
+                            .ok()
+                            .filter(|b| !b.is_empty());
+                        defer(move |h| {
+                            h.thumb_pending.remove(&tab);
+                            if rehide {
+                                if let Some(v) = h.views.get_mut(&tab) {
+                                    v.set_visible(false);
+                                }
+                            }
+                            if let Some(jpeg) = jpeg {
+                                // Persist the raw JPEG so restored sessions can show
+                                // a last-known preview before the tab renders again.
+                                let dir = Self::thumbs_dir();
+                                let _ = std::fs::create_dir_all(&dir);
+                                let _ = std::fs::write(dir.join(format!("{tab}.jpg")), &jpeg);
+                                let page_url = h.state.tab(tab).map(|t| t.url.clone());
+                                if let Some(u) = page_url {
+                                    h.thumb_disk.insert(tab, u);
+                                    h.save_thumb_disk();
+                                }
+                                if let Ok(png) = thumbnail_any(&jpeg, 480) {
+                                    let url = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&png));
+                                    h.thumb_cache.insert(tab, url.clone());
+                                    h.send(json!({ "kind": "thumb", "space": space, "tab": tab, "url": url }));
+                                }
+                            }
+                        });
+                        Ok(())
+                    })),
+                );
             }
         });
-        unsafe {
-            let Ok(stream) = CreateStreamOnHGlobal(Default::default(), true) else {
-                self.thumb_pending.remove(&tab);
-                return;
-            };
-            let s = stream.clone();
-            let _ = core.CapturePreview(
-                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
-                &stream,
-                &CapturePreviewCompletedHandler::create(Box::new(move |hr| {
-                    let jpeg = hr
-                        .map_err(|e| e.to_string())
-                        .map(|()| read_stream(&s, 16 * 1024 * 1024))
-                        .ok()
-                        .filter(|b| !b.is_empty());
-                    defer(move |h| {
-                        h.thumb_pending.remove(&tab);
-                        if let Some(jpeg) = jpeg {
-                            if let Ok(png) = thumbnail_any(&jpeg, 480) {
-                                let url = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&png));
-                                h.thumb_cache.insert(tab, url.clone());
-                                h.send(json!({ "kind": "thumb", "space": space, "tab": tab, "url": url }));
-                            }
-                        }
-                    });
-                    Ok(())
-                })),
-            );
-        }
+        // Lost callback: expire the pending entry and restore visibility.
+        self.after(3200, move |h| {
+            if h.thumb_pending.get(&tab) == Some(&seq) {
+                h.thumb_pending.remove(&tab);
+                if rehide {
+                    if let Some(v) = h.views.get_mut(&tab) {
+                        v.set_visible(false);
+                    }
+                }
+            }
+        });
     }
 
     /// Install the bundled entry skill into ~/.agents/skills (and ~/.claude

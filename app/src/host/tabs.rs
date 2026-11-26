@@ -236,6 +236,23 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
         core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(super::passwords_host::AUTOFILL_SCRIPT), None)?;
         super::pdf::attach(core, id)?;
 
+        // Download manager: every tab webview. Agent-profile tabs with an
+        // active setDownloadBehavior are re-routed to the CDP emulation path
+        // inside Host::download_starting.
+        if let Ok(core4) = core.cast::<ICoreWebView2_4>() {
+            let mut dl_token = 0i64;
+            core4.add_DownloadStarting(
+                &DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    // GetDeferral must be taken during the event callback.
+                    let deferral = args.GetDeferral().ok();
+                    defer(move |h| h.download_starting(id, args, deferral));
+                    Ok(())
+                })),
+                &mut dl_token,
+            )?;
+        }
+
         let mut token = 0i64;
         v.ctl.add_AcceleratorKeyPressed(
             &AcceleratorKeyPressedEventHandler::create(Box::new(move |ctl, args| {

@@ -65,6 +65,14 @@ export const IconMoon = () => <Svg><path d="M13 9.6A5.25 5.25 0 1 1 6.4 3a4.25 4
 export const IconGrid = () => (
   <Svg><rect x="2" y="2" width="5" height="5" rx="1.4" /><rect x="9" y="2" width="5" height="5" rx="1.4" /><rect x="2" y="9" width="5" height="5" rx="1.4" /><rect x="9" y="9" width="5" height="5" rx="1.4" /></Svg>
 );
+export const IconDownload = () => (
+  <Svg><path d="M8 2.75v7.5M4.75 7 8 10.25 11.25 7" /><path d="M3 12.5v1.25A1.25 1.25 0 0 0 4.25 15h7.5a1.25 1.25 0 0 0 1.25-1.25V12.5" /></Svg>
+);
+export const IconPause = () => <Svg size={14}><path d="M5 3.5v9M11 3.5v9" /></Svg>;
+export const IconPlay = () => <Svg size={14}><path d="M4.5 3.5l8 4.5-8 4.5z" /></Svg>;
+export const IconFolder = () => (
+  <Svg><path d="M2 4.25A1.25 1.25 0 0 1 3.25 3h3.2c.5 0 .97.24 1.26.65l.75 1h5.29A1.25 1.25 0 0 1 14.75 6v5.75a1.25 1.25 0 0 1-1.25 1.25H3.25A1.25 1.25 0 0 1 2 11.75z" /></Svg>
+);
 export const IconCamera = () => (
   <Svg><path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h1.25l1-1.25h3.5l1 1.25H12a1.5 1.5 0 0 1 1.5 1.5v5.5A1.5 1.5 0 0 1 12 12.5H4A1.5 1.5 0 0 1 2.5 11z" /><circle cx="8" cy="8.25" r="2.25" /></Svg>
 );

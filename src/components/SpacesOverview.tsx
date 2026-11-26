@@ -58,7 +58,7 @@ function SpaceCard(p: { id: number }) {
   };
   return (
     <button class="ov-card" classList={{ current: s()?.id === state.currentSpace, agent: !!agent() }} style={{ "--hue": s()?.hue ?? 262 }} onClick={open}>
-      <span class="ov-thumb" style={{ "aspect-ratio": "16 / 10" }}>
+      <span class="ov-thumb">
         <Show
           when={thumb()}
           fallback={

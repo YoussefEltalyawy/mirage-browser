@@ -162,6 +162,15 @@ pub struct Settings {
     /// Allow AI agents to connect over the agent pipe.
     #[serde(default = "default_true")]
     pub agents_enabled: bool,
+    /// Custom download directory (empty = the user's Downloads folder).
+    #[serde(default)]
+    pub download_dir: String,
+    /// Ask where to save each download (native save dialog).
+    #[serde(default)]
+    pub download_ask: bool,
+    /// Open the downloads panel automatically when a download starts.
+    #[serde(default = "default_true")]
+    pub download_open_panel: bool,
 }
 
 fn default_true() -> bool {
@@ -185,6 +194,9 @@ impl Default for Settings {
             screenshot_action: "both".into(),
             screenshot_dir: String::new(),
             agents_enabled: true,
+            download_dir: String::new(),
+            download_ask: false,
+            download_open_panel: true,
         }
     }
 }
@@ -244,6 +256,8 @@ pub enum Action {
     OpenSettings,
     /// Spaces overview overlay (Ctrl+Shift+O).
     SpacesOverview,
+    /// Downloads page (Ctrl+J).
+    DownloadsPage,
     /// "visible" | "full" | "region"
     Screenshot { mode: String },
     /// Hibernation pass (sent by a timer): suspend, then discard, idle background tabs.
@@ -930,6 +944,7 @@ impl State {
             Action::OpenPdf => fx.push(Effect::OpenPdf),
             Action::OpenSettings => fx.push(Effect::Ui("toggle-settings")),
             Action::SpacesOverview => fx.push(Effect::Ui("spaces-overview")),
+            Action::DownloadsPage => fx.push(Effect::Ui("downloads-page")),
             Action::Screenshot { mode } => match (mode.as_str(), self.active_live()) {
                 ("region", Some(_)) => fx.push(Effect::Ui("screenshot-region")),
                 (_, Some(id)) => fx.push(Effect::Screenshot(id, mode)),

@@ -78,6 +78,11 @@ export default function Omnibox(p: { adaptive?: boolean }) {
       openSettings("screenshots");
       return;
     }
+    if (/^(mirage:\/\/downloads|about:downloads)$/i.test(text)) {
+      setSettingsOpen(false);
+      act({ type: "downloadsPage" });
+      return;
+    }
     setSettingsOpen(false);
     act(newTab() || !activeTab() ? { type: "newTab", url: text } : { type: "navigate", input: text });
   };

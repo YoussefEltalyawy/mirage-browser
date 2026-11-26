@@ -2,6 +2,7 @@
 
 mod agent;
 mod agents;
+mod downloads;
 mod ext;
 mod host;
 mod omnibox;

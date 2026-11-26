@@ -34,6 +34,7 @@ export function shortcut(e: KeyboardEvent): Action | null {
     case "KeyR": return { type: "reload" };
     case "KeyD": return { type: "togglePin" };
     case "KeyO": return { type: "openPdf" };
+    case "KeyJ": return { type: "downloadsPage" };
     default: return null;
   }
 }
