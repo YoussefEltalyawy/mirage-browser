@@ -61,6 +61,7 @@ export interface Settings {
   savePasswords: boolean;
   screenshotAction: ScreenshotAction;
   screenshotDir: string;
+  agentsEnabled: boolean;
 }
 
 export interface SavedCredential {
@@ -153,7 +154,9 @@ export type Action =
   | { type: "openPdf" }
   | { type: "screenshot"; mode: "visible" | "full" | "region" }
   | { type: "agentTakeOver"; id: number }
-  | { type: "agentHandOff"; id: number; reason: string };
+  | { type: "agentHandOff"; id: number; reason: string }
+  | { type: "agentCompleteSpace"; id: number }
+  | { type: "agentCloseSpace"; id: number };
 
 /** Messages from the host, keyed by `kind`. */
 export interface HostMessages {
@@ -180,6 +183,13 @@ export interface HostMessages {
   pwExported: { path: string };
   agentPrompt: { id: number; agent: string; task: string };
   agentHighlight: { space: number; x: number; y: number };
+  agents: {
+    enabled: boolean;
+    profiles: { id: string; name: string; createdBy: string; createdAt: number; spaces: number }[];
+    spaces: { id: number; name: string; agent: string; status: string; ownership: string }[];
+    cliInstalled: boolean;
+    skillInstalled: boolean;
+  };
 }
 
 type Kind = keyof HostMessages;
@@ -213,6 +223,7 @@ export const windowOp = (op: "minimize" | "toggleMaximize" | "close") => send({ 
 export const extensionOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "extension", op, ...extra });
 export const passwordOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "password", op, ...extra });
 export const screenshotOp = (op: "pickDir" | "openDir") => send({ kind: "screenshot", op });
+export const agentSettingsOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "agentSettings", op, ...extra });
 
 // ---------------------------------------------------------------- in-browser mock
 
@@ -230,7 +241,7 @@ const tabs = demo
 const mockState: Snapshot = {
   spaces: [{ id: 1, name: "Personal", hue: 262, active: tabs[4]?.id ?? null }, ...(demo ? [{ id: 2, name: "Work", hue: 200, active: null }] : [])],
   currentSpace: 1, tabs, sidebarCollapsed: false, closed: [],
-  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true, screenshotAction: "both", screenshotDir: "" },
+  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true },
 };
 
 function mock(msg: { kind: string; [k: string]: unknown }) {
@@ -240,6 +251,7 @@ function mock(msg: { kind: string; [k: string]: unknown }) {
     emit();
     dispatch({ kind: "window", maximized: false, fullscreen: false } as never);
     dispatch({ kind: "extensions", list: demo ? [{ id: "ddkjiahejlhfcafbddmgiahcphecmpfh", name: "uBlock Origin Lite", icon: null, enabled: true, popup: true, options: true }] : [] } as never);
+    dispatch({ kind: "agents", enabled: true, profiles: [], spaces: [], cliInstalled: false, skillInstalled: false } as never);
     return;
   }
   if (msg.kind !== "action") return;

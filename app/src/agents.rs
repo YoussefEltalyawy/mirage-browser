@@ -88,6 +88,25 @@ pub fn ensure(name: &str) -> AgentEntry {
     e
 }
 
+/// User-created profile (`created_by` = "user"). Returns the existing entry
+/// when the slug is already registered.
+pub fn create(name: &str, created_by: &str) -> AgentEntry {
+    let id = slug(name);
+    let mut agents = load();
+    if let Some(e) = agents.iter().find(|e| e.id == id) {
+        return e.clone();
+    }
+    let e = AgentEntry {
+        id,
+        name: name.to_string(),
+        created_by: created_by.into(),
+        created_at: crate::state::now_ms(),
+    };
+    agents.push(e.clone());
+    save(&agents);
+    e
+}
+
 pub fn list() -> Vec<AgentEntry> {
     load()
 }

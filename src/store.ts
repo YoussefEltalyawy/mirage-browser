@@ -13,7 +13,7 @@ import {
   type Tab,
 } from "./ipc";
 
-export type SettingsSection = "appearance" | "layout" | "screenshots" | "passwords" | "search" | "extensions" | "shortcuts";
+export type SettingsSection = "appearance" | "layout" | "screenshots" | "passwords" | "agents" | "search" | "extensions" | "shortcuts";
 
 const [state, setState] = createStore<Snapshot>({
   spaces: [],
@@ -21,7 +21,7 @@ const [state, setState] = createStore<Snapshot>({
   tabs: [],
   sidebarCollapsed: false,
   closed: [],
-  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true, screenshotAction: "both", screenshotDir: "" },
+  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true },
 });
 
 export { state };
@@ -43,6 +43,15 @@ export const [extensions, setExtensions] = createSignal<Extension[]>([]);
 export const [vault, setVault] = createSignal<PasswordVaultState>({ items: [], neverSave: [] });
 export const [autofill, setAutofill] = createSignal<AutofillState | null>(null);
 export const [pwPrompt, setPwPrompt] = createSignal<PwPromptState | null>(null);
+export interface AgentsInfo {
+  enabled: boolean;
+  profiles: { id: string; name: string; createdBy: string; createdAt: number; spaces: number }[];
+  spaces: { id: number; name: string; agent: string; status: string; ownership: string }[];
+  cliInstalled: boolean;
+  skillInstalled: boolean;
+}
+
+export const [agentsInfo, setAgentsInfo] = createSignal<AgentsInfo | null>(null);
 export const [defaultScreenshotDir, setDefaultScreenshotDir] = createSignal("Pictures\\Mirage");
 
 export const currentSpace = (): Space | undefined => state.spaces.find((s) => s.id === state.currentSpace);
@@ -125,4 +134,5 @@ export function initStore() {
   on("autofill", (m) => setAutofill(m.open ? m : null));
   on("pwPrompt", (m) => setPwPrompt(m.open ? m : null));
   on("screenshotInfo", (m) => setDefaultScreenshotDir(m.defaultDir));
+  on("agents", (m) => setAgentsInfo(m));
 }

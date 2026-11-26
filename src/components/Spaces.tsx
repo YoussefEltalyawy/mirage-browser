@@ -1,7 +1,7 @@
 import { createSignal, For, Show } from "solid-js";
 import { act, type Space } from "../ipc";
 import { currentSpace, state } from "../store";
-import { IconPlus } from "./icons";
+import { IconBot, IconPlus } from "./icons";
 import { openMenu, closeMenu, reopenMenu, type MenuItem } from "./Menu";
 
 const HUES = [262, 200, 152, 24, 340, 46, 0, 180];
@@ -38,6 +38,13 @@ function spaceMenu(s: Space): MenuItem[] {
       ),
     },
     { separator: true },
+    ...(s.agent
+      ? ([
+          { label: "Stop agent", hint: "Agent keeps the Space", onSelect: () => act({ type: "agentCompleteSpace", id: s.id }) },
+          { label: "Close space", danger: true, onSelect: () => act({ type: "agentCloseSpace", id: s.id }) },
+          { separator: true },
+        ] as MenuItem[])
+      : []),
     {
       label: "Delete space…",
       danger: true,
@@ -96,9 +103,14 @@ export function SpaceHeader() {
                 <span class="space-name" onDblClick={() => setRenaming(s().id)}>{s().name}</span>
                 <Show when={s().agent}>
                   {(a) => (
-                    <span class="agent-badge" classList={{ delegated: a().ownership === "agentDelegatedToUser" }}>
+                    <span
+                      class="agent-badge"
+                      classList={{ working: a().ownership === "agent", delegated: a().ownership === "agentDelegatedToUser" }}
+                    >
+                      <span class="agent-dot" />
                       {a().agent}
                       <Show when={a().status}> · {a().status}</Show>
+                      <Show when={a().ownership === "agentDelegatedToUser"}> · needs you</Show>
                     </span>
                   )}
                 </Show>
@@ -129,6 +141,9 @@ export function SpaceBar() {
             onContextMenu={(e) => openMenu(e, spaceMenu(s))}
           >
             {s.name.trim().charAt(0).toUpperCase()}
+            <Show when={s.agent}>
+              <span class="space-dot-bot"><IconBot /></span>
+            </Show>
           </button>
         )}
       </For>

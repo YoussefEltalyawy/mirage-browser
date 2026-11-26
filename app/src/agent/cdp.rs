@@ -96,8 +96,6 @@ pub struct Iframe {
     pub tab: TabId,
     /// Real WebView2 child session id (also the SDK-visible session id).
     pub session: String,
-    /// Owning page targetId.
-    pub parent: String,
     pub target: Value,
 }
 
@@ -289,7 +287,7 @@ fn page_targets(h: &mut Host, space: SpaceId) -> Vec<(TabId, Value)> {
 
 /// Handles one `{"op":"cdp"}` envelope on the UI thread.
 pub fn handle(h: &mut Host, conn: u64, task: Option<SpaceId>, msg: &str) {
-    let Ok(mut m) = serde_json::from_str::<Value>(msg) else {
+    let Ok(m) = serde_json::from_str::<Value>(msg) else {
         push(h, conn, json!({"cdpError": "invalid CDP message", "code": "EGO_CDP_SEND_FAILED"}));
         return;
     };
@@ -729,10 +727,9 @@ pub fn event(h: &mut Host, tab: TabId, name: &str, params: &str, wv2_sid: String
             // the child session id, which must route via ForSession.
             if ty != "page" && ty != "browser" && !ty.is_empty() {
                 if let (Some(tid), Some(child)) = (tid, child_sid.clone()) {
-                    let parent = ti["parentId"].as_str().or_else(|| ti["parentFrameId"].as_str()).unwrap_or("").to_owned();
                     for c in h.agent.conns.values_mut() {
                         if c.task == Some(space) {
-                            c.cdp.iframes.insert(tid.clone(), Iframe { tab, session: child.clone(), parent: parent.clone(), target: ti.clone() });
+                            c.cdp.iframes.insert(tid.clone(), Iframe { tab, session: child.clone(), target: ti.clone() });
                             // Auto-attached children are drivable immediately:
                             // commands with this session id route to the child session.
                             c.cdp.sessions.insert(child.clone(), Binding::Child { tab, session: child.clone() });
@@ -910,13 +907,13 @@ pub fn script_dialog_opened(h: &mut Host, tab: TabId, args: ICoreWebView2ScriptD
         let default_text = pwstr_to_string(|p| args.DefaultText(p));
         h.agent.dialogs.insert(
             tab,
-            crate::agent::PendingDialog { args, deferral, kind: kind.clone(), message: message.clone(), url: url.clone(), default_text },
+            crate::agent::PendingDialog { args, deferral },
         );
         emit_page_event(h, tab, "Page.javascriptDialogOpening", json!({
             "url": url,
             "message": message,
             "type": kind,
-            "defaultPrompt": h.agent.dialogs.get(&tab).map(|d| d.default_text.clone()).unwrap_or_default(),
+            "defaultPrompt": default_text,
             "hasBrowserHandler": false,
         }));
     }
@@ -1081,7 +1078,7 @@ pub fn wire_agent_webview(core: &ICoreWebView2, tab: TabId) {
                 let Some(args) = args else { return Ok(()) };
                 // The deferral must be taken during the event callback; taken
                 // later the dialog is already gone.
-                let deferral = unsafe { args.GetDeferral().ok() };
+                let deferral = args.GetDeferral().ok();
                 defer(move |h| script_dialog_opened(h, tab, args, deferral));
                 Ok(())
             })),
@@ -1091,7 +1088,7 @@ pub fn wire_agent_webview(core: &ICoreWebView2, tab: TabId) {
             let _ = core4.add_DownloadStarting(
                 &DownloadStartingEventHandler::create(Box::new(move |_, args| {
                     let Some(args) = args else { return Ok(()) };
-                    let deferral = unsafe { args.GetDeferral().ok() };
+                    let deferral = args.GetDeferral().ok();
                     defer(move |h| download_starting(h, tab, args, deferral));
                     Ok(())
                 })),

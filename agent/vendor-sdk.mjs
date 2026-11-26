@@ -62,6 +62,10 @@ cpSync(distOut, outDir, { recursive: true });
   writeFileSync(sdkIndex, patched);
 }
 
+// The bundle and the learnings tools are ES modules; without a package.json
+// the installed layout (no repo package.json above it) would load them as CJS.
+writeFileSync(join(outDir, "package.json"), '{ "type": "module" }\n');
+
 const license = join(repo, "LICENSE");
 if (existsSync(license)) copyFileSync(license, join(outDir, "LICENSE"));
 

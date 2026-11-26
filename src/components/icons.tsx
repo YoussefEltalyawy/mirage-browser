@@ -92,6 +92,14 @@ export const IconTrash = () => (
 export const IconEdit = () => (
   <Svg size={14}><path d="M10.8 2.6a1.4 1.4 0 0 1 2 2L5.5 12l-2.8.7.7-2.8z" /></Svg>
 );
+export const IconCheck = () => <Svg size={14}><path d="M3.5 8.5l3 3 6-7" /></Svg>;
+export const IconBot = () => (
+  <Svg>
+    <rect x="3" y="5.5" width="10" height="7.5" rx="2" />
+    <path d="M8 5.5V3.5M6 3.5h4" />
+    <path d="M6 8v1.2M10 8v1.2" />
+  </Svg>
+);
 
 /** Monoline outline version of Mirage's sunset/horizon/waves emblem, staggered for crisp 1x/2x sidebar rendering. */
 export const IconMirage = () => (

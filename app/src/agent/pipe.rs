@@ -6,7 +6,7 @@
 use sha2::{Digest, Sha256};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, atomic::AtomicBool};
+use std::sync::{mpsc, Arc};
 use windows::core::{HSTRING, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
 use windows::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW};
@@ -145,7 +145,6 @@ fn spawn_reader(hh: usize, conn: u64, tx: Sink, done: Arc<AtomicUsize>) {
         let handle = HANDLE(hh as *mut std::ffi::c_void);
         let mut buf = [0u8; 65536];
         let mut pending = String::new();
-        let alive = Arc::new(AtomicBool::new(true));
         let event = unsafe { CreateEventW(None, false, false, None) }.unwrap_or_default();
         let mut ov = OVERLAPPED::default();
         ov.hEvent = event;
@@ -175,11 +174,9 @@ fn spawn_reader(hh: usize, conn: u64, tx: Sink, done: Arc<AtomicUsize>) {
                     continue;
                 }
                 let tx2 = tx.clone();
-                let alive2 = alive.clone();
-                host::post(move |h| message(h, conn, tx2, alive2, &line));
+                host::post(move |h| message(h, conn, tx2, &line));
             }
         }
-        alive.store(false, Ordering::Relaxed);
         host::post(move |h| unregister(h, conn));
         unsafe { let _ = CloseHandle(event); }
         release_handle(hh, &done);

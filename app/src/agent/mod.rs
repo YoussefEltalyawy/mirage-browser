@@ -7,7 +7,6 @@ mod pipe;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, atomic::AtomicBool};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Deferral, ICoreWebView2DevToolsProtocolEventReceiver, ICoreWebView2DownloadOperation,
     ICoreWebView2ScriptDialogOpeningEventArgs,
@@ -21,7 +20,6 @@ pub type Sink = Sender<String>;
 
 #[derive(Default)]
 pub struct AgentState {
-    pub seq: u64,
     pub conns: HashMap<u64, Conn>,
     /// Personal-profile approval prompts: id -> pending request.
     pub prompts: HashMap<u64, Prompt>,
@@ -50,11 +48,6 @@ pub struct AgentState {
 pub struct PendingDialog {
     pub args: ICoreWebView2ScriptDialogOpeningEventArgs,
     pub deferral: ICoreWebView2Deferral,
-    /// alert | confirm | prompt | beforeunload (CDP naming).
-    pub kind: String,
-    pub message: String,
-    pub url: String,
-    pub default_text: String,
 }
 
 pub struct Conn {
@@ -65,7 +58,6 @@ pub struct Conn {
     /// Task space selected by the latest request (`task` field).
     pub task: Option<SpaceId>,
     pub sink: Sink,
-    pub alive: Arc<AtomicBool>,
     pub cdp: cdp::CdpState,
 }
 
@@ -80,8 +72,6 @@ pub struct Prompt {
     pub conn: u64,
     /// The original request, replayed with `approved` set when allowed.
     pub req: Value,
-    /// Display name of the task space involved (for the prompt text).
-    pub task_name: String,
 }
 
 /// A listTabs/createTab reply waiting for devtools targetIds.
@@ -116,7 +106,7 @@ pub fn unregister(h: &mut Host, conn: u64) {
 }
 
 /// One newline-delimited JSON message from a pipe connection.
-pub fn message(h: &mut Host, conn: u64, sink: Sink, alive: Arc<AtomicBool>, line: &str) {
+pub fn message(h: &mut Host, conn: u64, sink: Sink, line: &str) {
     let Ok(req) = serde_json::from_str::<Value>(line) else {
         reply(h, conn, &sink, Value::Null, json!({"error": "invalid JSON", "error_code": "EGO_INVALID_RESULT_PAYLOAD"}));
         return;
@@ -124,6 +114,14 @@ pub fn message(h: &mut Host, conn: u64, sink: Sink, alive: Arc<AtomicBool>, line
     let is_hello = req["op"].as_str() == Some("hello") && !h.agent.conns.contains_key(&conn);
     if is_hello {
         let name = req["agent"].as_str().unwrap_or("Agent").to_string();
+        let req_id = req["id"].clone();
+        if !h.state.settings.agents_enabled {
+            reply(h, conn, &sink, req_id, json!({
+                "error": "Agent connections are turned off in Mirage settings",
+                "error_code": "EGO_BROWSER_UNAVAILABLE",
+            }));
+            return;
+        }
         let profile = agents::ensure(&name);
         let pid = profile.id.clone();
         h.agent.conns.insert(conn, Conn {
@@ -131,10 +129,8 @@ pub fn message(h: &mut Host, conn: u64, sink: Sink, alive: Arc<AtomicBool>, line
             profile,
             task: None,
             sink: sink.clone(),
-            alive: alive.clone(),
             cdp: cdp::CdpState::default(),
         });
-        let req_id = req["id"].clone();
         reply(h, conn, &sink, req_id, json!({
             "agent": name,
             "profile": pid,
@@ -159,7 +155,7 @@ pub fn message(h: &mut Host, conn: u64, sink: Sink, alive: Arc<AtomicBool>, line
     dispatch(h, conn, req, false);
 }
 
-fn reply(h: &Host, conn: u64, sink: &Sink, id: Value, result: Value) {
+fn reply(h: &Host, _conn: u64, sink: &Sink, id: Value, result: Value) {
     let msg = if id.is_null() {
         json!({"result": result})
     } else {
@@ -199,7 +195,7 @@ fn dispatch(h: &mut Host, conn: u64, req: Value, approved: bool) {
         } else {
             prompt_space.and_then(|t| h.state.space(t)).map(|s| s.name.clone()).unwrap_or_default()
         };
-        h.agent.prompts.insert(prompt_id, Prompt { conn, req: req.clone(), task_name: task_name.clone() });
+        h.agent.prompts.insert(prompt_id, Prompt { conn, req: req.clone() });
         let agent = h.agent.conns.get(&conn).map(|c| c.agent.clone()).unwrap_or_default();
         h.send(json!({
             "kind": "agentPrompt",
@@ -544,7 +540,6 @@ fn start_pending(h: &mut Host, pid: u64) {
 
 fn finish_pending(h: &mut Host, pid: u64) {
     let Some(p) = h.agent.pending_tabs.remove(&pid) else { return };
-    let conn = p.conn;
     let result = match &p.kind {
         TabsKind::List => {
             let space = p.space;
@@ -579,7 +574,7 @@ fn finish_pending(h: &mut Host, pid: u64) {
 
 // ---------- highlight ----------
 
-fn highlight(h: &mut Host, conn: u64, task: Option<SpaceId>, args: &[Value]) -> Result<Value, (String, String)> {
+fn highlight(h: &mut Host, _conn: u64, task: Option<SpaceId>, args: &[Value]) -> Result<Value, (String, String)> {
     let space = checked_space(h, task)?;
     let x = args.get(0).and_then(|v| v.as_f64()).unwrap_or(f64::NAN);
     let y = args.get(1).and_then(|v| v.as_f64()).unwrap_or(f64::NAN);

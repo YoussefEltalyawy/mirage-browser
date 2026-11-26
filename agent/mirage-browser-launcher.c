@@ -40,8 +40,34 @@ int wmain(int argc, wchar_t **argv) {
 
     wchar_t node[MAX_PATH * 2];
     if (!find_node(node, MAX_PATH * 2)) {
-        fwprintf(stderr, L"mirage-browser: node.exe not found on PATH\n");
+        fwprintf(stderr, L"mirage-browser needs Node.js 22+ (https://nodejs.org)\n");
         return 2;
+    }
+
+    // Version gate: the SDK needs Node 22+. Probe with a hidden `node -e`
+    // that exits non-zero on older majors (no stdout capture needed).
+    {
+        wchar_t probe[600];
+        _snwprintf_s(probe, 600, _TRUNCATE,
+            L"\"%s\" -e \"process.exit(Number(process.versions.node.split('.')[0]) < 22 ? 1 : 0)\"", node);
+        STARTUPINFOW psi;
+        PROCESS_INFORMATION ppi;
+        ZeroMemory(&psi, sizeof(psi));
+        psi.cb = sizeof(psi);
+        psi.dwFlags = STARTF_USESHOWWINDOW;
+        psi.wShowWindow = SW_HIDE;
+        ZeroMemory(&ppi, sizeof(ppi));
+        if (CreateProcessW(NULL, probe, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &psi, &ppi)) {
+            WaitForSingleObject(ppi.hProcess, INFINITE);
+            DWORD pcode = 1;
+            GetExitCodeProcess(ppi.hProcess, &pcode);
+            CloseHandle(ppi.hProcess);
+            CloseHandle(ppi.hThread);
+            if (pcode != 0) {
+                fwprintf(stderr, L"mirage-browser needs Node.js 22+ (https://nodejs.org)\n");
+                return 2;
+            }
+        }
     }
 
     // Command line: "<node>" "<mjs>" <argv[1..]>

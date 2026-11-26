@@ -70,6 +70,10 @@ export default function Omnibox(p: { adaptive?: boolean }) {
       openSettings("passwords");
       return;
     }
+    if (/^(mirage:\/\/agents|about:agents)$/i.test(text)) {
+      openSettings("agents");
+      return;
+    }
     if (/^(mirage:\/\/screenshots|about:screenshots)$/i.test(text)) {
       openSettings("screenshots");
       return;

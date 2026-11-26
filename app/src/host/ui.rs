@@ -117,6 +117,7 @@ impl Host {
                 self.emit_extensions();
                 self.emit_passwords();
                 self.emit_screenshot_info();
+                self.emit_agents();
                 // Restore the visible tab only after the chrome has painted.
                 if let Some(id) = self.state.active() {
                     if !self.views.contains_key(&id) && !self.creating.contains_key(&id) {
@@ -154,6 +155,7 @@ impl Host {
                     crate::agent::approval_result(self, id, allow);
                 }
             }
+            Some("agentSettings") => self.on_agent_settings(&msg),
             Some("password") => self.on_password_ui_message(&msg),
             Some("screenshot") => match msg["op"].as_str() {
                 Some("pickDir") => self.pick_screenshot_dir(),
@@ -199,6 +201,185 @@ impl Host {
 
     pub fn emit_extensions(&self) {
         self.send(json!({ "kind": "extensions", "list": self.ext.list() }));
+    }
+
+    /// Settings -> Agents snapshot: registry, live agent Spaces, setup state.
+    pub fn emit_agents(&self) {
+        let profiles: Vec<Value> = crate::agents::list()
+            .iter()
+            .map(|e| {
+                let spaces = self
+                    .state
+                    .spaces
+                    .iter()
+                    .filter(|s| s.profile.as_deref() == Some(e.id.as_str()))
+                    .count();
+                json!({
+                    "id": e.id,
+                    "name": e.name,
+                    "createdBy": e.created_by,
+                    "createdAt": e.created_at,
+                    "spaces": spaces,
+                })
+            })
+            .collect();
+        let spaces: Vec<Value> = self
+            .state
+            .spaces
+            .iter()
+            .filter_map(|s| {
+                let a = s.agent.as_ref()?;
+                Some(json!({
+                    "id": s.id,
+                    "name": s.name,
+                    "agent": a.agent,
+                    "status": a.status,
+                    "ownership": a.ownership,
+                }))
+            })
+            .collect();
+        let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+        let cli_installed = exe_dir
+            .as_ref()
+            .map(|d| d.join("agent").join("mirage-browser.exe").exists() || d.join("agent").join("mirage-browser.cmd").exists())
+            .unwrap_or(false);
+        let home = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from);
+        let skill_installed = home
+            .as_ref()
+            .map(|h| h.join(".agents").join("skills").join("mirage-browser").join("SKILL.md").exists())
+            .unwrap_or(false);
+        self.send(json!({
+            "kind": "agents",
+            "enabled": self.state.settings.agents_enabled,
+            "profiles": profiles,
+            "spaces": spaces,
+            "cliInstalled": cli_installed,
+            "skillInstalled": skill_installed,
+        }));
+    }
+
+    fn on_agent_settings(&mut self, msg: &Value) {
+        match msg["op"].as_str() {
+            Some("create") => {
+                if let Some(name) = msg["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    crate::agents::create(name, "user");
+                }
+            }
+            Some("rename") => {
+                if let (Some(id), Some(name)) = (msg["id"].as_str(), msg["name"].as_str().map(str::trim).filter(|s| !s.is_empty())) {
+                    crate::agents::rename(id, name);
+                }
+            }
+            Some("clearData") => {
+                if let Some(id) = msg["id"].as_str() {
+                    self.agent_profile_data(id.to_owned(), false);
+                }
+            }
+            Some("delete") => {
+                if let Some(id) = msg["id"].as_str().map(str::to_owned) {
+                    // Close every Space on this profile first.
+                    let ids: Vec<crate::state::SpaceId> = self
+                        .state
+                        .spaces
+                        .iter()
+                        .filter(|s| s.profile.as_deref() == Some(id.as_str()))
+                        .map(|s| s.id)
+                        .collect();
+                    for sid in ids {
+                        self.dispatch(Action::AgentCloseSpace { id: sid });
+                    }
+                    self.agent_profile_data(id.clone(), true);
+                    crate::agents::delete(&id);
+                }
+            }
+            Some("installSkill") => self.install_agent_skill(),
+            _ => {}
+        }
+        self.emit_agents();
+    }
+
+    /// Clear or delete a WebView2 profile's data. Uses a live tab's webview
+    /// when one exists, else a temporary hidden controller for that profile.
+    fn agent_profile_data(&mut self, profile: String, delete: bool) {
+        let core = self.views.iter().find_map(|(tab, v)| {
+            let t = self.state.tab(*tab)?;
+            let s = self.state.space(t.space)?;
+            (s.profile.as_deref() == Some(profile.as_str())).then(|| v.core.clone())
+        });
+        let run = move |core: ICoreWebView2| {
+            unsafe {
+                let Ok(c13) = core.cast::<ICoreWebView2_13>() else { return };
+                let Ok(p) = c13.Profile() else { return };
+                if delete {
+                    if let Ok(p8) = p.cast::<ICoreWebView2Profile8>() {
+                        let _ = p8.Delete();
+                    } else if let Ok(p2) = p.cast::<ICoreWebView2Profile2>() {
+                        let _ = p2.ClearBrowsingDataAll(
+                            &ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(()))),
+                        );
+                    }
+                } else if let Ok(p2) = p.cast::<ICoreWebView2Profile2>() {
+                    let _ = p2.ClearBrowsingDataAll(
+                        &ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(()))),
+                    );
+                }
+            }
+        };
+        if let Some(core) = core {
+            run(core);
+            return;
+        }
+        let Some(env) = self.env.clone() else { return };
+        let hwnd = self.hwnd;
+        let name = profile.clone();
+        let _ = view::create(&env, hwnd, Some(&name), move |res| {
+            defer(move |_h| {
+                let Ok(comp) = res else { return };
+                unsafe {
+                    let Ok(ctl) = comp.cast::<ICoreWebView2Controller>() else { return };
+                    if let Ok(core) = ctl.CoreWebView2() {
+                        if let Ok(c13) = core.cast::<ICoreWebView2_13>() {
+                            if let Ok(p) = c13.Profile() {
+                                if delete {
+                                    if let Ok(p8) = p.cast::<ICoreWebView2Profile8>() {
+                                        let _ = p8.Delete();
+                                    }
+                                } else if let Ok(p2) = p.cast::<ICoreWebView2Profile2>() {
+                                    let _ = p2.ClearBrowsingDataAll(
+                                        &ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(()))),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    let _ = ctl.Close();
+                }
+            });
+        });
+    }
+
+    /// Install the bundled entry skill into ~/.agents/skills (and ~/.claude
+    /// when present), only over missing or Mirage-managed copies.
+    fn install_agent_skill(&self) {
+        let Some(exe_dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) else { return };
+        let src = exe_dir.join("agent").join("skill").join("mirage-browser").join("SKILL.md");
+        let Ok(text) = std::fs::read_to_string(&src) else { return };
+        let Some(home) = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from) else { return };
+        let mut roots = vec![home.join(".agents").join("skills")];
+        if home.join(".claude").exists() {
+            roots.push(home.join(".claude").join("skills"));
+        }
+        for root in roots {
+            let dst = root.join("mirage-browser");
+            let existing = dst.join("SKILL.md");
+            let managed = dst.join(".mirage-managed");
+            if existing.exists() && !managed.exists() {
+                continue; // user-modified copy: leave it alone
+            }
+            let _ = std::fs::create_dir_all(&dst);
+            let _ = std::fs::write(&existing, &text);
+            let _ = std::fs::write(&managed, "installed by Mirage");
+        }
     }
 }
 

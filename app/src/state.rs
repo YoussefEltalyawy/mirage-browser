@@ -159,6 +159,9 @@ pub struct Settings {
     /// Custom screenshot directory (empty = default `Pictures\Mirage`).
     #[serde(default)]
     pub screenshot_dir: String,
+    /// Allow AI agents to connect over the agent pipe.
+    #[serde(default = "default_true")]
+    pub agents_enabled: bool,
 }
 
 fn default_true() -> bool {
@@ -181,6 +184,7 @@ impl Default for Settings {
             save_passwords: true,
             screenshot_action: "both".into(),
             screenshot_dir: String::new(),
+            agents_enabled: true,
         }
     }
 }

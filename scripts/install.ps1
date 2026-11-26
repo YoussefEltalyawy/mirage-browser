@@ -10,7 +10,7 @@ $ErrorActionPreference = "Stop"
 $src = Resolve-Path $Exe
 $dir = Join-Path $env:LOCALAPPDATA "Programs\Mirage"
 $dest = Join-Path $dir "Mirage.exe"
-$version = "0.8.2"
+$version = "0.9.0"
 
 Add-Type @"
 using System; using System.Runtime.InteropServices;
@@ -22,6 +22,56 @@ Get-Process -Name mirage -ErrorAction SilentlyContinue | Where-Object { $_.Path 
 }
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 Copy-Item $src $dest -Force
+
+# --- AI agent runtime (mirage-browser CLI + vendored ego SDK + skill) ---
+$agentSrc = Join-Path (Split-Path $PSScriptRoot -Parent) "agent"
+$agentDst = Join-Path $dir "agent"
+if (Test-Path $agentSrc) {
+  New-Item -ItemType Directory -Force -Path $agentDst | Out-Null
+  foreach ($f in @("mirage-browser.mjs", "mirage-browser.cmd", "mirage-browser", "mirage-browser.exe")) {
+    $p = Join-Path $agentSrc $f
+    if (Test-Path $p) { Copy-Item $p (Join-Path $agentDst $f) -Force }
+  }
+  foreach ($sub in @("sdk", "skill")) {
+    $s = Join-Path $agentSrc $sub
+    if (Test-Path $s) { Copy-Item $s (Join-Path $agentDst $sub) -Recurse -Force }
+  }
+  # Agent CLI on the user PATH (idempotent).
+  $agentPath = $agentDst
+  $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+  $entries = @($userPath -split ';' | Where-Object { $_ -ne '' })
+  if ($entries -notcontains $agentPath) {
+    [Environment]::SetEnvironmentVariable("Path", (($entries + $agentPath) -join ';'), "User")
+    # Broadcast WM_SETTINGCHANGE so new shells pick up the PATH.
+    Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class EnvNotify {
+  [DllImport("user32.dll", SetLastError=true, CharSet=CharSet.Auto)]
+  public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam, uint flags, uint timeout, out UIntPtr result);
+}
+"@
+    $r = [UIntPtr]::Zero
+    [void][EnvNotify]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, "Environment", 2, 5000, [ref]$r)
+  }
+  # Entry skill for agent hosts (~/.agents always; ~/.claude when present).
+  $skillSrc = Join-Path $agentSrc "skill\mirage-browser\SKILL.md"
+  if (Test-Path $skillSrc) {
+    $skillRoots = @((Join-Path $env:USERPROFILE ".agents\skills"))
+    if (Test-Path (Join-Path $env:USERPROFILE ".claude")) {
+      $skillRoots += (Join-Path $env:USERPROFILE ".claude\skills")
+    }
+    foreach ($root in $skillRoots) {
+      $dst = Join-Path $root "mirage-browser"
+      $managed = Join-Path $dst ".mirage-managed"
+      $existing = Join-Path $dst "SKILL.md"
+      if (-not (Test-Path $existing) -or (Test-Path $managed)) {
+        New-Item -ItemType Directory -Force -Path $dst | Out-Null
+        Copy-Item $skillSrc $existing -Force
+        Set-Content -Path $managed -Value "installed by Mirage $version" -Encoding ASCII
+      }
+    }
+  }
+}
 
 # Shortcuts
 $shell = New-Object -ComObject WScript.Shell

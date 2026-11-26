@@ -2965,6 +2965,9 @@ kbd {
 
 .agent-badge {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   margin-left: 6px;
   padding: 1px 7px;
   border-radius: 999px;
@@ -2975,12 +2978,58 @@ kbd {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 150px;
+  max-width: 190px;
+}
+
+.agent-badge .agent-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+.agent-badge.working .agent-dot {
+  animation: agent-dot-pulse 1.5s ease-in-out infinite;
 }
 
 .agent-badge.delegated {
   color: var(--fg-2);
   background: var(--hover);
+  animation: agent-badge-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes agent-dot-pulse {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 1; }
+}
+
+@keyframes agent-badge-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+.space-dot {
+  position: relative;
+}
+
+.space-dot-bot {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 13px;
+  height: 13px;
+  border-radius: 4px;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  background: var(--card);
+  box-shadow: 0 0 0 1px var(--card-edge), 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+
+.space-dot-bot svg {
+  width: 8px;
+  height: 8px;
 }
 
 .space-dot.agent {

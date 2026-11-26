@@ -20,6 +20,11 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const VERSION = "0.1.0";
 
+if (Number(process.versions.node.split(".")[0]) < 22) {
+  process.stderr.write("mirage-browser needs Node.js 22+ (https://nodejs.org)\n");
+  process.exit(2);
+}
+
 // ---------------------------------------------------------------------------
 // small utilities
 // ---------------------------------------------------------------------------

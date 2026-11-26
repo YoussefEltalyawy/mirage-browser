@@ -44,3 +44,71 @@ Fast, minimal, Arc-inspired browser for Windows. A native Rust host (Win32 + Dir
 - Vault encrypted at rest with Windows DPAPI (`CryptProtectData` + app entropy `Mirage.PasswordVault.v1`) at `<data>/passwords.dat`; password generator uses Windows CNG (`BCryptGenRandom`).
 - Pages never receive saved passwords proactively: `autofill.js` only reports input rects and form submissions (verified by `args.Source()`), Mirage's chrome UI (`mirage.ui`) renders the floating Autofill Popover and Save/Update prompt, and `ExecuteScript` fills only on user click after re-verifying the live tab URL (`https:` credentials never fill `http:`).
 
+
+## AI agents (`app/src/agent/`, `agent/`, `app/src/agents.rs`)
+
+Mirage implements the `globalThis.ego` native-binding contract so the unmodified
+ego-lite SDK (`G:\dev\ego-lite`, MIT) can drive it. Contract docs live in that
+repo under `docs/`.
+
+- **Bridge:** named pipe `\.\pipe\mirage-agent-<hash>` (`agent/pipe.rs`), hash of
+  the canonical data dir; the full name is published at `<data>/agent-pipe`.
+  DACL grants only the current user's SID, `PIPE_REJECT_REMOTE_CLIENTS`,
+  newline-delimited JSON. Requests `{"id","op","task","args"}` →
+  `{"id","result"|"error","error_code"}`; raw CDP via `op:"cdp"` with
+  `{cdp}`/`{cdpError}` pushes. `hello {agent}` resolves/creates the agent's
+  profile (`agents.rs`, registry `<data>/agents.json`, profile id
+  `agent-<slug>`); the reply carries `instanceId` (`mirage-<hash>-<pid>`).
+- **Approval:** using the `personal` profile always requires UI approval
+  (`agentPrompt` card in `src/components/AgentUi.tsx`); approval is an internal
+  dispatch flag — client JSON can never carry `approved`.
+- **Profiles/Spaces:** `Space.profile` (None = personal) + `Space.agent`
+  (AgentSpace: agent name, ownership, reason, status) in the pure reducer.
+  Agent tabs get `wire_agent_webview` (agent-profile spaces only): native JS
+  dialogs disabled + emulated, downloads routed. Agent tabs in non-visible
+  Spaces stay rendering (`bg_render`/hibernation exemptions).
+- **CDP/Target emulation (`agent/cdp.rs`):** per-webview flat CDP scoped to the
+  selected Space. Page targets = space tabs with REAL WebView2 devtools
+  targetIds (`Target.getTargetInfo`, fallback `Page.getFrameTree` frame id).
+  `Target.attachToTarget` mints synthetic sessionIds →
+  `CallDevToolsProtocolMethod`; child (OOPIF/worker) sessions →
+  `CallDevToolsProtocolMethodForSession`. `essential` tabs are never exposed.
+  Page-level events are scoped by session binding (one conn can hold sessions
+  in several Spaces); browser-level events by the conn's current task space.
+- **WebView2 quirks discovered (do not regress):**
+  - `Page.getFrameTree` OMITS cross-site (OOPIF) frames entirely — the CLI
+    synthesizes OOPIF frame entries from `iframe` targetInfos in
+    `agent/mirage-browser.mjs` (`discoverFrames`).
+  - Flatten `setAutoAttach` delivers `worker`/`service_worker`/`shared_worker`
+    targets too — cdp.rs records ALL child target types, not just `iframe`.
+  - `GetDeferral()` for `ScriptDialogOpening`/`DownloadStarting` MUST be taken
+    synchronously inside the COM event callback; deferred it fails and the
+    operation proceeds with default behavior.
+  - WV2 emits its own `Page.downloadWillBegin`/`downloadProgress` CDP events
+    with unrelated UUID guids — they are NOT forwarded (EVENT_NAMES excludes
+    them); synthetic events use the guid that names the
+    `SetResultFilePath` file (`<downloadDir>/<guid>`, allowAndName semantics).
+  - `Page.handleJavaScriptDialog`, `Browser.setDownloadBehavior`,
+    `Page.setDownloadBehavior` are emulated in Rust (WV2 rejects them).
+- **CLI (`agent/`):** `mirage-browser.mjs` (Node 22+, zero deps) + spawnable
+  `mirage-browser.exe` launcher + `.cmd`/bash shims. `sdk/` is the vendored
+  ego SDK (`vendor-sdk.mjs` rebuilds it and re-applies the
+  `MIRAGE_EGO_INSTANCE_ID` patch to `runtimeInstanceId` — `process.ppid`
+  changes per CLI spawn, which would scope the page ledger per invocation).
+  `ego.snapshot` is implemented in JS over the same pipe/CDP.
+  `skill/` holds `preface.md` + the entry `mirage-browser/SKILL.md`;
+  everything resolves relative to the CLI location (repo and
+  `%LOCALAPPDATA%\Programs\Mirage\agent` install layouts).
+- **Known limitations:** PDF links open WV2's built-in viewer instead of
+  downloading; some CDP methods WV2 rejects outright (`0x80070057`:
+  automation hooks, load-state extras); hit-target JSON key order is
+  WV2-side; concurrent cross-Space page sessions can lose events (session
+  churn edge); snapshot text misses some label roles; mouse-wheel scroll
+  unimplemented.
+- **QA/e2e:** start `MIRAGE_DATA=G:\Mirage\.shots\agent-qa MIRAGE_UI=embedded
+target\debug\mirage.exe`, then from `G:\dev\ego-lite\package\ego-browser`:
+  `MIRAGE_DATA=G:\Mirage\.shots\agent-qa MIRAGE_AGENT=qa-agent
+   EGO_BROWSER_REAL_E2E_CLI=G:/Mirage/agent/mirage-browser.exe
+   EGO_BROWSER_REAL_E2E_FORCE=1 npm run e2e`
+  (`EGO_BROWSER_REAL_E2E_ONLY='["case name"]'` for subsets; the runner rebuilds
+  `dist/` — keep the `page-ledger.ts` env patch in that clone.)

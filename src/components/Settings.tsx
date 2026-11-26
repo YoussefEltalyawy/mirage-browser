@@ -12,7 +12,8 @@ import {
   state,
   vault,
 } from "../store";
-import { IconCamera, IconClose, IconGlobe, IconKey, IconMoon, IconPlus, IconPuzzle, IconSidebar, IconSun } from "./icons";
+import { IconBot, IconCamera, IconClose, IconGlobe, IconKey, IconMoon, IconPlus, IconPuzzle, IconSidebar, IconSun } from "./icons";
+import { AgentsSettings } from "./AgentsSettings";
 import { PasswordsSettings } from "./Passwords";
 
 const PRESETS = [262, 228, 200, 172, 152, 96, 46, 24, 0, 340, 300];
@@ -74,6 +75,10 @@ export default function SettingsPage() {
           <Show when={vault().items.length > 0}>
             <span class="st-badge">{vault().items.length}</span>
           </Show>
+        </button>
+        <button class="st-nav-item" classList={{ on: sec() === "agents" }} onClick={() => setSec("agents")}>
+          <IconBot />
+          <span>AI Agents</span>
         </button>
         <button class="st-nav-item" classList={{ on: sec() === "search" }} onClick={() => setSec("search")}>
           <IconGlobe />
@@ -436,6 +441,10 @@ export default function SettingsPage() {
 
           <Show when={sec() === "passwords"}>
             <PasswordsSettings onClose={close} />
+          </Show>
+
+          <Show when={sec() === "agents"}>
+            <AgentsSettings onClose={close} />
           </Show>
 
           <Show when={sec() === "search"}>
