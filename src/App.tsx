@@ -24,6 +24,7 @@ import TopBar from "./components/TopBar";
 import SettingsPage, { bindSettingsKeys } from "./components/Settings";
 import { AutofillPopover, PasswordPrompt, usePasswordEvents } from "./components/Passwords";
 import { RegionPicker, ToastHost, useBrowserActions } from "./components/Screenshot";
+import { AgentPrompts, AgentSurface, useAgentEvents, useAgentToasts } from "./components/AgentUi";
 
 export default function App() {
   const collapsed = () => state.sidebarCollapsed;
@@ -44,6 +45,8 @@ export default function App() {
   trackRegions(() => commandOpen() || installOpen() || regionPicking());
   useBrowserActions();
   usePasswordEvents();
+  useAgentEvents();
+  useAgentToasts();
   bindSettingsKeys();
 
   createEffect(() => {
@@ -83,6 +86,7 @@ export default function App() {
         >
           <SettingsPage />
         </Show>
+        <AgentSurface />
       </main>
       <TopBar />
       <div class="sidebar-wrap" data-overlay={peeking() ? "" : undefined}>
@@ -99,6 +103,7 @@ export default function App() {
       </Show>
       <AutofillPopover />
       <PasswordPrompt />
+      <AgentPrompts />
       <CommandBar />
       <InstallDialog />
       <RegionPicker />

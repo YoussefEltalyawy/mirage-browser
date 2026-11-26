@@ -22,11 +22,25 @@ export interface Tab {
   lastActive: number;
 }
 
+export interface AgentSpace {
+  /** Agent display name from the connection hello. */
+  agent: string;
+  /** "agent" | "agentDelegatedToUser" */
+  ownership: string;
+  reason: string | null;
+  /** setAgentTaskState progress text. */
+  status: string;
+}
+
 export interface Space {
   id: number;
   name: string;
   hue: number;
   active: number | null;
+  /** WebView2 profile for this space's tabs; absent/null = personal. */
+  profile?: string | null;
+  /** Set while an agent owns this space as a task space. */
+  agent?: AgentSpace | null;
 }
 
 export interface Closed {
@@ -137,7 +151,9 @@ export type Action =
   | { type: "toggleMute"; id?: number | null }
   | { type: "copyUrl" }
   | { type: "openPdf" }
-  | { type: "screenshot"; mode: "visible" | "full" | "region" };
+  | { type: "screenshot"; mode: "visible" | "full" | "region" }
+  | { type: "agentTakeOver"; id: number }
+  | { type: "agentHandOff"; id: number; reason: string };
 
 /** Messages from the host, keyed by `kind`. */
 export interface HostMessages {
@@ -162,6 +178,8 @@ export interface HostMessages {
   pwGenerated: { password: string };
   pwImported: { count: number };
   pwExported: { path: string };
+  agentPrompt: { id: number; agent: string; task: string };
+  agentHighlight: { space: number; x: number; y: number };
 }
 
 type Kind = keyof HostMessages;

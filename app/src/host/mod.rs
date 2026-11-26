@@ -189,6 +189,8 @@ pub struct Host {
     /// (token, extension id) of a popup whose controller is still being created.
     pub popup_pending: Option<(u64, String)>,
     pub popup_seq: u64,
+    /// Agent bridge state (named-pipe connections, CDP sessions, approvals).
+    pub agent: crate::agent::AgentState,
     timers: HashMap<usize, Job>,
     next_timer: usize,
     pub sweep: (u64, u64),
@@ -241,6 +243,7 @@ impl Host {
                 popup: None,
                 popup_pending: None,
                 popup_seq: 0,
+                agent: crate::agent::AgentState::default(),
                 timers: HashMap::new(),
                 next_timer: FIRST_ONESHOT_TIMER,
                 sweep,
@@ -422,6 +425,17 @@ impl Host {
         self.apply_all(ui);
     }
 
+    /// Agent task-space tabs that aren't on screen keep the WebView2 "visible"
+    /// (timers, rAF, CDP screenshots keep working); only the DComp visual is detached.
+    pub fn bg_render(&self, id: TabId) -> bool {
+        self.state.tab(id).is_some_and(|t| {
+            self.state.space(t.space).is_some_and(|s| {
+                (s.agent.is_some() || s.profile.is_some())
+                    && !(t.space == self.state.current_space && s.active == Some(id))
+            })
+        })
+    }
+
     pub fn apply_all(&mut self, effects: Vec<Effect>) {
         let showing = effects.iter().any(|e| matches!(e, Effect::Show(_) | Effect::Create(..)));
         for e in effects {
@@ -440,6 +454,7 @@ impl Host {
                     v.set_rect(content, radius);
                     v.raise(&self.tabs_layer);
                     v.set_visible(true);
+                    v.set_gpu_hidden(&self.tabs_layer, false);
                     tabs::set_background(v, false);
                     v.fade_in(&self.dcomp, FADE_MS);
                     self.focus(Target::Tab(id));
@@ -447,14 +462,22 @@ impl Host {
                 self.sample_theme_color(id);
             }
             Effect::Hide(id) => {
+                let bg = self.bg_render(id);
                 if let Some(v) = self.views.get(&id) {
-                    tabs::set_background(v, true);
+                    if !bg {
+                        tabs::set_background(v, true);
+                    }
                 }
                 // Let the incoming page fade in over this one before hiding it.
                 let hide = move |h: &mut Host| {
                     if h.state.active() != Some(id) || h.fullscreen.is_some() {
+                        let bg = h.bg_render(id);
                         if let Some(v) = h.views.get_mut(&id) {
-                            v.set_visible(false);
+                            if bg {
+                                v.set_gpu_hidden(&h.tabs_layer, true);
+                            } else {
+                                v.set_visible(false);
+                            }
                         }
                         h.commit();
                     }

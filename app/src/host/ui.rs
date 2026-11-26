@@ -149,6 +149,11 @@ impl Host {
                 }
             }
             Some("extension") => self.on_extension_message(&msg),
+            Some("agentPromptResult") => {
+                if let (Some(id), Some(allow)) = (msg["id"].as_u64(), msg["allow"].as_bool()) {
+                    crate::agent::approval_result(self, id, allow);
+                }
+            }
             Some("password") => self.on_password_ui_message(&msg),
             Some("screenshot") => match msg["op"].as_str() {
                 Some("pickDir") => self.pick_screenshot_dir(),

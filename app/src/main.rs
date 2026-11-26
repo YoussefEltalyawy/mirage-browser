@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
+mod agents;
 mod ext;
 mod host;
 mod omnibox;
@@ -69,6 +71,7 @@ fn main() {
         };
         h.on_resize();
         h.start();
+        agent::start();
         let initial = args();
         host::install(h);
         if !initial.is_empty() {

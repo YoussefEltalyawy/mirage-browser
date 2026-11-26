@@ -1,0 +1,9 @@
+Vendored from https://github.com/citrolabs/ego-lite
+commit: f499162d1b911ba9b320ed31b741dba7ebc2e4d6
+package: package/ego-browser
+built with: npm ci && npm run build (see agent/vendor-sdk.mjs)
+
+Local patches applied after vendoring (re-apply in vendor-sdk.mjs):
+- runtimeInstanceId(): honor MIRAGE_EGO_INSTANCE_ID env var so the page
+  ledger scopes to the Mirage instance (host hello reply) instead of
+  process.ppid, which changes for every CLI invocation under the launcher.

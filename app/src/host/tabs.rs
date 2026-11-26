@@ -39,7 +39,13 @@ impl Host {
             return;
         };
         self.creating.insert(id, url);
-        let res = view::create(&env, self.hwnd, None, move |res| {
+        // Tabs inherit their Space's WebView2 profile (None = personal).
+        let profile = self
+            .state
+            .tab(id)
+            .and_then(|t| self.state.space(t.space))
+            .and_then(|s| s.profile.clone());
+        let res = view::create(&env, self.hwnd, profile.as_deref(), move |res| {
             defer(move |h| match res {
                 Ok(comp) => h.tab_created(id, comp),
                 Err(e) => {
@@ -75,9 +81,25 @@ impl Host {
         if let Err(e) = configure(&v, id) {
             eprintln!("[mirage] tab {id} configure failed: {e}");
         }
+        // Agent-profile tabs: emulate JS dialogs and downloads over CDP.
+        let agent_tab = self
+            .state
+            .tab(id)
+            .and_then(|t| self.state.space(t.space))
+            .is_some_and(|s| s.profile.is_some());
+        if agent_tab {
+            crate::agent::cdp::wire_agent_webview(&v.core, id);
+        }
         let visible = self.state.active() == Some(id);
         v.set_rect(self.content_rect(), self.radius());
-        v.set_visible(visible);
+        if !visible && self.bg_render(id) {
+            // Off-screen agent tab: keep the WebView2 visible so the page keeps
+            // running; only detach the DComp visual.
+            v.set_visible(true);
+            v.set_gpu_hidden(&self.tabs_layer, true);
+        } else {
+            v.set_visible(visible);
+        }
         if visible {
             v.fade_in(&self.dcomp, super::FADE_MS);
         }
@@ -107,6 +129,7 @@ impl Host {
         if visible {
             self.focus(Target::Tab(id));
         }
+        crate::agent::cdp::tab_created(self, id);
         self.commit();
     }
 
@@ -128,6 +151,7 @@ impl Host {
     pub fn update_tab(&mut self, id: TabId, f: impl FnOnce(&mut crate::state::Tab) -> bool) {
         let changed = self.state.tab_mut(id).is_some_and(f);
         if changed {
+            crate::agent::cdp::tab_changed(self, id);
             self.emit_tab(id);
             self.writer.save(&self.state);
         }

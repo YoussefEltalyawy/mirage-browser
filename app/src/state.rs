@@ -73,6 +73,26 @@ pub struct Tab {
     pub opener: Option<TabId>,
 }
 
+/// Agent ownership of a task space (the ego bindings contract).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AgentSpace {
+    /// Agent display name from the connection hello.
+    pub agent: String,
+    /// "agent" | "agentDelegatedToUser"
+    pub ownership: String,
+    /// Reason key while delegated (e.g. "manual_takeover").
+    pub reason: Option<String>,
+    /// User-visible progress text (setAgentTaskState).
+    pub status: String,
+}
+
+impl Default for AgentSpace {
+    fn default() -> Self {
+        Self { agent: String::new(), ownership: "agent".into(), reason: None, status: String::new() }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Space {
@@ -81,6 +101,12 @@ pub struct Space {
     pub hue: u16,
     #[serde(default)]
     pub active: Option<TabId>,
+    /// WebView2 profile name for this space's tabs; None = the personal profile.
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// Set while an agent owns this space as a task space; None = user space.
+    #[serde(default)]
+    pub agent: Option<AgentSpace>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -162,7 +188,7 @@ impl Default for Settings {
 impl Default for State {
     fn default() -> Self {
         Self {
-            spaces: vec![Space { id: 1, name: "Personal".into(), hue: HUES[0], active: None }],
+            spaces: vec![Space { id: 1, name: "Personal".into(), hue: HUES[0], active: None, profile: None, agent: None }],
             current_space: 1,
             tabs: Vec::new(),
             next_id: 2,
@@ -216,6 +242,27 @@ pub enum Action {
     Screenshot { mode: String },
     /// Hibernation pass (sent by a timer): suspend, then discard, idle background tabs.
     Sweep { now: u64, suspend_after: u64, discard_after: u64 },
+    // ---- agent task spaces (ego bindings) ----
+    /// createTaskSpace: a new agent-owned Space. Never switches `current_space`.
+    AgentNewSpace { agent: String, name: String, profile: Option<String> },
+    /// claimTaskSpace: a user Space becomes agent-owned (id, tabs and profile kept).
+    AgentClaimSpace { agent: String, id: SpaceId, name: Option<String> },
+    /// completeTaskSpace: agent ownership ends; the Space stays, now user-owned.
+    AgentCompleteSpace { id: SpaceId },
+    /// closeTaskSpace: remove the Space and its tabs.
+    AgentCloseSpace { id: SpaceId },
+    /// handOffTaskSpace / user takeover request: control goes to the user.
+    AgentHandOff { id: SpaceId, reason: String },
+    /// takeOverTaskSpace / give-back: control returns to the agent.
+    AgentTakeOver { id: SpaceId },
+    /// setAgentTaskState progress text.
+    AgentSetStatus { id: SpaceId, status: String },
+    /// Agent opens a tab in a space without touching `current_space`.
+    AgentNewTab { space: SpaceId, url: String },
+    /// Agent activates a tab inside its space (never switches `current_space`).
+    AgentActivateTab { space: SpaceId, id: TabId },
+    /// Agent closes a tab inside its space.
+    AgentCloseTab { id: TabId },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -314,6 +361,18 @@ impl State {
 
     fn space_mut(&mut self, id: SpaceId) -> Option<&mut Space> {
         self.spaces.iter_mut().find(|s| s.id == id)
+    }
+
+    pub fn space(&self, id: SpaceId) -> Option<&Space> {
+        self.spaces.iter().find(|s| s.id == id)
+    }
+
+    /// Whether two spaces share a WebView2 profile (tabs may only move between them).
+    fn same_profile(&self, a: SpaceId, b: SpaceId) -> bool {
+        match (self.space(a), self.space(b)) {
+            (Some(x), Some(y)) => x.profile == y.profile,
+            _ => false,
+        }
     }
 
     /// The active tab of the current space.
@@ -432,9 +491,20 @@ impl State {
 
     /// A page or extension opened a new window: it becomes a tab right after its opener (in the
     /// opener's space). The host adopts the returned Create effect as the new window's webview.
+    /// Popups of agent task spaces join that space without switching the user's `current_space`.
     pub fn open_popup(&mut self, opener: Option<TabId>, url: &str) -> (TabId, Vec<Effect>) {
         let mut fx = Vec::new();
-        if let Some(space) = opener.and_then(|o| self.tab(o)).map(|t| t.space) {
+        let opener_space = opener.and_then(|o| self.tab(o)).map(|t| t.space);
+        if let Some(space) = opener_space {
+            if self.space(space).is_some_and(|s| s.agent.is_some()) {
+                let url = Url::parse(url).unwrap_or_else(|_| Url::parse("about:blank").expect("valid"));
+                self.agent_open(space, url, &mut fx);
+                let id = self.space(space).and_then(|s| s.active).expect("agent_open activates");
+                if let Some(t) = self.tab_mut(id) {
+                    t.opener = opener;
+                }
+                return (id, fx);
+            }
             if space != self.current_space {
                 self.hide_active(&mut fx);
                 self.current_space = space;
@@ -569,7 +639,11 @@ impl State {
         }
         if tab.essential {
             tab.essential = false;
-            tab.space = self.current_space;
+            // A tab's webview keeps the profile of its home space; only re-home it
+            // into the current space when both share a profile.
+            if self.same_profile(tab.space, self.current_space) {
+                tab.space = self.current_space;
+            }
             for s in &mut self.spaces {
                 if s.id != tab.space && s.active == Some(id) {
                     s.active = None;
@@ -736,8 +810,11 @@ impl State {
                 }
             }
             Action::MoveToSpace { id, space } => {
+                // Tabs carry their space's WebView2 profile; never move across profiles.
+                let src = self.tab(id).map(|t| if t.essential { self.current_space } else { t.space });
                 let valid = self.spaces.iter().any(|s| s.id == space)
-                    && self.tab(id).is_some_and(|t| t.essential || t.space != space);
+                    && self.tab(id).is_some_and(|t| t.essential || t.space != space)
+                    && src.is_some_and(|s| self.same_profile(s, space));
                 if valid {
                     let old = self.tab(id).map(|t| if t.essential { self.current_space } else { t.space }).expect("exists");
                     let was_active = self.spaces.iter().any(|s| s.active == Some(id));
@@ -784,7 +861,7 @@ impl State {
                 let id = self.next_id();
                 let hue = HUES[self.spaces.len() % HUES.len()];
                 let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("Space {}", self.spaces.len() + 1));
-                self.spaces.push(Space { id, name, hue, active: None });
+                self.spaces.push(Space { id, name, hue, active: None, profile: None, agent: None });
                 self.switch_space(id, fx);
             }
             Action::SwitchSpace { id } => self.switch_space(id, fx),
@@ -805,13 +882,7 @@ impl State {
             }
             Action::DeleteSpace { id } => {
                 if self.spaces.len() > 1 && self.spaces.iter().any(|s| s.id == id) {
-                    if id == self.current_space {
-                        let other = self.spaces.iter().find(|s| s.id != id).expect("another space").id;
-                        self.switch_space(other, fx);
-                    }
-                    let ids: Vec<TabId> = self.tabs.iter().filter(|t| !t.essential && t.space == id).map(|t| t.id).collect();
-                    self.remove_tabs(&ids, fx);
-                    self.spaces.retain(|s| s.id != id);
+                    self.delete_space(id, fx);
                 }
             }
             Action::ToggleSidebar => {
@@ -862,7 +933,148 @@ impl State {
                     fx.push(Effect::Focus(id));
                 }
             }
+            Action::AgentNewSpace { agent, name, profile } => {
+                let id = self.next_id();
+                let hue = HUES[self.spaces.len() % HUES.len()];
+                // Agent task names come from the bindings contract and can be
+                // longer than the 40-char user-rename cap.
+                let name = name.trim().chars().take(200).collect::<String>();
+                self.spaces.push(Space {
+                    id,
+                    name: if name.is_empty() { format!("Space {}", self.spaces.len() + 1) } else { name },
+                    hue,
+                    active: None,
+                    profile,
+                    agent: Some(AgentSpace { agent, ..Default::default() }),
+                });
+            }
+            Action::AgentClaimSpace { agent, id, name } => {
+                if let Some(s) = self.space_mut(id) {
+                    match s.agent.as_mut() {
+                        Some(a) => {
+                            a.agent = agent;
+                            a.ownership = "agent".into();
+                            a.reason = None;
+                        }
+                        None => s.agent = Some(AgentSpace { agent, ..Default::default() }),
+                    }
+                    if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
+                        s.name = name.trim().chars().take(200).collect();
+                    }
+                }
+            }
+            Action::AgentCompleteSpace { id } => {
+                if let Some(s) = self.space_mut(id) {
+                    s.agent = None;
+                }
+            }
+            Action::AgentCloseSpace { id } => {
+                let agent_owned = self.space(id).is_some_and(|s| s.agent.is_some());
+                if agent_owned && self.spaces.len() > 1 {
+                    self.delete_space(id, fx);
+                }
+            }
+            Action::AgentHandOff { id, reason } => {
+                if let Some(a) = self.space_mut(id).and_then(|s| s.agent.as_mut()) {
+                    a.ownership = "agentDelegatedToUser".into();
+                    a.reason = Some(if reason.is_empty() { "manual_takeover".into() } else { reason });
+                }
+            }
+            Action::AgentTakeOver { id } => {
+                if let Some(a) = self.space_mut(id).and_then(|s| s.agent.as_mut()) {
+                    a.ownership = "agent".into();
+                    a.reason = None;
+                }
+            }
+            Action::AgentSetStatus { id, status } => {
+                if let Some(a) = self.space_mut(id).and_then(|s| s.agent.as_mut()) {
+                    a.status = status.trim().chars().take(200).collect();
+                }
+            }
+            Action::AgentNewTab { space, url } => {
+                let url = omnibox::resolve_with(&url, &self.settings.search);
+                self.agent_open(space, url, fx);
+            }
+            Action::AgentActivateTab { space, id } => {
+                let belongs = self.tab(id).is_some_and(|t| !t.essential && t.space == space);
+                if !belongs {
+                    return;
+                }
+                if space == self.current_space {
+                    self.activate(id, fx);
+                } else {
+                    self.set_active(space, Some(id));
+                }
+            }
+            Action::AgentCloseTab { id } => {
+                let Some((space, was_active)) = self
+                    .tab(id)
+                    .filter(|t| !t.essential)
+                    .map(|t| (t.space, self.space(t.space).is_some_and(|s| s.active == Some(id))))
+                else {
+                    return;
+                };
+                let next = was_active.then(|| self.neighbor(id)).flatten();
+                self.close(id, fx);
+                // close() only picks a neighbour for the visible space; agent spaces
+                // keep an active tab too so the space is never left blank.
+                if was_active && space != self.current_space {
+                    self.set_active(space, next);
+                }
+            }
         }
+    }
+
+    /// Opens a tab in `space` without switching `current_space`. When the space is
+    /// the visible one the new tab is shown; otherwise its webview is created hidden.
+    fn agent_open(&mut self, space: SpaceId, url: url::Url, fx: &mut Vec<Effect>) {
+        if !self.spaces.iter().any(|s| s.id == space) {
+            return;
+        }
+        let visible = space == self.current_space;
+        if visible {
+            self.hide_active(fx);
+        }
+        let id = self.next_id();
+        let at = self.section_index(space, false);
+        self.tabs.insert(
+            at,
+            Tab {
+                id,
+                space,
+                essential: false,
+                pinned: false,
+                pinned_url: None,
+                url: url.to_string(),
+                title: String::new(),
+                favicon: None,
+                theme_color: None,
+                loading: true,
+                can_go_back: false,
+                can_go_forward: false,
+                audible: false,
+                muted: false,
+                life: Life::Discarded,
+                last_active: now_ms(),
+                opener: None,
+            },
+        );
+        self.set_active(space, Some(id));
+        if let Some(t) = self.tab_mut(id) {
+            t.life = Life::Live;
+        }
+        fx.push(Effect::Create(id, url));
+    }
+
+    /// Removes a space and its non-essential tabs (shared by user delete and agent close).
+    fn delete_space(&mut self, id: SpaceId, fx: &mut Vec<Effect>) {
+        if id == self.current_space {
+            let other = self.spaces.iter().find(|s| s.id != id).expect("another space").id;
+            self.switch_space(other, fx);
+        }
+        let ids: Vec<TabId> = self.tabs.iter().filter(|t| !t.essential && t.space == id).map(|t| t.id).collect();
+        self.remove_tabs(&ids, fx);
+        self.spaces.retain(|s| s.id != id);
     }
 
     /// Hibernation tiers for background tabs (never the visible one, never one playing audio):
@@ -872,8 +1084,22 @@ impl State {
         let mut fx = Vec::new();
         let visible = self.active();
         let mut alive: Vec<(u64, TabId)> = Vec::new();
+        // Agent task spaces — and Spaces still on an agent profile after
+        // finish/complete — stay live: agents drive them while the user looks
+        // elsewhere, and kept tabs must retain their webviews (targetIds) for
+        // the SDK's cross-session page ledger.
+        let agent_spaces: Vec<SpaceId> = self
+            .spaces
+            .iter()
+            .filter(|s| s.agent.is_some() || s.profile.is_some())
+            .map(|s| s.id)
+            .collect();
         for t in &mut self.tabs {
             if Some(t.id) == visible || t.life == Life::Discarded || t.audible {
+                continue;
+            }
+            // Agent task spaces stay live: agents drive them while the user looks elsewhere.
+            if agent_spaces.contains(&t.space) {
                 continue;
             }
             let idle = now.saturating_sub(t.last_active);
@@ -1128,6 +1354,144 @@ mod tests {
         assert_eq!(closed, 2); // MAX_LIVE + 2 background tabs -> 2 over the cap
         let live = s.tabs.iter().filter(|t| t.life != Life::Discarded).count();
         assert_eq!(live, MAX_LIVE + 1); // + the visible tab
+    }
+
+    fn agent_space(s: &mut State, name: &str, profile: Option<&str>) -> SpaceId {
+        s.reduce(Action::AgentNewSpace {
+            agent: "qa-agent".into(),
+            name: name.into(),
+            profile: profile.map(str::to_string),
+        });
+        s.spaces.iter().find(|sp| sp.name == name).expect("agent space").id
+    }
+
+    #[test]
+    fn agent_space_create_complete_close_claim() {
+        let mut s = with(1); // space 1 personal, tab 2
+        let cur = s.current_space;
+        let id = agent_space(&mut s, "agent-run", Some("agent-qa"));
+        let sp = s.space(id).unwrap();
+        assert_eq!(sp.profile.as_deref(), Some("agent-qa"));
+        assert_eq!(sp.agent.as_ref().unwrap().ownership, "agent");
+        assert_eq!(s.current_space, cur, "agent space must not steal the user's space");
+        assert!(s.space_list(id).is_empty());
+
+        // claim a user space keeps id, tabs and profile (personal -> approval is bridge-side)
+        let claimed = agent_space(&mut s, "user-space", None);
+        // make it a plain user space first, then claim
+        s.space_mut(claimed).unwrap().agent = None;
+        s.reduce(Action::AgentNewTab { space: claimed, url: "https://a.com".into() });
+        let tab = s.space_list(claimed)[0];
+        s.reduce(Action::AgentClaimSpace { agent: "qa-agent".into(), id: claimed, name: Some("renamed".into()) });
+        let sp = s.space(claimed).unwrap();
+        assert_eq!(sp.name, "renamed");
+        assert!(sp.agent.is_some());
+        assert_eq!(sp.profile, None);
+        assert_eq!(s.tab(tab).unwrap().space, claimed, "claim keeps tabs");
+
+        // complete -> user-owned, profile kept
+        s.reduce(Action::AgentCompleteSpace { id: claimed });
+        assert!(s.space(claimed).unwrap().agent.is_none());
+        assert!(s.space(claimed).unwrap().profile.is_none());
+
+        // close removes the space and its tabs
+        s.reduce(Action::AgentClaimSpace { agent: "qa-agent".into(), id: claimed, name: None });
+        let fx = s.reduce(Action::AgentCloseSpace { id: claimed });
+        assert!(s.space(claimed).is_none());
+        assert!(s.tab(tab).is_none());
+        assert!(fx.iter().any(|e| matches!(e, Effect::Close(t) if *t == tab)));
+
+        // close on a user space is a no-op
+        assert!(s.reduce(Action::AgentCloseSpace { id: 1 }).is_empty());
+        assert!(s.space(1).is_some());
+        let _ = id;
+    }
+
+    #[test]
+    fn agent_tabs_stay_in_their_space_and_profile() {
+        let mut s = with(1); // personal space 1, tab 2 live? (Discarded until shown)
+        let cur = s.current_space;
+        let ag = agent_space(&mut s, "bot", Some("agent-bot"));
+        let fx = s.reduce(Action::AgentNewTab { space: ag, url: "https://bot.example".into() });
+        assert_eq!(s.current_space, cur);
+        let new_id = *s.space_list(ag).first().unwrap();
+        assert!(matches!(fx[..], [Effect::Create(i, _)] if i == new_id));
+        assert_eq!(s.space(ag).unwrap().active, Some(new_id));
+        assert_eq!(s.tab(new_id).unwrap().space, ag);
+        assert_eq!(s.space(ag).unwrap().profile.as_deref(), Some("agent-bot"));
+
+        // activating inside the agent space does not switch the user's space
+        s.reduce(Action::AgentNewTab { space: ag, url: "https://two.example".into() });
+        let two = *s.space_list(ag).first().unwrap();
+        let fx = s.reduce(Action::AgentActivateTab { space: ag, id: new_id });
+        assert!(fx.is_empty(), "background activation emits no show/hide");
+        assert_eq!(s.space(ag).unwrap().active, Some(new_id));
+        assert_eq!(s.current_space, cur);
+
+        // closing the active agent tab picks a neighbour in that space
+        s.reduce(Action::AgentCloseTab { id: new_id });
+        assert_eq!(s.space(ag).unwrap().active, Some(two));
+        assert!(s.tab(new_id).is_none());
+
+        // cannot activate a tab of another space through the agent action
+        assert!(s.reduce(Action::AgentActivateTab { space: ag, id: 2 }).is_empty());
+    }
+
+    #[test]
+    fn agent_ownership_transitions() {
+        let mut s = with(1);
+        let ag = agent_space(&mut s, "ctl", None);
+        s.reduce(Action::AgentHandOff { id: ag, reason: "manual_takeover".into() });
+        let a = s.space(ag).unwrap().agent.clone().unwrap();
+        assert_eq!(a.ownership, "agentDelegatedToUser");
+        assert_eq!(a.reason.as_deref(), Some("manual_takeover"));
+        s.reduce(Action::AgentTakeOver { id: ag });
+        let a = s.space(ag).unwrap().agent.clone().unwrap();
+        assert_eq!(a.ownership, "agent");
+        assert_eq!(a.reason, None);
+        s.reduce(Action::AgentSetStatus { id: ag, status: "  Waiting for checkout  ".into() });
+        assert_eq!(s.space(ag).unwrap().agent.as_ref().unwrap().status, "Waiting for checkout");
+        // user space has no agent block: transitions are no-ops
+        assert!(s.reduce(Action::AgentHandOff { id: 1, reason: String::new() }).is_empty());
+        assert!(s.reduce(Action::AgentTakeOver { id: 1 }).is_empty());
+        assert!(s.reduce(Action::AgentSetStatus { id: 1, status: "x".into() }).is_empty());
+    }
+
+    #[test]
+    fn tabs_cannot_move_across_profiles() {
+        let mut s = with(2); // space 1: [3, 2]
+        let ag = agent_space(&mut s, "iso", Some("agent-iso"));
+        s.reduce(Action::SwitchSpace { id: 1 });
+        // personal -> agent profile: blocked
+        assert!(s.reduce(Action::MoveToSpace { id: 3, space: ag }).is_empty());
+        assert_eq!(s.tab(3).unwrap().space, 1);
+        // agent -> personal: blocked the other way too
+        s.reduce(Action::AgentNewTab { space: ag, url: "https://iso.example".into() });
+        let iso_tab = *s.space_list(ag).first().unwrap();
+        s.reduce(Action::SwitchSpace { id: 1 });
+        assert!(s.reduce(Action::MoveToSpace { id: iso_tab, space: 1 }).is_empty());
+        assert_eq!(s.tab(iso_tab).unwrap().space, ag);
+        // same-profile move still works: two personal spaces
+        s.reduce(Action::NewSpace { name: Some("Also personal".into()) });
+        let other = s.current_space;
+        s.reduce(Action::SwitchSpace { id: 1 });
+        assert!(!s.reduce(Action::MoveToSpace { id: 3, space: other }).is_empty() || s.tab(3).unwrap().space == other);
+        assert_eq!(s.tab(3).unwrap().space, other);
+    }
+
+    #[test]
+    fn agent_space_tabs_are_exempt_from_hibernation() {
+        let mut s = with(3); // [4, 3, 2], active 4 in personal space
+        let ag = agent_space(&mut s, "live", Some("agent-live"));
+        s.reduce(Action::AgentNewTab { space: ag, url: "https://live.example".into() });
+        let at = *s.space_list(ag).first().unwrap();
+        let t0 = now_ms();
+        for t in &mut s.tabs {
+            t.last_active = t0;
+        }
+        let sweep = |s: &mut State, dt| s.reduce(Action::Sweep { now: t0 + dt, suspend_after: 100, discard_after: 1000 });
+        assert!(sweep(&mut s, 1500).iter().all(|e| !matches!(e, Effect::Close(i) | Effect::Suspend(i) if *i == at)));
+        assert_eq!(s.tab(at).unwrap().life, Life::Live, "agent tab stays live");
     }
 
     #[test]

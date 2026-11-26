@@ -91,7 +91,19 @@ export function SpaceHeader() {
         <div class="space-header" onContextMenu={(e) => openMenu(e, spaceMenu(s()))}>
           <Show
             when={renaming() === s().id}
-            fallback={<span class="space-name" onDblClick={() => setRenaming(s().id)}>{s().name}</span>}
+            fallback={
+              <>
+                <span class="space-name" onDblClick={() => setRenaming(s().id)}>{s().name}</span>
+                <Show when={s().agent}>
+                  {(a) => (
+                    <span class="agent-badge" classList={{ delegated: a().ownership === "agentDelegatedToUser" }}>
+                      {a().agent}
+                      <Show when={a().status}> · {a().status}</Show>
+                    </span>
+                  )}
+                </Show>
+              </>
+            }
           >
             <RenameInput space={s()} />
           </Show>
@@ -109,9 +121,9 @@ export function SpaceBar() {
         {(s, i) => (
           <button
             class="space-dot"
-            classList={{ active: s.id === state.currentSpace }}
+            classList={{ active: s.id === state.currentSpace, agent: !!s.agent }}
             style={{ "--h": s.hue }}
-            title={i() < 9 ? `${s.name}  (Ctrl+Shift+${i() + 1})` : s.name}
+            title={s.agent ? `${s.name} — ${s.agent.agent}${s.agent.status ? ` · ${s.agent.status}` : ""}${i() < 9 ? `  (Ctrl+Shift+${i() + 1})` : ""}` : i() < 9 ? `${s.name}  (Ctrl+Shift+${i() + 1})` : s.name}
             onClick={() => act({ type: "switchSpace", id: s.id })}
             onDblClick={() => startRename(s)}
             onContextMenu={(e) => openMenu(e, spaceMenu(s))}

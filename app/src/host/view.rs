@@ -17,6 +17,9 @@ pub struct View {
     /// Position in window client coordinates, physical pixels.
     pub rect: RECT,
     pub visible: bool,
+    /// The DComp visual is detached from the tree while the WebView2 stays
+    /// "visible" — background agent pages keep rendering without being seen.
+    gpu_hidden: bool,
 }
 
 /// Creates a composition controller asynchronously; `done` runs on the UI thread.
@@ -63,7 +66,7 @@ impl View {
                 ctl.cast::<ICoreWebView2Controller2>()?.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 0, R: 0, G: 0, B: 0 })?;
             }
             let core = ctl.CoreWebView2()?;
-            Ok(Self { ctl, comp, core, visual, clip, rect: RECT::default(), visible: true })
+            Ok(Self { ctl, comp, core, visual, clip, rect: RECT::default(), visible: true, gpu_hidden: false })
         }
     }
 
@@ -112,8 +115,24 @@ impl View {
         }
     }
 
+    /// Detaches (or re-attaches) the visual while the WebView2 keeps rendering.
+    /// Used for agent task-space tabs that run in the background.
+    pub fn set_gpu_hidden(&mut self, parent: &IDCompositionVisual2, hidden: bool) {
+        if self.gpu_hidden == hidden {
+            return;
+        }
+        self.gpu_hidden = hidden;
+        unsafe {
+            if hidden {
+                let _ = parent.RemoveVisual(&self.visual);
+            } else {
+                let _ = parent.AddVisual(&self.visual, false, None);
+            }
+        }
+    }
+
     pub fn contains(&self, x: i32, y: i32) -> bool {
-        self.visible && x >= self.rect.left && x < self.rect.right && y >= self.rect.top && y < self.rect.bottom
+        self.visible && !self.gpu_hidden && x >= self.rect.left && x < self.rect.right && y >= self.rect.top && y < self.rect.bottom
     }
 
     pub fn focus(&self) {
@@ -130,7 +149,8 @@ impl View {
     }
 
     /// Moves this view to the top of its parent's z-order.
-    pub fn raise(&self, parent: &IDCompositionVisual2) {
+    pub fn raise(&mut self, parent: &IDCompositionVisual2) {
+        self.gpu_hidden = false;
         unsafe {
             let _ = parent.RemoveVisual(&self.visual);
             let _ = parent.AddVisual(&self.visual, false, None);
