@@ -29,6 +29,10 @@ fn host_of(url: &str) -> Option<String> {
 
 impl Host {
     pub fn create_tab(&mut self, id: TabId, url: String) {
+        // Internal mirage:// pages render in the chrome UI, never in a webview.
+        if crate::state::is_internal_url(&url) {
+            return;
+        }
         let Some(env) = self.env.clone() else {
             // Environment not ready yet (very early restore): retry shortly.
             self.after(50, move |h| {
@@ -227,6 +231,8 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
         settings.SetAreHostObjectsAllowed(false)?;
         settings.SetIsWebMessageEnabled(false)?; // enabled per-navigation for the extension store only
         settings.SetAreDevToolsEnabled(true)?;
+        // Mirage renders its own error pages (no Edge branding).
+        let _ = settings.SetIsBuiltInErrorPageEnabled(false);
         if let Ok(s4) = settings.cast::<ICoreWebView2Settings4>() {
             // Mirage provides its own DPAPI-encrypted password manager & autofill UI.
             let _ = s4.SetIsPasswordAutosaveEnabled(false);
@@ -244,6 +250,10 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
             core4.add_DownloadStarting(
                 &DownloadStartingEventHandler::create(Box::new(move |_, args| {
                     let Some(args) = args else { return Ok(()) };
+                    // Suppress WebView2's built-in download UI synchronously:
+                    // both the manager and the agent CDP path require it, and a
+                    // late SetHandled can race the default dialog open.
+                    let _ = args.SetHandled(true);
                     // GetDeferral must be taken during the event callback.
                     let deferral = args.GetDeferral().ok();
                     defer(move |h| h.download_starting(id, args, deferral));
@@ -318,6 +328,70 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
             &mut token,
         )?;
 
+        // Strip Edge-branded entries from the right-click menu.
+        if let Ok(core11) = core.cast::<ICoreWebView2_11>() {
+            core11.add_ContextMenuRequested(
+                &ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let items = args.MenuItems()?;
+                    let mut count = 0u32;
+                    items.Count(&mut count)?;
+                    const EDGE: &[&str] = &[
+                        "share", "webCapture", "webSelect", "readAloud", "openLinkInSidePane",
+                        "searchInSidePane", "sidebarSearch", "collections", "sendTabToSelf",
+                        "translate", "createQrCode", "smartActions", "moreActions", "edge",
+                        "edgeSelection", "miniMenu", "sidebar",
+                    ];
+                    // Pass 1: mark Edge entries for removal.
+                    let mut remove = vec![false; count as usize];
+                    for i in 0..count {
+                        if let Ok(item) = items.GetValueAtIndex(i) {
+                            let mut p = PWSTR::null();
+                            if item.Name(&mut p).is_ok() {
+                                let name = take(p);
+                                if EDGE.iter().any(|e| name.eq_ignore_ascii_case(e)) {
+                                    remove[i as usize] = true;
+                                }
+                            }
+                        }
+                    }
+                    // Pass 2: separators left leading, trailing, or doubled.
+                    let kind_of = |i: u32| -> i32 {
+                        items
+                            .GetValueAtIndex(i)
+                            .ok()
+                            .and_then(|it| {
+                                let mut k = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND(0);
+                                it.Kind(&mut k).ok().map(|_| k.0)
+                            })
+                            .unwrap_or(-1)
+                    };
+                    let sep = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR.0;
+                    let visible: Vec<u32> = (0..count).filter(|i| !remove[*i as usize]).collect();
+                    let mut sep_run = true; // leading position counts as a run start
+                    for (vi, &i) in visible.iter().enumerate() {
+                        if kind_of(i) == sep {
+                            let last = vi == visible.len() - 1;
+                            if sep_run || last {
+                                remove[i as usize] = true;
+                            }
+                            sep_run = true;
+                        } else {
+                            sep_run = false;
+                        }
+                    }
+                    // Remove in reverse so indices stay valid.
+                    for i in (0..count).rev() {
+                        if remove[i as usize] {
+                            let _ = items.RemoveValueAtIndex(i);
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
+
         v.comp.add_CursorChanged(
             &CursorChangedEventHandler::create(Box::new(move |_, _| {
                 defer(move |h| h.cursor_changed(Target::Tab(id)));
@@ -341,11 +415,41 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
         )?;
 
         core.add_NavigationCompleted(
-            &NavigationCompletedEventHandler::create(Box::new(move |wv, _| {
-                if let Some(wv) = wv {
+            &NavigationCompletedEventHandler::create(Box::new(move |wv, args| {
+                let (Some(wv), Some(args)) = (wv, args) else { return Ok(()) };
+                let mut success = BOOL(0);
+                args.IsSuccess(&mut success)?;
+                let mut status = COREWEBVIEW2_WEB_ERROR_STATUS(0);
+                let _ = args.WebErrorStatus(&mut status);
+                if success.as_bool() {
                     sample_core(&wv, id);
+                } else if let Some((title, msg)) = super::errorpage::describe(status) {
+                    // Main-frame failure: keep the failed URL in the tab and show
+                    // Mirage's own error page instead of Edge's.
+                    let mut p = PWSTR::null();
+                    let mut src = String::new();
+                    if wv.Source(&mut p).is_ok() {
+                        src = take(p);
+                    }
+                    defer(move |h| {
+                        let failed = if src.is_empty() || src == "about:blank" {
+                            h.state.tab(id).map(|t| t.url.clone()).unwrap_or_default()
+                        } else {
+                            src.clone()
+                        };
+                        let setting = h.state.settings.theme.clone();
+                        let theme = if setting == "dark" { "dark" } else if setting == "light" { "light" } else { "system" };
+                        h.tab_errors.insert(id, failed.clone());
+                        if let Some(v) = h.views.get(&id) {
+                            let html = super::errorpage::render(&failed, status, title, msg, theme);
+                            let _ = v.core.NavigateToString(&HSTRING::from(html));
+                        }
+                        h.update_tab(id, |t| t.loading && { t.loading = false; true });
+                    });
+                    return Ok(());
                 }
                 defer(move |h| {
+                    h.tab_errors.remove(&id);
                     h.update_tab(id, |t| t.loading && { t.loading = false; true });
                     h.after(450, move |h| h.sample_theme_color(id));
                     h.after(1500, move |h| h.sample_theme_color(id));
@@ -365,6 +469,11 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 if !url.is_empty() {
                     sample_core(&wv, id);
                     defer(move |h| {
+                        // While the error page is up the webview sits on about:blank;
+                        // the failed URL must stay in the tab so reload/omnibox keep it.
+                        if h.tab_errors.contains_key(&id) && (url == "about:blank" || url.is_empty()) {
+                            return;
+                        }
                         let host_changed = h.state.tab(id).is_some_and(|t| host_of(&t.url) != host_of(&url));
                         h.update_tab(id, |t| {
                             if host_changed {

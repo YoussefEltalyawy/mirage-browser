@@ -6,6 +6,7 @@
 //! directly: they `defer` a job that runs from the message loop with exclusive access.
 
 pub mod downloads_host;
+pub mod errorpage;
 pub mod input;
 pub mod passwords_host;
 pub mod pdf;
@@ -170,6 +171,10 @@ pub struct Host {
     pub ui: Option<View>,
     pub ui_ready: bool,
     pub views: HashMap<TabId, View>,
+    /// True while the download safety-net poll is scheduled.
+    pub download_poll_armed: bool,
+    /// Tab -> failed URL while the Mirage error page is showing.
+    pub tab_errors: HashMap<TabId, String>,
     /// Tabs whose controller is being created (Create effect issued, not finished).
     pub creating: HashMap<TabId, String>,
     /// New-window requests waiting for their tab's controller (window.open / tabs.create).
@@ -244,6 +249,8 @@ impl Host {
                 ui: None,
                 ui_ready: false,
                 views: HashMap::new(),
+            tab_errors: HashMap::new(),
+            download_poll_armed: false,
                 creating: HashMap::new(),
                 adopt: HashMap::new(),
                 pdf_fetches: HashMap::new(),
@@ -472,7 +479,11 @@ impl Host {
 
     fn apply(&mut self, effect: Effect, crossfade: bool) {
         match effect {
-            Effect::Create(id, url) => self.create_tab(id, url.to_string()),
+            Effect::Create(id, url) => {
+                if !crate::state::is_internal_url(url.as_str()) {
+                    self.create_tab(id, url.to_string());
+                }
+            }
             Effect::Show(id) => {
                 let content = self.content_rect();
                 let radius = self.radius();
@@ -535,7 +546,9 @@ impl Host {
                 }
             }
             Effect::Navigate(id, url) => {
-                if let Some(v) = self.views.get(&id) {
+                if crate::state::is_internal_url(url.as_str()) {
+                    // Internal pages never live in a webview; nothing to do.
+                } else if let Some(v) = self.views.get(&id) {
                     unsafe {
                         let _ = v.core.Navigate(&windows::core::HSTRING::from(url.as_str()));
                     }
@@ -545,6 +558,18 @@ impl Host {
                 }
             }
             Effect::Nav(id, nav) => {
+                // On an error page Reload must retry the failed URL: the
+                // webview itself sits on about:blank.
+                if nav == Nav::Reload {
+                    if let Some(failed) = self.tab_errors.get(&id).cloned() {
+                        if let Some(v) = self.views.get(&id) {
+                            unsafe {
+                                let _ = v.core.Navigate(&windows::core::HSTRING::from(failed));
+                            }
+                        }
+                        return;
+                    }
+                }
                 if let Some(v) = self.views.get(&id) {
                     unsafe {
                         let _ = match nav {
@@ -557,6 +582,7 @@ impl Host {
                 }
             }
             Effect::Focus(id) => self.focus(Target::Tab(id)),
+            Effect::FocusUi => self.focus(Target::Ui),
             Effect::Suspend(id) => {
                 if let Some(v) = self.views.get(&id) {
                     tabs::try_suspend(v);

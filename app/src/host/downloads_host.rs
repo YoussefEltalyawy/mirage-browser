@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{BytesReceivedChangedEventHandler, EstimatedEndTimeChangedEventHandler, StateChangedEventHandler};
-use windows::core::{w, HSTRING, PCWSTR, PWSTR};
+use windows::core::{w, HSTRING, Interface, PCWSTR, PWSTR, BOOL};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::*;
@@ -149,8 +149,18 @@ impl Host {
         }
         let Some(t) = self.state.tab(tab) else { return };
         let space = t.space;
+        if let Some(v) = self.views.get(&tab) {
+            unsafe {
+                if let Ok(w9) = v.core.cast::<ICoreWebView2_9>() {
+                    let mut open = BOOL(0);
+                    if w9.IsDefaultDownloadDialogOpen(&mut open).is_ok() && open.as_bool() {
+                        let _ = w9.CloseDefaultDownloadDialog();
+                    }
+                }
+            }
+        }
         let profile = self.state.space(space).and_then(|s| s.profile.clone());
-        // Suppress WebView2's default download UI; the manager owns it now.
+        // SetHandled was already applied synchronously in the event callback.
         unsafe {
             let _ = args.SetHandled(true);
         }
@@ -192,7 +202,11 @@ impl Host {
             let Some(path) = target else { return };
             let hr = args.SetResultFilePath(&HSTRING::from(path.as_os_str()));
             let _ = hr;
-            if let Some(d) = &deferral { let _ = d.Complete(); }
+            // Release the download before subscribing: subscribing to the operation's
+            // events while the deferral is still open leaves the operation wedged
+            // IN_PROGRESS forever (observed live: file fully written, State()=0, no
+            // events). The re-arming poll below folds in fast completions instead.
+            if let Some(dfr) = &deferral { let _ = dfr.Complete(); }
 
             // Chromium auto-retries failed downloads; collapse a retry of the
             // same URL into the previous entry instead of stacking rows.
@@ -277,13 +291,49 @@ impl Host {
                 }
             }
             self.downloads.insert(0, d);
-            self.download_ops.insert(id, op);
+            self.download_ops.insert(id, op.clone());
             self.download_emit_at.remove(&id);
             self.emit_downloads();
             downloads::save(&self.downloads);
             if self.state.settings.download_open_panel {
                 self.send(json!({ "kind": "ui-action", "name": "downloads-panel" }));
             }
+
+            // It may already be done (tiny files): fold that in right away.
+            self.download_state_changed(id, &op);
+            // Safety net: poll while anything is in progress. If the WV2
+            // events fire this is redundant; if they don't (observed on some
+            // runtimes when subscribed before the deferral completes) the poll
+            // still drives every download to completion.
+            self.arm_download_poll();
+        }
+    }
+
+    /// Re-arming poll: while any download is in progress, refresh it from the
+    /// operation objects directly and schedule the next pass.
+    fn arm_download_poll(&mut self) {
+        if self.download_poll_armed {
+            return;
+        }
+        self.download_poll_armed = true;
+        self.after(500, |h| h.download_poll());
+    }
+
+    fn download_poll(&mut self) {
+        self.download_poll_armed = false;
+        let active: Vec<u64> = self
+            .downloads
+            .iter()
+            .filter(|d| d.state == DlState::InProgress || d.state == DlState::Paused)
+            .map(|d| d.id)
+            .collect();
+        for id in active {
+            if let Some(op) = self.download_ops.get(&id).cloned() {
+                self.download_state_changed(id, &op);
+            }
+        }
+        if self.downloads.iter().any(|d| d.state == DlState::InProgress) {
+            self.arm_download_poll();
         }
     }
 
@@ -348,6 +398,13 @@ impl Host {
                     };
                 }
                 _ => {}
+            }
+            // WV2 quirk: when the download finishes while the deferral is still
+            // open (tiny files), the operation's state machine can wedge at
+            // IN_PROGRESS even though every byte arrived. Fold byte-completion in.
+            if d.state == DlState::InProgress && d.total > 0 && d.received >= d.total {
+                d.state = DlState::Completed;
+                d.reason.clear();
             }
             let terminal = d.state.terminal();
             self.refresh_download(id, true);

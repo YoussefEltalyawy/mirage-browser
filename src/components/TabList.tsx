@@ -2,7 +2,7 @@ import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { act, type Tab } from "../ipc";
 import { essentialTabs, pinnedTabs, setSettingsOpen, settingsOpen, state, todayTabs, currentSpace, stateHooks } from "../store";
 import { collapse, flipper } from "../motion";
-import { IconClose, IconGlobe, IconMuted, IconPlus, IconSpeaker } from "./icons";
+import { IconClose, IconDownload, IconGear, IconGlobe, IconMuted, IconPlus, IconSpeaker } from "./icons";
 import { openMenu, type MenuItem } from "./Menu";
 
 function tabTitle(t: Tab): string {
@@ -25,6 +25,10 @@ function tabMenu(t: Tab): MenuItem[] {
     },
     { label: t.pinned ? "Unpin" : "Pin to space", hint: "Ctrl+D", onSelect: () => act({ type: "togglePin", id: t.id }) },
     { label: "Duplicate", onSelect: () => act({ type: "duplicate", id: t.id }) },
+    {
+      label: t.keepAwake ? "Allow sleep" : "Keep awake",
+      onSelect: () => act({ type: "toggleKeepAwake", id: t.id }),
+    },
     ...(persistent && t.pinnedUrl && t.pinnedUrl !== t.url
       ? [{ label: "Back to pinned URL", onSelect: () => act({ type: "resetPinned", id: t.id }) }]
       : []),
@@ -274,8 +278,13 @@ export function EssentialGrid() {
                   onContextMenu={(e) => openMenu(e, tabMenu(tab))}
                 >
                   <span class="tab-icon essential-icon" classList={{ spinning: tab.loading, popped: !tab.loading }}>
-                    <Show when={tab.favicon} fallback={<IconGlobe />}>
-                      <img src={tab.favicon!} alt="" width="18" height="18" draggable={false} />
+                    <Show
+                      when={!tab.url.startsWith("mirage://")}
+                      fallback={<Show when={tab.url.startsWith("mirage://downloads")} fallback={<IconGear />}><IconDownload /></Show>}
+                    >
+                      <Show when={tab.favicon} fallback={<IconGlobe />}>
+                        <img src={tab.favicon!} alt="" width="18" height="18" draggable={false} />
+                      </Show>
                     </Show>
                   </span>
                   <Show when={tab.audible || tab.muted}>
@@ -333,8 +342,13 @@ function TabRow(p: { tab: Tab }) {
       onContextMenu={(e) => openMenu(e, tabMenu(p.tab))}
     >
       <span class="tab-icon" classList={{ spinning: p.tab.loading, popped: !p.tab.loading }}>
-        <Show when={p.tab.favicon} fallback={<IconGlobe />}>
-          <img src={p.tab.favicon!} alt="" width="16" height="16" draggable={false} />
+        <Show
+          when={!p.tab.url.startsWith("mirage://")}
+          fallback={<Show when={p.tab.url.startsWith("mirage://downloads")} fallback={<IconGear />}><IconDownload /></Show>}
+        >
+          <Show when={p.tab.favicon} fallback={<IconGlobe />}>
+            <img src={p.tab.favicon!} alt="" width="16" height="16" draggable={false} />
+          </Show>
         </Show>
       </span>
       <span class="tab-title">{tabTitle(p.tab)}</span>

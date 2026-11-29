@@ -142,3 +142,29 @@ export const IconMirage = () => (
     <rect x="1.5" y="1.5" width="15" height="15" rx="3.6" stroke-width="1.3" />
   </svg>
 );
+
+/* File-kind glyphs for downloads (monochrome, 18px usage). */
+export const IconFileGeneric = () => (
+  <Svg size={18}><path d="M4 1.75h5.5L13 5.25v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-11.5a1 1 0 0 1 1-1z" /><path d="M9.5 1.75v3.5H13" /></Svg>
+);
+export const IconFileImage = () => (
+  <Svg size={18}><rect x="2.5" y="3" width="11" height="10" rx="1.5" /><circle cx="5.9" cy="6.4" r="1.1" /><path d="M3 11.5l3.2-3 2.3 2.1 2.5-2.4 2.5 2.3" /></Svg>
+);
+export const IconFileVideo = () => (
+  <Svg size={18}><rect x="2.5" y="3.5" width="11" height="9" rx="1.5" /><path d="M6.8 6.2l3.7 1.8-3.7 1.8z" fill="currentColor" stroke="none" /></Svg>
+);
+export const IconFileAudio = () => (
+  <Svg size={18}><path d="M5.5 11.5V5l6-1.2v6.4" /><circle cx="4" cy="11.7" r="1.7" /><circle cx="10" cy="10.4" r="1.7" /></Svg>
+);
+export const IconFileArchive = () => (
+  <Svg size={18}><rect x="3" y="2" width="10" height="12" rx="1.5" /><path d="M8 2v1.2M8 4.4v1.2M8 6.8v1.2" /><rect x="7" y="9.2" width="2" height="2.6" rx="0.6" /></Svg>
+);
+export const IconFileDoc = () => (
+  <Svg size={18}><path d="M4 1.75h5.5L13 5.25v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-11.5a1 1 0 0 1 1-1z" /><path d="M9.5 1.75v3.5H13" /><path d="M5.5 8.5h5M5.5 10.7h5" /></Svg>
+);
+export const IconFilePdf = () => (
+  <Svg size={18}><path d="M4 1.75h5.5L13 5.25v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-11.5a1 1 0 0 1 1-1z" /><path d="M9.5 1.75v3.5H13" /><path d="M5.4 11.6c.8-2 2.5-3 4-3.4.4-.9.5-1.7 1-1.7.6 0 .4 1.1-.3 1.9.9-.1 1.7-.2 2 .3.2.6-1 1-2 .7-.8.6-1.6 1.3-2.4 1.1-.6.8-1.3 1.7-2 1.7-.6 0-.7-.7-.3-1.6z" stroke-width="0.9" /></Svg>
+);
+export const IconFileApp = () => (
+  <Svg size={18}><rect x="2.5" y="2.5" width="11" height="11" rx="2.5" /><path d="M5.5 8l2 2 3-3.5" /></Svg>
+);

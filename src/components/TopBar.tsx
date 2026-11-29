@@ -1,6 +1,8 @@
 import { createMemo, Show, type JSX } from "solid-js";
 import { act, type ScreenshotAction } from "../ipc";
-import { activeTab, dark, downloads, downloadsUnseen, isAdaptive, openSettings, overviewOpen, setDownloadsPanelOpen, setDownloadsUnseen, setOverviewOpen, settingsOpen, state } from "../store";
+import { activeTab, dark, downloads, downloadsUnseen, isAdaptive, openSettings, overviewOpen, setDownloadsPanelOpen, setDownloadsUnseen, setOverviewOpen, state,
+  isInternalTab,
+} from "../store";
 import { aggregateProgress, DownloadsPanel } from "./Downloads";
 import { IconCamera, IconDownload, IconGrid, IconSidebar } from "./icons";
 import { openMenuAt } from "./Menu";
@@ -54,7 +56,7 @@ export default function TopBar() {
   const agentSpaces = () => state.spaces.filter((s) => s.agent);
   const agentCount = () => agentSpaces().length;
   const delegatedSpace = () => agentSpaces().find((s) => s.agent?.ownership === "agentDelegatedToUser");
-  const adaptiveOn = () => isAdaptive() && !settingsOpen();
+  const adaptiveOn = () => isAdaptive() && !isInternalTab();
   const style = createMemo<JSX.CSSProperties | undefined>(() =>
     adaptiveOn() ? adaptiveVars(activeTab()?.themeColor, dark()) : undefined,
   );
@@ -91,18 +93,18 @@ export default function TopBar() {
             }}
           >
             <Show when={aggregateProgress() != null}>
-              <svg class="dl-ring" viewBox="0 0 20 20">
-                <circle class="dl-ring-bg" cx="10" cy="10" r="8.25" />
+              <svg class="dl-ring" viewBox="0 0 26 26">
+                <circle class="dl-ring-bg" cx="13" cy="13" r="11" />
                 <Show
                   when={(aggregateProgress() ?? 0) >= 0}
-                  fallback={<circle class="dl-ring-fg indeterminate" cx="10" cy="10" r="8.25" />}
+                  fallback={<circle class="dl-ring-fg indeterminate" cx="13" cy="13" r="11" />}
                 >
                   <circle
                     class="dl-ring-fg"
-                    cx="10"
-                    cy="10"
-                    r="8.25"
-                    stroke-dasharray={`${((aggregateProgress() ?? 0) * 51.8).toFixed(1)} 51.8`}
+                    cx="13"
+                    cy="13"
+                    r="11"
+                    stroke-dasharray={`${((aggregateProgress() ?? 0) * 69.1).toFixed(1)} 69.1`}
                   />
                 </Show>
               </svg>

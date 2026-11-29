@@ -41,7 +41,7 @@ fn take(p: PWSTR) -> String {
 }
 
 pub fn browser_args() -> String {
-    let mut args = String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection");
+    let mut args = String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msEdgeMiniMenu,msEdgeSidebarV2,msUndersideButton");
     if cfg!(debug_assertions) {
         if let Some(port) = std::env::var("MIRAGE_CDP_PORT").ok().filter(|p| p.parse::<u16>().is_ok()) {
             args.push_str(&format!(" --remote-debugging-port={port}"));

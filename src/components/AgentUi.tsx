@@ -119,7 +119,7 @@ export function AgentSurface() {
   return (
     <>
       {/* Transparent block: the agent owns the page while in control. */}
-      <Show when={working() || delegated()}>
+      <Show when={working()}>
         <div class="agent-block" data-overlay />
       </Show>
       <Show when={cur()}>

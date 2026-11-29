@@ -3,6 +3,7 @@ import App from "./App";
 import { send } from "./ipc";
 import { initStore } from "./store";
 import "./styles.css";
+import "./ui.css";
 
 document.addEventListener("contextmenu", (e) => {
   if (!(e.target instanceof HTMLInputElement)) e.preventDefault();

@@ -20,6 +20,7 @@ export interface Tab {
   muted: boolean;
   life: Life;
   lastActive: number;
+  keepAwake?: boolean;
 }
 
 export interface AgentSpace {
@@ -65,6 +66,7 @@ export interface Settings {
   downloadDir: string;
   downloadAsk: boolean;
   downloadOpenPanel: boolean;
+  reduceMotion: boolean;
 }
 
 export type DownloadState = "inProgress" | "paused" | "completed" | "canceled" | "failed" | "interrupted";
@@ -181,7 +183,9 @@ export type Action =
   | { type: "agentCompleteSpace"; id: number }
   | { type: "agentCloseSpace"; id: number }
   | { type: "spacesOverview" }
-  | { type: "downloadsPage" };
+  | { type: "downloadsPage" }
+  | { type: "openInternal"; url: string }
+  | { type: "toggleKeepAwake"; id?: number | null };
 
 /** Messages from the host, keyed by `kind`. */
 export interface HostMessages {
@@ -271,7 +275,7 @@ const tabs = demo
 const mockState: Snapshot = {
   spaces: [{ id: 1, name: "Personal", hue: 262, active: tabs[4]?.id ?? null }, ...(demo ? [{ id: 2, name: "Work", hue: 200, active: null }] : [])],
   currentSpace: 1, tabs, sidebarCollapsed: false, closed: [],
-  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true },
+  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false },
 };
 
 function mock(msg: { kind: string; [k: string]: unknown }) {

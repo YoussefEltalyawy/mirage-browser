@@ -4,7 +4,8 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { act, on, send } from "../ipc";
 import { overviewOpen, setOverviewOpen, state } from "../store";
-import { IconPlus } from "./icons";
+import { IconClose, IconPlus } from "./icons";
+import { Button, IconButton } from "./ui";
 
 const [thumbs, setThumbs] = createSignal<Record<string, string>>({});
 let refreshTimer: number | undefined;
@@ -40,89 +41,104 @@ export function useOverviewKeys() {
   onCleanup(() => window.removeEventListener("keydown", onKey, true));
 }
 
-function SpaceCard(p: { id: number }) {
+function SpaceCard(p: { id: number; index: number }) {
   const s = () => state.spaces.find((x) => x.id === p.id);
   const thumb = () => thumbs()[String(p.id)];
   const agent = () => s()?.agent;
-  const profileName = () => {
-    const sp = s();
-    if (!sp) return "";
-    if (!sp.profile) return "Personal";
-    // Profile id is agent-<slug>; the display name lives in the agents registry,
-    // which the host reports through the space's agent name for agent spaces.
-    return agent()?.agent ?? sp.profile.replace(/^agent-/, "");
+  const waiting = () => agent()?.ownership === "agentDelegatedToUser";
+  const tabCount = () => {
+    const n = state.tabs.filter((t) => t.space === p.id).length;
+    return `${n} tab${n === 1 ? "" : "s"}`;
+  };
+  const meta = () => {
+    const a = agent();
+    return a ? `${tabCount()} · ${a.agent}` : tabCount();
   };
   const open = () => {
     act({ type: "switchSpace", id: p.id });
     setOverviewOpen(false);
   };
   return (
-    <button class="ov-card" classList={{ current: s()?.id === state.currentSpace, agent: !!agent() }} style={{ "--hue": s()?.hue ?? 262 }} onClick={open}>
+    <button type="button" class="ov-card" classList={{ current: s()?.id === state.currentSpace }} style={{ "animation-delay": `${p.index * 16}ms` }} onClick={open}>
       <span class="ov-thumb">
-        <Show
-          when={thumb()}
-          fallback={
-            <span class="ov-thumb-fallback">
-              <span class="ov-thumb-letter">{s()?.name.trim().charAt(0).toUpperCase()}</span>
-            </span>
-          }
-        >
+        <Show when={thumb()} fallback={<span class="ov-initial">{s()?.name.trim().charAt(0).toUpperCase()}</span>}>
           <img src={thumb()} alt="" draggable={false} />
         </Show>
         <Show when={agent()}>
-          {(a) => (
-            <span class="ov-agent-pill" classList={{ delegated: a().ownership === "agentDelegatedToUser" }}>
-              {a().agent}
-              <Show when={a().status}> · {a().status}</Show>
-            </span>
-          )}
+          <span class="ov-agent-pill" classList={{ waiting: waiting() }}>
+            <span class="ov-agent-dot" />
+            {waiting() ? "needs you" : "working"}
+          </span>
         </Show>
       </span>
       <span class="ov-meta">
-        <span class="ov-name">{s()?.name}</span>
-        <span class="ov-profile">{profileName()}</span>
+        <div class="ov-name">{s()?.name}</div>
+        <div class="ov-sub">{meta()}</div>
       </span>
     </button>
   );
 }
 
 export default function SpacesOverview() {
+  const personal = () => state.spaces.filter((s) => !s.agent && !s.profile);
+  const agentSpaces = () => state.spaces.filter((s) => s.agent || s.profile);
+
+  // keep mounted through the 120ms exit fade
+  const [closing, setClosing] = createSignal(false);
+  const [render, setRender] = createSignal(false);
   createEffect(() => {
-    if (!overviewOpen()) {
-      clearInterval(refreshTimer);
-      refreshTimer = undefined;
-      return;
+    if (overviewOpen()) {
+      setRender(true);
+      setClosing(false);
+    } else if (render()) {
+      setClosing(true);
+      const t = setTimeout(() => {
+        setRender(false);
+        setClosing(false);
+      }, 130);
+      onCleanup(() => clearTimeout(t));
     }
+  });
+
+  // Refresh thumbnails periodically while open — agent spaces update live.
+  createEffect(() => {
+    if (!overviewOpen()) return;
     requestThumbs();
-    // Agent Spaces keep rendering in the background; refresh them ~1/s.
-    refreshTimer = window.setInterval(() => {
-      const agentIds = state.spaces.filter((s) => s.agent).map((s) => s.id);
-      if (agentIds.length) send({ kind: "thumbnails", spaces: agentIds });
-    }, 1000);
+    refreshTimer = window.setInterval(requestThumbs, 1000);
     onCleanup(() => clearInterval(refreshTimer));
   });
 
   return (
-    <Show when={overviewOpen()}>
-      <div class="spaces-overview" data-overlay>
-        <div class="ov-head">{state.spaces.length} Space{state.spaces.length === 1 ? "" : "s"}</div>
-        <div class="ov-grid">
-          <For each={state.spaces}>{(s) => <SpaceCard id={s.id} />}</For>
-          <button
-            class="ov-card ov-new"
-            title="New space"
-            onClick={() => {
-              act({ type: "newSpace" });
-              setOverviewOpen(false);
-            }}
-          >
-            <span class="ov-thumb ov-thumb-new">
-              <IconPlus />
-            </span>
-            <span class="ov-meta">
-              <span class="ov-name">New space</span>
-            </span>
-          </button>
+    <Show when={render()}>
+      <div class="spaces-overview" classList={{ closing: closing() }} data-overlay>
+        <div class="ov-col">
+          <div class="ov-head">
+            <h1 class="ov-title">Spaces</h1>
+            <Button
+              icon={<IconPlus />}
+              onClick={() => {
+                act({ type: "newSpace" });
+                setOverviewOpen(false);
+              }}
+            >
+              New space
+            </Button>
+            <IconButton title="Close (Esc)" onClick={() => setOverviewOpen(false)}>
+              <IconClose />
+            </IconButton>
+          </div>
+
+          <div class="ov-group-label">Personal</div>
+          <div class="ov-grid">
+            <For each={personal()}>{(sp, i) => <SpaceCard id={sp.id} index={i()} />}</For>
+          </div>
+
+          <Show when={agentSpaces().length > 0}>
+            <div class="ov-group-label">Agents</div>
+            <div class="ov-grid">
+              <For each={agentSpaces()}>{(sp, i) => <SpaceCard id={sp.id} index={i() + personal().length} />}</For>
+            </div>
+          </Show>
         </div>
       </div>
     </Show>

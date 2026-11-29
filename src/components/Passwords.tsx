@@ -22,11 +22,11 @@ import {
   IconKey,
   IconPlus,
   IconReload,
-  IconSearch,
   IconSparkle,
   IconTrash,
 } from "./icons";
 import { openMenuAt, type MenuItem } from "./Menu";
+import { Button, Group, IconButton, Row, SearchField, Slider, Switch, TextInput, useInlineConfirm } from "./ui";
 
 const [revealedMap, setRevealedMap] = createSignal<Record<number, string>>({});
 const [generatedPw, setGeneratedPw] = createSignal("");
@@ -323,8 +323,8 @@ export function OmniboxKeyButton() {
   );
 }
 
-/** Full-featured Passwords section inside Mirage Settings. */
-export function PasswordsSettings(p: { onClose: () => void }) {
+/** Full-featured Passwords section inside Mirage Settings (Ask-style rows). */
+export function PasswordsSettings() {
   const [query, setQuery] = createSignal("");
   const [adding, setAdding] = createSignal(false);
   const [editingId, setEditingId] = createSignal<number | null>(null);
@@ -332,6 +332,7 @@ export function PasswordsSettings(p: { onClose: () => void }) {
   const [username, setUsername] = createSignal("");
   const [password, setPassword] = createSignal("");
   const [showFormPw, setShowFormPw] = createSignal(false);
+  const delCf = useInlineConfirm();
 
   const [genLen, setGenLen] = createSignal(20);
   const [genSymbols, setGenSymbols] = createSignal(true);
@@ -375,8 +376,7 @@ export function PasswordsSettings(p: { onClose: () => void }) {
     editRevealCb = null;
   };
 
-  const submitForm = (e: Event) => {
-    e.preventDefault();
+  const submitForm = () => {
     if (!site().trim() || !password()) return;
     const editId = editingId();
     if (editId != null) {
@@ -401,292 +401,194 @@ export function PasswordsSettings(p: { onClose: () => void }) {
     }
   };
 
+  const overflowMenu = (e: MouseEvent) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    openMenuAt(r.right - 200, r.bottom + 6, [
+      { label: "Import CSV…", onSelect: () => passwordOp("importCsv") },
+      { label: "Export CSV…", disabled: vault().items.length === 0, onSelect: () => passwordOp("exportCsv") },
+    ]);
+  };
+
+  const strength = () => (genLen() >= 20 && genSymbols() ? "Very strong" : genLen() >= 14 ? "Strong" : "Weak");
+
   return (
     <>
-      <div class="st-header">
-        <div>
-          <h1 class="st-title">Passwords</h1>
-          <p class="st-desc">Encrypted on your device with Windows DPAPI. Plaintext never leaves your account.</p>
-        </div>
-        <div class="pw-header-btns">
-          <button class="btn" onClick={() => passwordOp("importCsv")}>Import CSV</button>
-          <Show when={vault().items.length > 0}>
-            <button class="btn" onClick={() => passwordOp("exportCsv")}>Export CSV</button>
-          </Show>
-          <button class="btn primary" onClick={startAdd}>
-            <IconPlus /> Add Password
-          </button>
-          <Show when={activeTab()}>
-            <button class="icon-btn" title="Close settings (Esc)" onClick={p.onClose}><IconClose /></button>
-          </Show>
-        </div>
-      </div>
-
-      <section class="st-card">
-        <div class="st-row-between">
-          <div>
-            <h2>Offer to Save Passwords</h2>
-            <p class="st-sub">Prompt to save or update credentials when you sign in to websites.</p>
-          </div>
-          <button
-            type="button"
-            class="pw-switch"
-            role="switch"
-            aria-checked={state.settings.savePasswords}
-            classList={{ on: state.settings.savePasswords }}
-            onClick={() => act({ type: "updateSettings", patch: { savePasswords: !state.settings.savePasswords } })}
-          >
-            <span class="pw-switch-knob" />
-          </button>
-        </div>
-      </section>
+      <Group>
+        <Row label="Offer to save passwords" desc="Prompt to save or update credentials when you sign in to websites.">
+          <Switch
+            checked={state.settings.savePasswords}
+            onChange={(v) => act({ type: "updateSettings", patch: { savePasswords: v } })}
+            label="Offer to save passwords"
+          />
+        </Row>
+      </Group>
 
       <Show when={adding() || editingId() != null}>
-        <form class="st-card pw-edit-card" onSubmit={submitForm}>
-          <div class="st-row-between">
-            <h2>{editingId() != null ? "Edit Saved Login" : "Add Password"}</h2>
-            <button type="button" class="icon-btn sm" onClick={cancelForm}><IconClose /></button>
-          </div>
-          <div class="pw-form-grid">
-            <label class="pw-field">
-              <span>Website</span>
-              <input
-                type="text"
-                required
-                placeholder="https://github.com"
-                value={site()}
-                onInput={(e) => setSite(e.currentTarget.value)}
-              />
-            </label>
-            <label class="pw-field">
-              <span>Username or Email</span>
-              <input
-                type="text"
-                placeholder="alice@example.com"
-                value={username()}
-                onInput={(e) => setUsername(e.currentTarget.value)}
-              />
-            </label>
-            <label class="pw-field full">
-              <span>Password</span>
-              <div class="pw-form-pw-row">
-                <div class="pw-input-wrap">
-                  <input
-                    type={showFormPw() ? "text" : "password"}
-                    required
-                    placeholder="Password"
-                    value={password()}
-                    onInput={(e) => setPassword(e.currentTarget.value)}
-                  />
-                  <button type="button" class="pw-eye" onClick={() => setShowFormPw(!showFormPw())}>
-                    <Show when={showFormPw()} fallback={<IconEye />}><IconEyeOff /></Show>
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  class="btn"
-                  onClick={() => {
-                    const g = generatedPw();
-                    if (g) {
-                      setPassword(g);
-                      setShowFormPw(true);
-                    }
-                    regenerate();
-                  }}
-                >
-                  <IconSparkle /> Use Strong
-                </button>
-              </div>
-            </label>
-          </div>
-          <div class="pw-form-foot">
-            <button type="button" class="btn" onClick={cancelForm}>Cancel</button>
-            <button type="submit" class="btn primary">{editingId() != null ? "Save Changes" : "Save Password"}</button>
-          </div>
-        </form>
+        <Group
+          title={editingId() != null ? "Edit login" : "New login"}
+          note={
+            <span style={{ display: "inline-flex", gap: "6px", "margin-top": "6px" }}>
+              <Button variant="ghost" onClick={cancelForm}>Cancel</Button>
+              <Button variant="primary" disabled={!site().trim() || !password()} onClick={submitForm}>
+                {editingId() != null ? "Save changes" : "Save password"}
+              </Button>
+            </span>
+          }
+        >
+          <Row label="Website">
+            <TextInput value={site()} onInput={setSite} placeholder="https://github.com" />
+          </Row>
+          <Row label="Username or email">
+            <TextInput value={username()} onInput={setUsername} placeholder="alice@example.com" />
+          </Row>
+          <Row label="Password">
+            <TextInput value={password()} onInput={setPassword} type={showFormPw() ? "text" : "password"} placeholder="Password" />
+            <IconButton title={showFormPw() ? "Hide password" : "Show password"} onClick={() => setShowFormPw(!showFormPw())}>
+              <Show when={showFormPw()} fallback={<IconEye />}><IconEyeOff /></Show>
+            </IconButton>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                const g = generatedPw();
+                if (g) {
+                  setPassword(g);
+                  setShowFormPw(true);
+                }
+                regenerate();
+              }}
+            >
+              Generate
+            </Button>
+          </Row>
+        </Group>
       </Show>
 
-      <section class="st-card">
-        <div class="st-card-head">
-          <h2>Password Generator</h2>
-          <p>Cryptographically random passwords via Windows CNG (`BCryptGenRandom`).</p>
-        </div>
-        <div class="pw-gen-box">
-          <code class="pw-gen-output">{generatedPw() || "••••••••••••••••••••"}</code>
-          <button type="button" class="icon-btn" title="Generate another" onClick={() => regenerate()}>
-            <IconReload />
-          </button>
-          <button
-            type="button"
-            class="btn"
-            onClick={() =>
-              navigator.clipboard.writeText(generatedPw()).then(() => showToast("Generated password copied"))
-            }
-          >
-            <IconCopy /> Copy
-          </button>
-        </div>
-        <div class="pw-gen-controls">
-          <div class="st-slider-row" style={{ flex: "1" }}>
-            <span>Length</span>
-            <input
-              class="range"
-              type="range"
-              min="10"
-              max="40"
-              value={genLen()}
-              onInput={(e) => {
-                const n = Number(e.currentTarget.value);
-                setGenLen(n);
-                regenerate(n, genSymbols());
-              }}
-            />
-            <span class="st-val">{genLen()}</span>
-          </div>
-          <label class="pw-check">
-            <input
-              type="checkbox"
-              checked={genSymbols()}
-              onChange={(e) => {
-                const s = e.currentTarget.checked;
-                setGenSymbols(s);
-                regenerate(genLen(), s);
-              }}
-            />
-            <span>Symbols (!@#$)</span>
-          </label>
-        </div>
-      </section>
-
-      <section class="st-card">
-        <div class="pw-vault-head">
-          <h2>Saved Logins ({vault().items.length})</h2>
-          <Show when={vault().items.length > 0}>
-            <div class="pw-search">
-              <IconSearch />
-              <input
-                type="text"
-                placeholder="Search sites or usernames…"
-                value={query()}
-                onInput={(e) => setQuery(e.currentTarget.value)}
-              />
-            </div>
-          </Show>
-        </div>
-
+      <Group
+        title="Saved logins"
+        actions={
+          <>
+            <SearchField value={query()} onInput={setQuery} placeholder="Search" width={200} />
+            <Button icon={<IconPlus />} onClick={startAdd}>Add</Button>
+            <IconButton title="More" onClick={overflowMenu}>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="4" cy="8" r="1.2" /><circle cx="8" cy="8" r="1.2" /><circle cx="12" cy="8" r="1.2" /></svg>
+            </IconButton>
+          </>
+        }
+      >
         <Show
           when={filtered().length > 0}
           fallback={
-            <div class="st-empty-ext">
-              <p>{vault().items.length === 0 ? "No saved passwords yet. Sign in to any website or click Add Password." : "No matching logins."}</p>
-            </div>
+            <Row
+              label={vault().items.length === 0 ? "No saved passwords yet" : "No matching logins"}
+              desc={vault().items.length === 0 ? "Sign in to any website, or click Add." : undefined}
+            />
           }
         >
-          <div class="pw-list">
-            <For each={filtered()}>
-              {(c) => {
-                const shown = () => revealedMap()[c.id];
-                return (
-                  <div class="pw-row">
-                    <div class="pw-monogram">{(c.host[0] || "?").toUpperCase()}</div>
-                    <div class="pw-info">
-                      <button
-                        type="button"
-                        class="pw-site-link"
-                        title={`Open ${c.origin}`}
-                        onClick={() => {
-                          p.onClose();
-                          act({ type: "newTab", url: c.origin });
-                        }}
-                      >
-                        {c.host}
-                      </button>
-                      <button
-                        type="button"
-                        class="pw-user-copy"
-                        title="Click to copy username"
-                        onClick={() => {
-                          if (!c.username) return;
-                          navigator.clipboard.writeText(c.username).then(() => showToast("Username copied"));
-                        }}
-                      >
-                        {c.username || "(No username)"}
-                      </button>
-                    </div>
-
-                    <code class="pw-secret" classList={{ revealed: shown() != null }}>
-                      {shown() ?? "••••••••••••"}
-                    </code>
-
-                    <div class="pw-actions">
-                      <button
-                        type="button"
-                        class="icon-btn"
-                        title={shown() != null ? "Hide password" : "Show password"}
-                        onClick={() => toggleRevealRow(c.id)}
-                      >
+          <For each={filtered()}>
+            {(c) => {
+              const shown = () => revealedMap()[c.id];
+              const key = `del-${c.id}`;
+              return (
+                <Row
+                  label={c.host}
+                  desc={
+                    delCf.armedKey() === key ? (
+                      <span class="m-confirm-text">Delete the login for {c.host}?</span>
+                    ) : (
+                      c.username || undefined
+                    )
+                  }
+                  icon={<span class="m-monogram">{(c.host[0] || "?").toUpperCase()}</span>}
+                >
+                  <Show
+                    when={delCf.armedKey() !== key}
+                    fallback={
+                      <>
+                        <Button variant="ghost" onClick={() => delCf.cancel()}>Cancel</Button>
+                        <Button
+                          variant="danger"
+                          onClick={() => {
+                            delCf.cancel();
+                            passwordOp("remove", { id: c.id });
+                            showToast(`Removed login for ${c.host}`);
+                          }}
+                        >
+                          Delete
+                        </Button>
+                      </>
+                    }
+                  >
+                    <code class="m-mono-val">{shown() ?? "••••••••••"}</code>
+                    <span class="m-row-actions">
+                      <IconButton title={shown() != null ? "Hide password" : "Show password"} onClick={() => toggleRevealRow(c.id)}>
                         <Show when={shown() != null} fallback={<IconEye />}><IconEyeOff /></Show>
-                      </button>
-                      <button
-                        type="button"
-                        class="icon-btn"
-                        title="Copy password"
-                        onClick={() => passwordOp("reveal", { id: c.id, purpose: "copy" })}
-                      >
+                      </IconButton>
+                      <IconButton title="Copy password" onClick={() => passwordOp("reveal", { id: c.id, purpose: "copy" })}>
                         <IconCopy />
-                      </button>
-                      <button
-                        type="button"
-                        class="icon-btn"
-                        title="Edit login"
-                        onClick={() => startEdit(c)}
-                      >
+                      </IconButton>
+                      <IconButton title="Edit login" onClick={() => startEdit(c)}>
                         <IconEdit />
-                      </button>
-                      <button
-                        type="button"
-                        class="icon-btn danger-icon"
-                        title="Delete password"
-                        onClick={() => {
-                          passwordOp("remove", { id: c.id });
-                          showToast(`Removed login for ${c.host}`);
-                        }}
-                      >
+                      </IconButton>
+                      <IconButton title="Delete password" onClick={() => delCf.arm(key, () => {})}>
                         <IconTrash />
-                      </button>
-                    </div>
-                  </div>
-                );
-              }}
-            </For>
-          </div>
+                      </IconButton>
+                    </span>
+                  </Show>
+                </Row>
+              );
+            }}
+          </For>
         </Show>
-      </section>
+      </Group>
 
       <Show when={vault().neverSave.length > 0}>
-        <section class="st-card">
-          <div class="st-card-head">
-            <h2>Never Saved Sites</h2>
-            <p>Mirage won't offer to save passwords on these websites.</p>
-          </div>
-          <div class="pw-never-list">
-            <For each={vault().neverSave}>
-              {(host) => (
-                <div class="pw-never-chip">
-                  <span>{host}</span>
-                  <button
-                    type="button"
-                    title="Allow saving on this site"
-                    onClick={() => passwordOp("allowHost", { host })}
-                  >
-                    <IconClose />
-                  </button>
-                </div>
-              )}
-            </For>
-          </div>
-        </section>
+        <Group title="Never saved" note="Mirage won't offer to save passwords on these websites.">
+          <For each={vault().neverSave}>
+            {(host) => (
+              <Row label={host}>
+                <Button variant="ghost" onClick={() => passwordOp("allowHost", { host })}>Remove</Button>
+              </Row>
+            )}
+          </For>
+        </Group>
       </Show>
+
+      <Group title="Password generator" note="Cryptographically random, via Windows CNG (BCryptGenRandom).">
+        <Row label="Generated password" desc={strength()}>
+          <code class="m-mono-val" style={{ "font-size": "13px", color: "var(--m-text)", "user-select": "all" }}>
+            {generatedPw() || "••••••••••••••••"}
+          </code>
+          <IconButton title="Generate another" onClick={() => regenerate()}>
+            <IconReload />
+          </IconButton>
+          <IconButton title="Copy" onClick={() => navigator.clipboard.writeText(generatedPw()).then(() => showToast("Generated password copied"))}>
+            <IconCopy />
+          </IconButton>
+        </Row>
+        <Row label="Length">
+          <span class="m-mono-val">{genLen()}</span>
+          <Slider
+            min={10}
+            max={40}
+            value={genLen()}
+            ariaLabel="Password length"
+            onInput={(n) => {
+              setGenLen(n);
+              regenerate(n, genSymbols());
+            }}
+          />
+        </Row>
+        <Row label="Symbols" desc="Include !@#$ and other symbols.">
+          <Switch
+            checked={genSymbols()}
+            onChange={(v) => {
+              setGenSymbols(v);
+              regenerate(genLen(), v);
+            }}
+            label="Symbols"
+          />
+        </Row>
+      </Group>
     </>
   );
 }

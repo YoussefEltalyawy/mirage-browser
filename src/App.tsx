@@ -6,16 +6,17 @@ import {
   commandOpen,
   currentSpace,
   dark,
-  downloadsPageOpen,
   fullscreen,
   hoverLink,
   isAdaptive,
   overviewOpen,
   peek,
   regionPicking,
-  settingsOpen,
   state,
   windowActive,
+  isInternalTab,
+  isSettingsTab,
+  isDownloadsTab,
 } from "./store";
 import { trackRegions } from "./regions";
 import Sidebar from "./components/Sidebar";
@@ -28,6 +29,8 @@ import { AutofillPopover, PasswordPrompt, usePasswordEvents } from "./components
 import { RegionPicker, ToastHost, useBrowserActions } from "./components/Screenshot";
 import { AgentGlow, AgentPrompts, AgentSurface, useAgentEvents, useAgentToasts } from "./components/AgentUi";
 import SpacesOverview, { useOverviewKeys, useThumbEvents } from "./components/SpacesOverview";
+import { Kbd } from "./components/ui";
+import { IconMirage } from "./components/icons";
 import { DownloadsPage, useDownloadEvents } from "./components/Downloads";
 
 export default function App() {
@@ -46,7 +49,7 @@ export default function App() {
 
   // Note: settingsOpen uses [data-overlay] on .settings-page rather than global modal,
   // so the sidebar and window drag bar stay naturally interactive beside Settings!
-  trackRegions(() => commandOpen() || installOpen() || regionPicking() || overviewOpen() || downloadsPageOpen());
+  trackRegions(() => commandOpen() || installOpen() || regionPicking() || overviewOpen());
   useBrowserActions();
   usePasswordEvents();
   useAgentEvents();
@@ -59,6 +62,7 @@ export default function App() {
   createEffect(() => {
     document.documentElement.dataset.theme = dark() ? "dark" : "light";
     document.documentElement.dataset.material = state.settings.material || "mica";
+    document.documentElement.classList.toggle("reduce-motion", !!state.settings.reduceMotion);
   });
 
   const peeking = () => collapsed() && peek();
@@ -76,24 +80,22 @@ export default function App() {
       }}
       style={{ "--hue": currentSpace()?.hue ?? 262, "--tint-k": state.settings.tint }}
     >
-      <main class="content" classList={{ live: !!activeTab() && !settingsOpen() }}>
-        <Show
-          when={settingsOpen()}
-          fallback={
-            <Show when={!activeTab()}>
-              <div class="empty">
-                <img class="empty-mark" src="/mirage-icon.png" alt="" draggable={false} />
-                <p class="empty-title">Mirage</p>
-                <p class="empty-hint">
-                  <kbd>Ctrl</kbd> <kbd>T</kbd> to open a tab
-                </p>
-              </div>
-            </Show>
-          }
-        >
+      <main class="content" classList={{ live: !!activeTab() && !isInternalTab() }}>
+        <Show when={isSettingsTab()}>
           <SettingsPage />
         </Show>
-        <DownloadsPage />
+        <Show when={isDownloadsTab()}>
+          <DownloadsPage />
+        </Show>
+        <Show when={!activeTab()}>
+          <div class="empty">
+            <span class="empty-mark"><IconMirage /></span>
+            <p class="empty-title">Mirage</p>
+            <p class="empty-hint">
+              <Kbd>Ctrl</Kbd> <Kbd>T</Kbd> to open a tab
+            </p>
+          </div>
+        </Show>
         <AgentGlow />
         <AgentSurface />
       </main>
@@ -104,7 +106,7 @@ export default function App() {
       <Show when={collapsed() && !peek()}>
         <div class="drag-top" data-drag />
       </Show>
-      <Show when={hoverLink() && activeTab() && !commandOpen() && !settingsOpen()}>
+      <Show when={hoverLink() && activeTab() && !commandOpen() && !isInternalTab()}>
         <div class="link-pill">{hoverLink()}</div>
       </Show>
       <Show when={popupRect()}>

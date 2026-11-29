@@ -20,6 +20,69 @@ const MAX_CLOSED: usize = 25;
 pub const MAX_LIVE: usize = 8;
 const HUES: [u16; 6] = [262, 200, 152, 24, 340, 46];
 
+/// Internal chrome pages (settings, downloads) render in the UI layer, not in a webview.
+pub fn is_internal_url(url: &str) -> bool {
+    url.starts_with("mirage://")
+}
+
+/// Sidebar/omnibox title for internal pages.
+pub fn internal_title(url: &str) -> &'static str {
+    if url.starts_with("mirage://settings") {
+        "Settings"
+    } else if url.starts_with("mirage://downloads") {
+        "Downloads"
+    } else {
+        "Mirage"
+    }
+}
+
+/// The internal page root of a mirage:// URL ("mirage://settings" or "mirage://downloads").
+pub fn internal_root(url: &str) -> &str {
+    if url.starts_with("mirage://settings") {
+        "mirage://settings"
+    } else if url.starts_with("mirage://downloads") {
+        "mirage://downloads"
+    } else {
+        url
+    }
+}
+
+/// Documents that must never hibernate: losing the webview loses unsaved work.
+/// Covers the PDF editor, .pdf files, local files, internal pages, and the
+/// interactive document/editor hosts users edit in for hours.
+pub fn is_protected_document(url: &str) -> bool {
+    if is_internal_url(url) || url.starts_with("file://") || url.starts_with("https://mirage.pdf/") {
+        return true;
+    }
+    let Ok(u) = Url::parse(url) else { return false };
+    let path = u.path().to_ascii_lowercase();
+    if path.ends_with(".pdf") {
+        return true;
+    }
+    let host = u.host_str().unwrap_or("").to_ascii_lowercase();
+    matches!(
+        host.as_str(),
+        "docs.google.com"
+            | "drive.google.com"
+            | "sheets.google.com"
+            | "slides.google.com"
+            | "notion.so"
+            | "www.notion.so"
+            | "craft.do"
+            | "docs.craft.do"
+            | "figma.com"
+            | "www.figma.com"
+            | "excalidraw.com"
+            | "overleaf.com"
+            | "www.overleaf.com"
+            | "miro.com"
+            | "onedrive.live.com"
+            | "word.office.com"
+            | "excel.office.com"
+            | "powerpoint.office.com"
+    )
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Life {
@@ -68,6 +131,9 @@ pub struct Tab {
     /// Unix ms of the last time this tab was shown or hidden.
     #[serde(default)]
     pub last_active: u64,
+    /// User-chosen exemption from hibernation (never suspended or discarded).
+    #[serde(default)]
+    pub keep_awake: bool,
     /// Tab whose `window.open` created this one; closing returns there.
     #[serde(skip)]
     pub opener: Option<TabId>,
@@ -171,6 +237,9 @@ pub struct Settings {
     /// Open the downloads panel automatically when a download starts.
     #[serde(default = "default_true")]
     pub download_open_panel: bool,
+    /// Reduce interface motion (transitions/animations become instant).
+    #[serde(default)]
+    pub reduce_motion: bool,
 }
 
 fn default_true() -> bool {
@@ -197,6 +266,7 @@ impl Default for Settings {
             download_dir: String::new(),
             download_ask: false,
             download_open_panel: true,
+            reduce_motion: false,
         }
     }
 }
@@ -258,6 +328,10 @@ pub enum Action {
     SpacesOverview,
     /// Downloads page (Ctrl+J).
     DownloadsPage,
+    /// Toggle the hibernation exemption of a tab (default: active).
+    ToggleKeepAwake { id: Option<TabId> },
+    /// Open an internal mirage:// page (settings/downloads) as a real tab.
+    OpenInternal { url: String },
     /// "visible" | "full" | "region"
     Screenshot { mode: String },
     /// Hibernation pass (sent by a timer): suspend, then discard, idle background tabs.
@@ -312,6 +386,8 @@ pub enum Effect {
     Screenshot(TabId, String),
     /// UI-only action, forwarded to the chrome webview (focusing it first).
     Ui(&'static str),
+    /// Move keyboard focus to the chrome UI (internal pages have no webview).
+    FocusUi,
 }
 
 pub fn now_ms() -> u64 {
@@ -502,9 +578,15 @@ impl State {
                 muted: false,
                 life: Life::Discarded,
                 last_active: now_ms(),
+                keep_awake: false,
                 opener: None,
             },
         );
+        if is_internal_url(&self.tabs[at].url) {
+            let t = &mut self.tabs[at];
+            t.title = internal_title(&t.url).into();
+            t.loading = false;
+        }
         self.activate(id, fx);
         id
     }
@@ -552,10 +634,18 @@ impl State {
     }
 
     /// Makes `id` the visible tab of `space` (creating its webview if needed).
+    /// Internal mirage:// pages have no webview: the chrome UI renders them in
+    /// the page area, so they only need focus moved to the UI.
     fn show_tab(&mut self, id: TabId, space: SpaceId, fx: &mut Vec<Effect>) {
         self.set_active(space, Some(id));
         let Some(t) = self.tab_mut(id) else { return };
         t.last_active = now_ms();
+        if is_internal_url(&t.url) {
+            t.loading = false;
+            t.life = Life::Live;
+            fx.push(Effect::FocusUi);
+            return;
+        }
         if t.life == Life::Discarded {
             t.loading = true;
             let url = Url::parse(&t.url).unwrap_or_else(|_| omnibox::resolve(&t.url));
@@ -746,12 +836,34 @@ impl State {
             Action::Navigate { input } if input.trim().is_empty() => {}
             Action::Navigate { input } => {
                 let url = omnibox::resolve_with(&input, &self.settings.search);
+                let to_internal = is_internal_url(url.as_str());
                 match self.active_live() {
                     Some(id) => {
+                        let was_internal = self.tab(id).is_some_and(|t| is_internal_url(&t.url));
                         let t = self.tab_mut(id).expect("active tab exists");
                         t.url = url.to_string();
-                        t.loading = true;
-                        fx.push(Effect::Navigate(id, url));
+                        if to_internal {
+                            // A web tab becoming internal loses its webview entirely.
+                            if !was_internal {
+                                fx.push(Effect::Close(id));
+                            }
+                            t.title = internal_title(url.as_str()).into();
+                            t.favicon = None;
+                            t.theme_color = None;
+                            t.loading = false;
+                            t.can_go_back = false;
+                            t.can_go_forward = false;
+                            fx.push(Effect::FocusUi);
+                        } else if was_internal {
+                            // Internal page navigating out to the web: it has no
+                            // webview yet, so create one instead of navigating.
+                            t.title.clear();
+                            t.loading = true;
+                            fx.push(Effect::Create(id, url));
+                        } else {
+                            t.loading = true;
+                            fx.push(Effect::Navigate(id, url));
+                        }
                     }
                     None => {
                         self.open(url, fx);
@@ -874,7 +986,13 @@ impl State {
             }
             Action::ClearToday => {
                 let space = self.current_space;
-                let ids: Vec<TabId> = self.tabs.iter().filter(|t| !t.essential && t.space == space && !t.pinned).map(|t| t.id).collect();
+                let active = self.space(space).and_then(|s| s.active);
+                let ids: Vec<TabId> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| !t.essential && t.space == space && !t.pinned && Some(t.id) != active)
+                    .map(|t| t.id)
+                    .collect();
                 self.remove_tabs(&ids, fx);
             }
             Action::NewSpace { name } => {
@@ -886,7 +1004,14 @@ impl State {
             }
             Action::SwitchSpace { id } => self.switch_space(id, fx),
             Action::SwitchSpaceIndex { index } => {
-                if let Some(id) = self.spaces.get(index).map(|s| s.id) {
+                // Ctrl+Shift+1..9 indexes personal spaces only, matching the SpaceBar.
+                let personal: Vec<SpaceId> = self
+                    .spaces
+                    .iter()
+                    .filter(|s| s.agent.is_none() && s.profile.is_none())
+                    .map(|s| s.id)
+                    .collect();
+                if let Some(id) = personal.get(index).copied() {
                     self.switch_space(id, fx);
                 }
             }
@@ -940,11 +1065,63 @@ impl State {
                     }
                 }
             }
+            Action::ToggleKeepAwake { id } => {
+                if let Some(t) = id.or(self.active()).and_then(|id| self.tab_mut(id)) {
+                    t.keep_awake = !t.keep_awake;
+                }
+            }
             Action::CopyUrl => fx.push(Effect::Ui("copy-url")),
             Action::OpenPdf => fx.push(Effect::OpenPdf),
-            Action::OpenSettings => fx.push(Effect::Ui("toggle-settings")),
+            Action::OpenSettings => {
+                // Activate an existing settings tab as-is (keep the user's
+                // section); only open the root page when none exists.
+                let existing = self
+                    .tabs
+                    .iter()
+                    .find(|t| {
+                        !t.essential
+                            && t.space == self.current_space
+                            && internal_root(&t.url) == "mirage://settings"
+                    })
+                    .map(|t| t.id);
+                if let Some(id) = existing {
+                    self.activate(id, fx);
+                } else {
+                    self.reduce_inner(Action::OpenInternal { url: "mirage://settings".into() }, fx);
+                }
+            }
             Action::SpacesOverview => fx.push(Effect::Ui("spaces-overview")),
-            Action::DownloadsPage => fx.push(Effect::Ui("downloads-page")),
+            Action::DownloadsPage => self.reduce_inner(Action::OpenInternal { url: "mirage://downloads".into() }, fx),
+            Action::OpenInternal { url } => {
+                if !is_internal_url(&url) {
+                    return;
+                }
+                let root = internal_root(&url).to_owned();
+                let existing = self
+                    .tabs
+                    .iter()
+                    .find(|t| {
+                        !t.essential
+                            && t.space == self.current_space
+                            && is_internal_url(&t.url)
+                            && internal_root(&t.url) == root
+                    })
+                    .map(|t| t.id);
+                if let Some(id) = existing {
+                    // Reuse the tab and follow the requested section URL,
+                    // including back up to the bare root (e.g. Appearance).
+                    let current = self.tab(id).map(|t| t.url.clone()).unwrap_or_default();
+                    if url != current {
+                        if let Some(t) = self.tab_mut(id) {
+                            t.url = url.clone();
+                            t.title = internal_title(&url).into();
+                        }
+                    }
+                    self.activate(id, fx);
+                } else if let Ok(parsed) = Url::parse(&url) {
+                    self.open(parsed, fx);
+                }
+            }
             Action::Screenshot { mode } => match (mode.as_str(), self.active_live()) {
                 ("region", Some(_)) => fx.push(Effect::Ui("screenshot-region")),
                 (_, Some(id)) => fx.push(Effect::Screenshot(id, mode)),
@@ -1078,6 +1255,7 @@ impl State {
                 muted: false,
                 life: Life::Discarded,
                 last_active: now_ms(),
+                keep_awake: false,
                 opener: None,
             },
         );
@@ -1118,6 +1296,11 @@ impl State {
             .collect();
         for t in &mut self.tabs {
             if Some(t.id) == visible || t.life == Life::Discarded || t.audible {
+                continue;
+            }
+            // PDFs, open documents/editors, internal pages and user-pinned-awake
+            // tabs never sleep: losing their webview loses unsaved work.
+            if t.keep_awake || is_protected_document(&t.url) {
                 continue;
             }
             // Agent task spaces stay live: agents drive them while the user looks elsewhere.
@@ -1306,17 +1489,84 @@ mod tests {
         assert_eq!(fx[0], Effect::Hide(4));
         assert_eq!(s.tab(4).unwrap().space, other);
         assert_eq!(s.active(), Some(3));
+        s.reduce(Action::NewTab { url: Some("c.com".into()) });
+        s.reduce(Action::Activate { id: 3 });
         let fx = s.reduce(Action::ClearToday);
-        assert_eq!(fx, vec![Effect::Close(3)]);
-        assert_eq!(order(&s), vec![2]);
-        assert_eq!(s.active(), None);
-        assert_eq!(s.closed.last().unwrap().url, "https://e1.com/");
+        // The active tab survives; the other unpinned Today tab is cleared.
+        assert_eq!(fx, vec![Effect::Close(6)]);
+        assert_eq!(order(&s), vec![2, 3]);
+        assert_eq!(s.active(), Some(3));
+        assert_eq!(s.tab(3).unwrap().life, Life::Live);
+        assert_eq!(s.closed.last().unwrap().url, "https://c.com/");
         // Duplicate lands right after its source.
         s.reduce(Action::NewTab { url: Some("a.com".into()) });
         s.reduce(Action::NewTab { url: Some("b.com".into()) });
         let list = order(&s);
         s.reduce(Action::Duplicate { id: list[2] });
         assert_eq!(s.tab(order(&s)[3]).unwrap().url, "https://a.com/");
+    }
+
+    #[test]
+    fn open_internal_updates_section_both_directions() {
+        let mut st = State::default();
+        st.reduce(Action::OpenInternal { url: "mirage://settings/passwords".into() });
+        let tabs_before = st.tabs.len();
+        let id = st.tabs[0].id;
+        assert_eq!(st.tabs[0].url, "mirage://settings/passwords");
+        // A more specific section, then back up to the bare root: same tab updated.
+        st.reduce(Action::OpenInternal { url: "mirage://settings".into() });
+        assert_eq!(st.tabs.len(), tabs_before, "no second tab");
+        assert_eq!(st.tabs[0].url, "mirage://settings");
+        // OpenSettings preserves the section the user is on.
+        st.reduce(Action::OpenInternal { url: "mirage://settings/passwords".into() });
+        st.reduce(Action::OpenSettings);
+        assert_eq!(st.tabs.len(), tabs_before);
+        assert_eq!(st.tabs[0].url, "mirage://settings/passwords");
+        assert_eq!(st.space(st.tabs[0].space).and_then(|sp| sp.active), Some(id));
+    }
+
+    #[test]
+    fn protected_documents_never_sleep() {
+        let mut s = State::default();
+        let mut fx = Vec::new();
+        for (i, url) in [
+            "https://example.com/paper.pdf",
+            "https://mirage.pdf/editor?src=x",
+            "https://docs.google.com/document/d/abc",
+            "file:///C:/notes/todo.txt",
+            "mirage://settings",
+        ]
+        .iter()
+        .enumerate()
+        {
+            s.open(Url::parse(url).unwrap(), &mut fx);
+            let id = s.active().unwrap();
+            s.tab_mut(id).unwrap().last_active = 0;
+            let _ = i;
+        }
+        // All but the last are hidden background tabs now.
+        let fx = s.reduce(Action::Sweep { now: 10_000_000, suspend_after: 1000, discard_after: 2000 });
+        assert!(fx.is_empty(), "protected tabs must not suspend or discard: {fx:?}");
+        assert!(s.tabs.iter().all(|t| t.life == Life::Live));
+    }
+
+    #[test]
+    fn keep_awake_tab_never_sleeps() {
+        let mut s = with(2);
+        s.reduce(Action::ToggleKeepAwake { id: Some(2) });
+        assert!(s.tab(2).unwrap().keep_awake);
+        s.tab_mut(2).unwrap().last_active = 0;
+        // Even beyond the MAX_LIVE cap, keep_awake is never evicted.
+        for i in 0..12 {
+            let mut fx = Vec::new();
+            s.open(Url::parse(&format!("https://f{i}.com")).unwrap(), &mut fx);
+        }
+        s.reduce(Action::Activate { id: 2 });
+        s.reduce(Action::Activate { id: s.space_list(1)[0] });
+        s.tab_mut(2).unwrap().last_active = 0;
+        let fx = s.reduce(Action::Sweep { now: 10_000_000, suspend_after: 1000, discard_after: 2000 });
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Close(2) | Effect::Suspend(2))));
+        assert_ne!(s.tab(2).unwrap().life, Life::Discarded);
     }
 
     #[test]
@@ -1528,5 +1778,15 @@ mod tests {
         assert!(r.tab(2).unwrap().pinned);
         let broken = serde_json::from_str::<State>(r#"{"spaces":[],"currentSpace":9,"tabs":[],"nextId":0}"#).unwrap();
         assert_eq!(broken.restored().spaces.len(), 1);
+    }
+
+    #[test]
+    fn settings_json_without_reduce_motion_deserializes() {
+        // Old settings payloads predate the field; serde default must fill it in.
+        let json = r#"{"theme":"dark","material":"mica","nav_in_page":false,"nav_style":"framed","tint":0.5,"search":"google"}"#;
+        let s: Settings = serde_json::from_str(json).expect("old settings json parses");
+        assert!(!s.reduce_motion);
+        assert_eq!(s.theme, "dark");
+        assert!(s.download_open_panel, "default_true fields still default");
     }
 }

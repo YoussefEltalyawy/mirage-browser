@@ -101,6 +101,18 @@ export function SpaceHeader() {
             fallback={
               <>
                 <span class="space-name" onDblClick={() => setRenaming(s().id)}>{s().name}</span>
+                <Show when={s().agent || s().profile}>
+                  <button
+                    class="space-back-personal"
+                    title="Back to Personal"
+                    onClick={() => {
+                      const personal = state.spaces.find((sp) => !sp.agent && !sp.profile);
+                      if (personal) act({ type: "switchSpace", id: personal.id });
+                    }}
+                  >
+                    ← Personal
+                  </button>
+                </Show>
                 <Show when={s().agent}>
                   {(a) => (
                     <span
@@ -158,7 +170,7 @@ export function SpaceBar() {
   return (
     <div class="spacebar">
       <div class="space-dots" classList={{ clipL: edges().l, clipR: edges().r }} ref={dots}>
-        <For each={state.spaces}>
+        <For each={state.spaces.filter((sp) => !sp.agent && !sp.profile)}>
           {(s, i) => (
             <button
               class="space-dot"

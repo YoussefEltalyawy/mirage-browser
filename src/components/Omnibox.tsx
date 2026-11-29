@@ -1,6 +1,6 @@
 import { createSignal, onCleanup, Show } from "solid-js";
 import { act, on } from "../ipc";
-import { activeTab, openSettings, peek, requestPeek, setSettingsOpen, state } from "../store";
+import { activeTab, openSettings, peek, requestPeek, state } from "../store";
 import { IconLock, IconSearch } from "./icons";
 import { OmniboxKeyButton } from "./Passwords";
 
@@ -79,16 +79,18 @@ export default function Omnibox(p: { adaptive?: boolean }) {
       return;
     }
     if (/^(mirage:\/\/downloads|about:downloads)$/i.test(text)) {
-      setSettingsOpen(false);
-      act({ type: "downloadsPage" });
+      act({ type: "openInternal", url: "mirage://downloads" });
       return;
     }
-    setSettingsOpen(false);
     act(newTab() || !activeTab() ? { type: "newTab", url: text } : { type: "navigate", input: text });
   };
 
   const secure = () => currentUrl().startsWith("https://") || currentUrl().startsWith("file:");
-  const host = () => displayHost(activeTab()?.url ?? "");
+  const host = () => {
+    const u = activeTab()?.url ?? "";
+    if (u.startsWith("mirage://")) return u.replace(/\/+$/, "");
+    return displayHost(u);
+  };
   const title = () => {
     const t = activeTab();
     if (!t?.title) return "";

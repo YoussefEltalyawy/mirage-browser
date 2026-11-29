@@ -1,7 +1,19 @@
 use url::Url;
 
 const SEARCH: &str = "https://www.google.com/search";
-const SCHEMES: &[&str] = &["http", "https", "file", "about", "data", "mailto", "view-source", "edge", "chrome-extension"];
+const SCHEMES: &[&str] = &["http", "https", "file", "about", "data", "mailto", "view-source", "edge", "chrome-extension", "mirage"];
+
+/// Legacy aliases for internal pages.
+fn internal_alias(s: &str) -> &str {
+    match s.to_ascii_lowercase().as_str() {
+        "about:settings" => "mirage://settings",
+        "about:downloads" => "mirage://downloads",
+        "mirage://passwords" | "about:passwords" => "mirage://settings/passwords",
+        "mirage://agents" | "about:agents" => "mirage://settings/agents",
+        "mirage://screenshots" | "about:screenshots" => "mirage://settings/screenshots",
+        _ => s,
+    }
+}
 
 /// Turns whatever the user typed into a URL: a full URL, a bare host, or a search.
 pub fn resolve(input: &str) -> Url {
@@ -9,7 +21,7 @@ pub fn resolve(input: &str) -> Url {
 }
 
 pub fn resolve_with(input: &str, engine: &str) -> Url {
-    let s = input.trim();
+    let s = internal_alias(input.trim());
     if let Ok(url) = Url::parse(s) {
         if SCHEMES.contains(&url.scheme()) {
             return url;
@@ -85,6 +97,14 @@ mod tests {
         assert_eq!(r("[::1]:8080"), "http://[::1]:8080/");
         assert_eq!(r("printer.local"), "http://printer.local/");
         assert_eq!(r("example.com."), "https://example.com./");
+        assert_eq!(r("mirage://settings"), "mirage://settings");
+        assert_eq!(r("mirage://settings/passwords"), "mirage://settings/passwords");
+        assert_eq!(r("mirage://downloads"), "mirage://downloads");
+        assert_eq!(r("about:settings"), "mirage://settings");
+        assert_eq!(r("about:downloads"), "mirage://downloads");
+        assert_eq!(r("mirage://passwords"), "mirage://settings/passwords");
+        assert_eq!(r("mirage://agents"), "mirage://settings/agents");
+        assert_eq!(r("mirage://screenshots"), "mirage://settings/screenshots");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import { createMemo, createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import {
+  act,
   on,
   send,
   type AutofillState,
@@ -13,7 +14,7 @@ import {
   type Tab,
 } from "./ipc";
 
-export type SettingsSection = "appearance" | "layout" | "screenshots" | "downloads" | "passwords" | "agents" | "search" | "extensions" | "shortcuts";
+export type SettingsSection = "general" | "appearance" | "layout" | "screenshots" | "downloads" | "passwords" | "agents" | "extensions" | "shortcuts";
 
 const [state, setState] = createStore<Snapshot>({
   spaces: [],
@@ -21,7 +22,7 @@ const [state, setState] = createStore<Snapshot>({
   tabs: [],
   sidebarCollapsed: false,
   closed: [],
-  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true },
+  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false },
 });
 
 export { state };
@@ -56,12 +57,29 @@ export const [defaultScreenshotDir, setDefaultScreenshotDir] = createSignal("Pic
 
 export const currentSpace = (): Space | undefined => state.spaces.find((s) => s.id === state.currentSpace);
 
-/** UI-only: settings panel / screenshot region picker. */
-export const [settingsOpen, setSettingsOpen] = createSignal(false);
-export const [settingsSection, setSettingsSection] = createSignal<SettingsSection>("appearance");
+/** Settings & Downloads are real internal tabs (mirage://...) — derived, not overlays. */
+export const isSettingsTab = () => (activeTab()?.url ?? "").startsWith("mirage://settings");
+export const isDownloadsTab = () => (activeTab()?.url ?? "").startsWith("mirage://downloads");
+export const isInternalTab = () => (activeTab()?.url ?? "").startsWith("mirage://");
+const SECTIONS: SettingsSection[] = ["general", "appearance", "layout", "screenshots", "downloads", "passwords", "agents", "extensions", "shortcuts"];
+export const settingsSection = (): SettingsSection => {
+  const m = (activeTab()?.url ?? "").match(/^mirage:\/\/settings\/([a-z]+)/);
+  if (m && m[1] === "search") return "general";
+  return m && (SECTIONS as string[]).includes(m[1]) ? (m[1] as SettingsSection) : "appearance";
+};
+export const setSettingsSection = (sec: SettingsSection) => {
+  act({ type: "openInternal", url: sec === "appearance" ? "mirage://settings" : "mirage://settings/" + sec });
+};
+export const settingsOpen = isSettingsTab;
+export const setSettingsOpen = (on: boolean) => {
+  if (on) openSettings(settingsSection());
+  else if (isSettingsTab()) {
+    const id = activeTab()?.id;
+    if (id != null) act({ type: "closeTab", id });
+  }
+};
 export const openSettings = (sec: SettingsSection = "appearance") => {
-  setSettingsSection(sec);
-  setSettingsOpen(true);
+  act({ type: "openInternal", url: sec === "appearance" ? "mirage://settings" : "mirage://settings/" + sec });
 };
 /** UI-only: the spaces overview overlay (Ctrl+Shift+O). */
 export const [overviewOpen, setOverviewOpen] = createSignal(false);
@@ -70,17 +88,26 @@ export const [overviewOpen, setOverviewOpen] = createSignal(false);
 export const [downloads, setDownloads] = createSignal<import("./ipc").DownloadEntry[]>([]);
 export const [downloadsDir, setDownloadsDir] = createSignal("");
 export const [downloadsPanelOpen, setDownloadsPanelOpen] = createSignal(false);
-export const [downloadsPageOpen, setDownloadsPageOpen] = createSignal(false);
 /** A download finished while the panel was closed (dot badge until opened). */
 export const [downloadsUnseen, setDownloadsUnseen] = createSignal(false);
+export const downloadsPageOpen = isDownloadsTab;
+export const setDownloadsPageOpen = (on: boolean) => {
+  if (on) openDownloadsPage();
+  else if (isDownloadsTab()) {
+    const id = activeTab()?.id;
+    if (id != null) act({ type: "closeTab", id });
+  }
+};
 export const openDownloadsPage = () => {
-  setDownloadsPageOpen(true);
+  act({ type: "openInternal", url: "mirage://downloads" });
   setDownloadsPanelOpen(false);
   setDownloadsUnseen(false);
 };
 export const toggleDownloadsPage = () => {
-  if (downloadsPageOpen()) setDownloadsPageOpen(false);
-  else openDownloadsPage();
+  if (isDownloadsTab()) {
+    const id = activeTab()?.id;
+    if (id != null) act({ type: "closeTab", id });
+  } else openDownloadsPage();
 };
 export const [regionPicking, setRegionPicking] = createSignal(false);
 
