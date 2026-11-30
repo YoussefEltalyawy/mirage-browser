@@ -138,6 +138,7 @@ impl Host {
     /// else is managed here. `deferral` was taken synchronously in the event
     /// callback.
     pub fn download_starting(&mut self, tab: TabId, args: ICoreWebView2DownloadStartingEventArgs, deferral: Option<ICoreWebView2Deferral>) {
+        self.download_nav.insert(tab, crate::state::now_ms());
         let agent_routed = self
             .state
             .tab(tab)

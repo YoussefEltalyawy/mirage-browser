@@ -312,6 +312,7 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                     args.SetCancel(true)?;
                     let editor = super::pdf::editor_url(&uri);
                     defer(move |h| {
+                        h.pdf_nav.insert(id, crate::state::now_ms());
                         if let Some(v) = h.views.get(&id) {
                             let _ = v.core.Navigate(&HSTRING::from(editor));
                         }
@@ -425,26 +426,40 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                     sample_core(&wv, id);
                 } else if let Some((title, msg)) = super::errorpage::describe(status) {
                     // Main-frame failure: keep the failed URL in the tab and show
-                    // Mirage's own error page instead of Edge's.
+                    // Mirage's own error page instead of Edge's. Delayed slightly:
+                    // a navigation that turns into a download also fails here, and
+                    // DownloadStarting only fires afterwards — that case must keep
+                    // the original page untouched.
                     let mut p = PWSTR::null();
                     let mut src = String::new();
                     if wv.Source(&mut p).is_ok() {
                         src = take(p);
                     }
                     defer(move |h| {
-                        let failed = if src.is_empty() || src == "about:blank" {
-                            h.state.tab(id).map(|t| t.url.clone()).unwrap_or_default()
-                        } else {
-                            src.clone()
-                        };
-                        let setting = h.state.settings.theme.clone();
-                        let theme = if setting == "dark" { "dark" } else if setting == "light" { "light" } else { "system" };
-                        h.tab_errors.insert(id, failed.clone());
-                        if let Some(v) = h.views.get(&id) {
-                            let html = super::errorpage::render(&failed, status, title, msg, theme);
-                            let _ = v.core.NavigateToString(&HSTRING::from(html));
-                        }
-                        h.update_tab(id, |t| t.loading && { t.loading = false; true });
+                        h.after(200, move |h| {
+                            let recent = |map: &std::collections::HashMap<TabId, u64>| {
+                                map.get(&id).is_some_and(|ts| crate::state::now_ms().saturating_sub(*ts) < 3000)
+                            };
+                            if recent(&h.download_nav) || recent(&h.pdf_nav) {
+                                h.download_nav.remove(&id);
+                                h.pdf_nav.remove(&id);
+                                h.update_tab(id, |t| t.loading && { t.loading = false; true });
+                                return;
+                            }
+                            let failed = if src.is_empty() || src == "about:blank" {
+                                h.state.tab(id).map(|t| t.url.clone()).unwrap_or_default()
+                            } else {
+                                src.clone()
+                            };
+                            let setting = h.state.settings.theme.clone();
+                            let theme = if setting == "dark" { "dark" } else if setting == "light" { "light" } else { "system" };
+                            h.tab_errors.insert(id, failed.clone());
+                            if let Some(v) = h.views.get(&id) {
+                                let html = super::errorpage::render(&failed, status, title, msg, theme);
+                                let _ = v.core.NavigateToString(&HSTRING::from(html));
+                            }
+                            h.update_tab(id, |t| t.loading && { t.loading = false; true });
+                        });
                     });
                     return Ok(());
                 }

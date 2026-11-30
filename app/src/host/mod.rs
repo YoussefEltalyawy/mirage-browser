@@ -175,6 +175,13 @@ pub struct Host {
     pub download_poll_armed: bool,
     /// Tab -> failed URL while the Mirage error page is showing.
     pub tab_errors: HashMap<TabId, String>,
+    /// Tab -> ms timestamp of the last DownloadStarting: a navigation that
+    /// becomes a download also fails NavigationCompleted, which must not
+    /// error-page the tab.
+    pub download_nav: HashMap<TabId, u64>,
+    /// Tab -> ms timestamp of a deliberately cancelled PDF navigation
+    /// (redirected into the viewer); its failure must not error-page.
+    pub pdf_nav: HashMap<TabId, u64>,
     /// Tabs whose controller is being created (Create effect issued, not finished).
     pub creating: HashMap<TabId, String>,
     /// New-window requests waiting for their tab's controller (window.open / tabs.create).
@@ -250,6 +257,8 @@ impl Host {
                 ui_ready: false,
                 views: HashMap::new(),
             tab_errors: HashMap::new(),
+            download_nav: HashMap::new(),
+            pdf_nav: HashMap::new(),
             download_poll_armed: false,
                 creating: HashMap::new(),
                 adopt: HashMap::new(),

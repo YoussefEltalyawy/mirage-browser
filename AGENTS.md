@@ -15,8 +15,13 @@ Fast, minimal, Arc-inspired browser for Windows. A native Rust host (Win32 + Dir
   - `node scripts/drive.mjs pages|eval "<js>"|act '<Action json>'` drives the chrome UI.
   - `node scripts/click.mjs "<css selector>" [n] [--right]` sends a real OS click on a UI element.
   - `powershell -ExecutionPolicy Bypass -File scripts/input.ps1 -Click x,y | -Move x,y | -Type text | -Keys "ctrl+t esc" | -Wheel -240 -At x,y` sends real OS input. CDP-injected input bypasses the host's routing and shortcuts, so test those with real input.
+  - With two Mirage instances running, pass `-ProcId <qa pid>` to `input.ps1`/`shot.ps1` or input may hit the wrong window. After force-killing a QA instance, also kill its `msedgewebview2` children (they hold the CDP port and the data-dir lock).
   - `scripts/shot.ps1` (PrintWindow screenshot), `scripts/mem.ps1` (process-tree memory), `scripts/coldstart.ps1` (release cold start).
 - Playwright gotchas: `connectOverCDP` emulates a light colour scheme (drive.mjs resets it with `emulateMedia({colorScheme:null})`) and makes hidden tabs report `visibilityState === "visible"`.
+
+## UI design system
+- Non-sidebar/toolbar surfaces (Settings, Downloads, Passwords, AI Agents, Spaces overview, command bar, menus, prompts) use `src/ui.css` (`--m-*` monochrome tokens, Ask-browser style) and the primitives in `src/components/ui.tsx` (Group, Row, Segmented, Switch, Button, IconButton, SearchField, Kbd, Slider, Dots, TextInput). Do not restyle the sidebar or the toolbar.
+- `mirage://settings[/section]` and `mirage://downloads` are real tabs with no webview (`state::is_internal_url`); the UI renders them in `.content`.
 
 ## Architecture
 - `app/src/host/`: one window, one DComp visual tree with layers (back to front): pages → chrome UI (transparent webview covering the window) → extension popups.
@@ -88,6 +93,8 @@ repo under `docs/`.
     with unrelated UUID guids — they are NOT forwarded (EVENT_NAMES excludes
     them); synthetic events use the guid that names the
     `SetResultFilePath` file (`<downloadDir>/<guid>`, allowAndName semantics).
+  - A navigation that turns into a download (or a .pdf navigation we cancel to open the viewer) FAILS `NavigationCompleted` (status 9 / 14) and `DownloadStarting` fires AFTER it; the error page is delayed 200 ms and skipped when `download_nav`/`pdf_nav` saw that tab in the last 3 s.
+  - Navigation-to-download: do NOT subscribe to download operation events before `deferral.Complete()` (the op wedges IN_PROGRESS); a 500 ms poll + byte-completion fold covers fast downloads.
   - `Page.handleJavaScriptDialog`, `Browser.setDownloadBehavior`,
     `Page.setDownloadBehavior` are emulated in Rust (WV2 rejects them).
 - **CLI (`agent/`):** `mirage-browser.mjs` (Node 22+, zero deps) + spawnable

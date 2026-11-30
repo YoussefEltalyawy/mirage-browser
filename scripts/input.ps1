@@ -3,7 +3,7 @@
 #   -Type "hello"                   type text into the focused element
 #   -Keys "ctrl+t"                  key chords (space separated)
 #   -Wheel -240 -At 600,400         mouse wheel at client coords
-param([string]$Proc = "mirage", [string]$Drag, [string]$Move, [string]$Click, [string]$Type, [string]$Keys, [int]$Wheel = 0, [string]$At, [switch]$Right)
+param([string]$Proc = "mirage", [int]$ProcId = 0, [string]$Drag, [string]$Move, [string]$Click, [string]$Type, [string]$Keys, [int]$Wheel = 0, [string]$At, [switch]$Right)
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type @"
 using System; using System.Runtime.InteropServices;
@@ -29,7 +29,7 @@ public static class I {
 }
 "@
 [I]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null
-$p = Get-Process -Name $Proc | Select-Object -First 1
+$p = if ($ProcId -ne 0) { Get-Process -Id $ProcId } else { Get-Process -Name $Proc | Select-Object -First 1 }
 $h = [I]::Find([uint32]$p.Id)
 if ([I]::GetForegroundWindow() -ne $h) {
   [I]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [I]::SetForegroundWindow($h) | Out-Null; [I]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)

@@ -544,9 +544,11 @@
 }
 
 /* narrow windows: shrink the rail + padding */
-@media (max-width: 760px) {
+@media (max-width: 1008px) {
   .st-rail { width: 180px; padding: 22px 8px 12px 12px; }
   .st-content { padding: 24px 24px 60px; }
+  .m-row .m-dots { gap: 5px; }
+  .m-row .m-dot { width: 14px; height: 14px; }
 }
 
 /* settings search empty state */
@@ -1013,3 +1015,314 @@
 .empty-mark { display: grid; place-items: center; color: var(--m-text-3); opacity: 1; }
 .empty-mark svg { width: 32px; height: 32px; }
 .empty-hint kbd, .empty-hint .m-kbd { font-size: 11px; }
+.autofill-pop {
+  position: fixed;
+  z-index: 80;
+  padding: 5px;
+  border-radius: 11px;
+  background: var(--m-popover);
+  border: 1px solid var(--m-line);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24), 0 2px 6px rgba(0, 0, 0, 0.10);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: m-pop-in 120ms var(--m-ease);
+}
+
+.af-item {
+  padding: 7px 9px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  transition: background-color 100ms;
+}
+
+.af-item:hover {
+  background: var(--m-fill);
+}
+
+.af-badge {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--m-fill);
+  color: var(--m-text-2);
+}
+
+.af-badge.accent {
+  background: var(--m-text);
+  color: #fff;
+}
+
+.af-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.af-meta strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--m-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.af-meta span {
+  font-size: 11px;
+  color: var(--m-text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.af-foot {
+  margin-top: 2px;
+  padding-top: 3px;
+  border-top: 1px solid var(--m-line);
+}
+
+.af-manage {
+  width: 100%;
+  padding: 5px 9px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--m-text-2);
+  text-align: left;
+}
+
+.af-manage:hover {
+  background: var(--m-fill);
+  color: var(--m-text);
+}
+
+.pw-prompt {
+  position: fixed;
+  top: 46px;
+  right: 16px;
+  width: 316px;
+  z-index: 82;
+  padding: 14px 15px;
+  border-radius: 13px;
+  background: var(--m-popover);
+  border: 1px solid var(--m-line);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28), 0 2px 8px rgba(0, 0, 0, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: m-pop-in 150ms var(--m-ease);
+}
+
+.pw-prompt-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pw-prompt-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--m-text-2) 16%, transparent);
+  color: var(--m-text-2);
+}
+
+.pw-prompt-titles {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.pw-prompt-titles strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pw-prompt-titles span {
+  font-size: 11.5px;
+  color: var(--m-text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pw-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pw-field > span {
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--m-text-2);
+}
+
+.pw-field input {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--m-line);
+  background: var(--field);
+  color: var(--m-text);
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 120ms, box-shadow 120ms;
+}
+
+.pw-field input:focus {
+  border-color: var(--m-text-2);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--m-text-2) 18%, transparent);
+}
+
+.pw-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+}
+
+.pw-input-wrap input {
+  padding-right: 32px;
+}
+
+.pw-eye {
+  position: absolute;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--m-text-3);
+}
+
+.pw-eye:hover {
+  background: var(--m-fill);
+  color: var(--m-text);
+}
+
+.pw-prompt-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.pw-field.full {
+  grid-column: 1 / -1;
+}
+
+.pw-field input,
+.pw-search input,
+.st-card input[type="text"],
+.pw-form-grid input {
+  border-radius: 9px;
+  border: 1px solid var(--m-stroke-strong);
+  background: var(--m-surface);
+  transition: border-color 140ms, box-shadow 140ms;
+}
+
+.pw-field input:focus,
+.pw-search input:focus,
+.st-card input[type="text"]:focus,
+.pw-form-grid input:focus {
+  border-color: var(--m-text-2);
+  box-shadow: 0 0 0 3px var(--m-accent-ring);
+  outline: none;
+}
+/* redesign adjustments for restored password/autofill surfaces */
+.autofill-pop { border: 0; border-radius: var(--m-r-pop); box-shadow: var(--m-popover-shadow); padding: 4px; }
+.af-item { border-radius: 7px; }
+.af-item:hover { background: var(--m-fill); }
+.pw-prompt { border: 0; box-shadow: var(--m-popover-shadow); }
+
+/* monochrome primary buttons inside redesigned popover surfaces */
+.pw-prompt .btn.primary,
+.autofill-pop .btn.primary,
+.agent-prompt .btn.primary,
+.dialog .btn.primary,
+.cmd .btn.primary {
+  background: var(--m-text);
+  color: var(--m-bg);
+  border: 0;
+}
+.pw-prompt .btn.primary:hover,
+.autofill-pop .btn.primary:hover,
+.agent-prompt .btn.primary:hover,
+.dialog .btn.primary:hover,
+.cmd .btn.primary:hover { background: var(--m-text); opacity: 0.88; }
+
+/* ============================================================================
+   AGENT SURFACES skin (pill shape kept; space glow untouched)
+   ============================================================================ */
+.agent-pill {
+  background: var(--m-popover);
+  box-shadow: var(--m-popover-shadow);
+  border: 0;
+  color: var(--m-text);
+  animation: m-pop-in 140ms var(--m-ease);
+}
+.agent-pill .btn {
+  border-radius: 999px;
+  height: 28px;
+  padding: 0 13px;
+  font-size: 12.5px;
+  font-weight: 500;
+  border: 0;
+  background: var(--m-fill);
+  color: var(--m-text);
+}
+.agent-pill .btn:hover { background: var(--m-fill-hover); }
+.agent-pill .btn.primary { background: var(--m-text); color: var(--m-bg); }
+.agent-pill .btn.primary:hover { background: var(--m-text); opacity: 0.88; }
+.agent-pill-stop {
+  color: var(--m-danger) !important;
+  background: var(--m-fill) !important;
+  border-color: transparent !important;
+}
+.agent-pill-stop:hover { background: var(--m-fill-hover) !important; }
+.agent-pill-title { color: var(--m-text); }
+.agent-pill-sub { color: var(--m-text-2); }
+.agent-pill-spin {
+  border-color: var(--m-fill);
+  border-top-color: var(--m-text-2);
+}
+.agent-pill-dot { background: var(--m-ok); }
+
+.agent-prompt {
+  background: var(--m-popover);
+  border: 0;
+  border-radius: var(--m-r-pop);
+  box-shadow: var(--m-popover-shadow);
+  color: var(--m-text);
+  animation: m-pop-in 140ms var(--m-ease);
+}
+.agent-prompt-text { color: var(--m-text); }
+.agent-prompt .btn {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  border: 0;
+  background: var(--m-fill);
+  color: var(--m-text);
+}
+.agent-prompt .btn:hover { background: var(--m-fill-hover); }
