@@ -41,7 +41,7 @@ fn status_code(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> String {
         6 => "CONNECTION_RESET",
         7 => "CANNOT_CONNECT",
         8 => "DISCONNECTED",
-        9 => "ERROR_HTTP_INVALID_SERVER_RESPONSE",
+        9 => "HTTP_INVALID_SERVER_RESPONSE",
         10 => "HOST_NAME_NOT_RESOLVED",
         11 => "OPERATION_CANCELED",
         12 => "REDIRECT_FAILED",

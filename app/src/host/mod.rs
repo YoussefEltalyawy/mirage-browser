@@ -182,6 +182,9 @@ pub struct Host {
     /// Tab -> ms timestamp of a deliberately cancelled PDF navigation
     /// (redirected into the viewer); its failure must not error-page.
     pub pdf_nav: HashMap<TabId, u64>,
+    /// Tab -> (failed URL, ms) of the silent auto-retry already attempted
+    /// for transient network failures; a second failure renders the error page.
+    pub nav_retry: HashMap<TabId, (String, u64)>,
     /// Tabs whose controller is being created (Create effect issued, not finished).
     pub creating: HashMap<TabId, String>,
     /// New-window requests waiting for their tab's controller (window.open / tabs.create).
@@ -259,6 +262,7 @@ impl Host {
             tab_errors: HashMap::new(),
             download_nav: HashMap::new(),
             pdf_nav: HashMap::new(),
+            nav_retry: HashMap::new(),
             download_poll_armed: false,
                 creating: HashMap::new(),
                 adopt: HashMap::new(),

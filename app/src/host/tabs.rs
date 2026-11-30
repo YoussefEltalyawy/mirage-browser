@@ -424,7 +424,27 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 let _ = args.WebErrorStatus(&mut status);
                 if success.as_bool() {
                     sample_core(&wv, id);
-                } else if let Some((title, msg)) = super::errorpage::describe(status) {
+                    let mut sp = PWSTR::null();
+                    let mut ok_src = String::new();
+                    if wv.Source(&mut sp).is_ok() {
+                        ok_src = take(sp);
+                    }
+                    defer(move |h| {
+                        // NavigateToString (the error page) completes successfully on
+                        // about:blank; the failed URL must survive that. Only a real
+                        // page load clears it (and any pending auto-retry).
+                        if !ok_src.is_empty() && ok_src != "about:blank" {
+                            h.tab_errors.remove(&id);
+                            h.nav_retry.remove(&id);
+                        }
+                        h.update_tab(id, |t| t.loading && { t.loading = false; true });
+                        h.after(450, move |h| h.sample_theme_color(id));
+                        h.after(1500, move |h| h.sample_theme_color(id));
+                        h.after(3200, move |h| h.sample_theme_color(id));
+                    });
+                    return Ok(());
+                }
+                if let Some((title, msg)) = super::errorpage::describe(status) {
                     // Main-frame failure: keep the failed URL in the tab and show
                     // Mirage's own error page instead of Edge's. Delayed slightly:
                     // a navigation that turns into a download also fails here, and
@@ -451,6 +471,25 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                             } else {
                                 src.clone()
                             };
+                            // Transient glitches (invalid response, aborted/reset/closed
+                            // connection) get exactly one silent retry within 10s.
+                            if matches!(status.0, 9 | 5 | 6 | 20) && !failed.is_empty() {
+                                let now = crate::state::now_ms();
+                                let already = h
+                                    .nav_retry
+                                    .get(&id)
+                                    .is_some_and(|(u, ts)| *u == failed && now.saturating_sub(*ts) < 10_000);
+                                if !already {
+                                    h.nav_retry.insert(id, (failed.clone(), now));
+                                    let url2 = failed.clone();
+                                    h.after(600, move |h| {
+                                        if let Some(v) = h.views.get(&id) {
+                                            let _ = v.core.Navigate(&HSTRING::from(url2.as_str()));
+                                        }
+                                    });
+                                    return;
+                                }
+                            }
                             let setting = h.state.settings.theme.clone();
                             let theme = if setting == "dark" { "dark" } else if setting == "light" { "light" } else { "system" };
                             h.tab_errors.insert(id, failed.clone());
@@ -470,11 +509,7 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                     return Ok(());
                 }
                 defer(move |h| {
-                    h.tab_errors.remove(&id);
                     h.update_tab(id, |t| t.loading && { t.loading = false; true });
-                    h.after(450, move |h| h.sample_theme_color(id));
-                    h.after(1500, move |h| h.sample_theme_color(id));
-                    h.after(3200, move |h| h.sample_theme_color(id));
                 });
                 Ok(())
             })),

@@ -5,6 +5,14 @@ use crate::state::Action;
 
 /// Maps a key chord (Windows virtual-key code) to a browser action.
 pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Action> {
+    // F5 and Ctrl+R must be intercepted so an error page reload retries the
+    // failed URL through the host instead of WebView2 re-rendering itself.
+    if vk == 0x74 && !ctrl && !shift && !alt {
+        return Some(Action::Reload);
+    }
+    if vk == 0x52 && ctrl && !shift && !alt {
+        return Some(Action::Reload);
+    }
     if !ctrl || alt {
         return None;
     }
