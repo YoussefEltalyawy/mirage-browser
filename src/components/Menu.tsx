@@ -1,7 +1,7 @@
 import { createSignal, For, onCleanup, Show, type JSX } from "solid-js";
 
 export type MenuItem =
-  | { label: string; hint?: string; danger?: boolean; disabled?: boolean; onSelect: () => void }
+  | { label: string; hint?: string; danger?: boolean; disabled?: boolean; checked?: boolean; onSelect: () => void }
   | { separator: true }
   | { heading: string }
   | { custom: () => JSX.Element };
@@ -86,6 +86,7 @@ export function MenuHost() {
                     item.onSelect();
                   }}
                 >
+                  {item.checked !== undefined && <span class="menu-check">{item.checked ? "✓" : ""}</span>}
                   <span>{item.label}</span>
                   <Show when={item.hint}><span class="menu-hint">{item.hint}</span></Show>
                 </button>

@@ -63,7 +63,9 @@ impl Host {
         let url = format!("chrome-extension://{ext}/{}", page.trim_start_matches('/'));
         // The page on screen: the popup's "current tab".
         let target = self.visible_tab().and_then(|id| self.state.tab(id)).map(|t| t.url.clone()).unwrap_or_default();
-        let res = view::create(&env, self.hwnd, None, move |res| {
+        let key = self.state.current_profile().unwrap_or_default();
+        let named = (!key.is_empty()).then_some(key.as_str());
+        let res = view::create(&env, self.hwnd, named, move |res| {
             defer(move |h| match res {
                 Ok(comp) => h.popup_created(token, comp, ext, url, target, (x, y)),
                 Err(e) => eprintln!("[mirage] popup failed: {e}"),

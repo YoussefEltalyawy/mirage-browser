@@ -290,7 +290,7 @@ fn needs_approval(h: &Host, conn: u64, op: &str, task: Option<SpaceId>, args: &[
             else { return false };
             // Any Space on the personal profile needs approval — including one
             // another agent already claimed (profile, not ownership, is the risk).
-            h.state.space(space).is_some_and(|s| s.profile.is_none())
+            h.state.space(space).is_some_and(|s| !crate::state::is_agent_profile(&s.profile))
         }
         _ => false,
     }

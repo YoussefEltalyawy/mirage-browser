@@ -43,12 +43,8 @@ impl Host {
             return;
         };
         self.creating.insert(id, url);
-        // Tabs inherit their Space's WebView2 profile (None = personal).
-        let profile = self
-            .state
-            .tab(id)
-            .and_then(|t| self.state.space(t.space))
-            .and_then(|s| s.profile.clone());
+        // Tabs live in their effective profile: essentials carry their own.
+        let profile = self.state.tab(id).and_then(|t| self.state.tab_profile(t));
         let res = view::create(&env, self.hwnd, profile.as_deref(), move |res| {
             defer(move |h| match res {
                 Ok(comp) => h.tab_created(id, comp),
@@ -90,9 +86,11 @@ impl Host {
             .state
             .tab(id)
             .and_then(|t| self.state.space(t.space))
-            .is_some_and(|s| s.profile.is_some());
+            .is_some_and(|s| s.is_agent());
         if agent_tab {
             crate::agent::cdp::wire_agent_webview(&v.core, id);
+        } else {
+            self.ensure_profile_extensions(id);
         }
         let visible = self.state.active() == Some(id);
         v.set_rect(self.content_rect(), self.radius());

@@ -21,6 +21,7 @@ export interface Tab {
   life: Life;
   lastActive: number;
   keepAwake?: boolean;
+  essentialProfile?: string | null;
 }
 
 export interface AgentSpace {
@@ -42,6 +43,11 @@ export interface Space {
   profile?: string | null;
   /** Set while an agent owns this space as a task space. */
   agent?: AgentSpace | null;
+}
+
+export interface UserProfile {
+  id: string;
+  name: string;
 }
 
 export interface Closed {
@@ -131,6 +137,7 @@ export interface Snapshot {
   sidebarCollapsed: boolean;
   closed: Closed[];
   settings: Settings;
+  profiles?: UserProfile[];
 }
 
 export interface Extension {
@@ -185,7 +192,11 @@ export type Action =
   | { type: "spacesOverview" }
   | { type: "downloadsPage" }
   | { type: "openInternal"; url: string }
-  | { type: "toggleKeepAwake"; id?: number | null };
+  | { type: "toggleKeepAwake"; id?: number | null }
+  | { type: "createProfile"; name: string }
+  | { type: "renameProfile"; id: string; name: string }
+  | { type: "deleteProfile"; id: string }
+  | { type: "setSpaceProfile"; space: number; profile: string | null };
 
 /** Messages from the host, keyed by `kind`. */
 export interface HostMessages {
@@ -204,7 +215,7 @@ export interface HostMessages {
   extensions: { list: Extension[] };
   install: { phase: "loading" | "confirm" | "installing" | "done" | "error" | "cancelled"; id?: string; name?: string; icon?: string | null; permissions?: string[]; update?: boolean; error?: string };
   popup: { rect: [number, number, number, number] | null };
-  passwords: { vault: PasswordVaultState };
+  passwords: { vault: PasswordVaultState; profile?: string; profileName?: string };
   autofill: AutofillState;
   pwPrompt: PwPromptState;
   pwRevealed: { id: number; purpose: string; password: string };

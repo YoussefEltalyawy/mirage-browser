@@ -80,8 +80,13 @@ function SpaceCard(p: { id: number; index: number }) {
 }
 
 export default function SpacesOverview() {
-  const personal = () => state.spaces.filter((s) => !s.agent && !s.profile);
-  const agentSpaces = () => state.spaces.filter((s) => s.agent || s.profile);
+  const userSpace = (s: { agent?: unknown; profile?: string | null }) => !s.agent && !(s.profile ?? "").startsWith("agent-");
+  const personal = () => state.spaces.filter((s) => userSpace(s) && !s.profile);
+  const profileGroups = () =>
+    (state.profiles ?? [])
+      .map((p) => ({ profile: p, spaces: state.spaces.filter((s) => userSpace(s) && s.profile === p.id) }))
+      .filter((g) => g.spaces.length > 0);
+  const agentSpaces = () => state.spaces.filter((s) => !userSpace(s));
 
   // keep mounted through the 120ms exit fade
   const [closing, setClosing] = createSignal(false);
@@ -132,6 +137,17 @@ export default function SpacesOverview() {
           <div class="ov-grid">
             <For each={personal()}>{(sp, i) => <SpaceCard id={sp.id} index={i()} />}</For>
           </div>
+
+          <For each={profileGroups()}>
+            {(g) => (
+              <>
+                <div class="ov-group-label">{g.profile.name}</div>
+                <div class="ov-grid">
+                  <For each={g.spaces}>{(sp, i) => <SpaceCard id={sp.id} index={i()} />}</For>
+                </div>
+              </>
+            )}
+          </For>
 
           <Show when={agentSpaces().length > 0}>
             <div class="ov-group-label">Agents</div>

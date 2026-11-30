@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import { act, downloadOp, extensionOp, on, screenshotOp, type Settings as S } from "../ipc";
+import { act, downloadOp, extensionOp, on, screenshotOp, send, type Settings as S } from "../ipc";
 import {
   currentSpace,
   defaultScreenshotDir,
@@ -9,12 +9,14 @@ import {
   settingsSection,
   state,
   vault,
+  vaultProfileName,
   type SettingsSection,
 } from "../store";
-import { IconBot, IconCamera, IconClose, IconDownload, IconFolder, IconKey, IconPlus, IconPuzzle, IconSidebar, IconSparkle, IconSun } from "./icons";
+import { IconBot, IconCamera, IconClose, IconDownload, IconFolder, IconKey, IconPlus, IconPuzzle, IconSidebar, IconSparkle, IconSun, IconUser } from "./icons";
 import { AgentsSettings } from "./AgentsSettings";
 import { PasswordsSettings } from "./Passwords";
-import { Button, Dots, Group, IconButton, Kbd, Row, SearchField, Segmented, Slider, Switch } from "./ui";
+import { Button, Dots, Group, IconButton, Kbd, Row, SearchField, Segmented, Slider, Switch, TextInput, useInlineConfirm } from "./ui";
+import { openMenu, reopenMenu, type MenuItem } from "./Menu";
 
 const PRESETS = [262, 228, 200, 172, 152, 96, 46, 24, 0, 340, 300];
 const STORE_URL = "https://chromewebstore.google.com/category/extensions";
@@ -43,6 +45,7 @@ type NavItem = { sec: SettingsSection; label: string; icon: () => import("solid-
 const NAV: NavItem[][] = [
   [
     { sec: "general", label: "General", icon: () => <IconSparkle /> },
+    { sec: "profiles", label: "Profiles", icon: () => <IconUser /> },
     { sec: "appearance", label: "Appearance", icon: () => <IconSun /> },
     { sec: "layout", label: "Tabs & layout", icon: () => <IconSidebar /> },
     { sec: "shortcuts", label: "Keyboard shortcuts", icon: () => <span class="st-kbd-glyph">⌘</span> },
@@ -58,6 +61,7 @@ const NAV: NavItem[][] = [
 
 const TITLES: Record<SettingsSection, [string, string]> = {
   general: ["General", "Search and interface behaviour."],
+  profiles: ["Profiles", "Separate logins, cookies, Essentials, passwords and extensions."],
   appearance: ["Appearance", "Theme, window material, and your space's colour."],
   layout: ["Tabs & layout", "Where the navigation controls live and how the sidebar behaves."],
   shortcuts: ["Keyboard shortcuts", "Quick navigation for tabs, spaces, screenshots, and tools."],
@@ -163,7 +167,7 @@ export default function SettingsPage() {
               {(s) => (
                 <div class="st-sec-enter">
                   <h2 class="st-page-title">{TITLES[s][0]}</h2>
-                  <p class="st-page-desc">{TITLES[s][1]}</p>
+                  <p class="st-page-desc">{s === "passwords" ? `Saved in the ${vaultProfileName()} profile. Encrypted on your device with Windows DPAPI.` : TITLES[s][1]}</p>
                   <SectionBody sec={s} />
                 </div>
               )}
@@ -229,9 +233,120 @@ function SearchResults(p: { query: string }) {
   );
 }
 
+function ProfilesSection() {
+  const confirm = useInlineConfirm();
+  const [newName, setNewName] = createSignal("");
+  const [renamingId, setRenamingId] = createSignal<string | null>(null);
+  const profiles = () => state.profiles ?? [];
+  const spaceCount = (key: string | null) =>
+    state.spaces.filter((s) => !s.agent && !(s.profile ?? "").startsWith("agent-") && (s.profile ?? null) === key).length;
+
+  const clearData = (key: string) => send({ kind: "profile", op: "clearData", id: key });
+
+  const profileMenu = (e: MouseEvent, id: string) => {
+    const name = () => (state.profiles ?? []).find((p) => p.id === id)?.name ?? "";
+    const items: MenuItem[] = [
+      { label: "Rename", onSelect: () => setRenamingId(id) },
+      {
+        label: "Clear browsing data…",
+        onSelect: () =>
+          reopenMenu([
+            { heading: `Clear all browsing data for “${name()}”?` },
+            { label: "Clear data", danger: true, onSelect: () => clearData(id) },
+            { label: "Cancel", onSelect: () => {} },
+          ]),
+      },
+      { separator: true },
+      {
+        label: "Delete…",
+        danger: true,
+        onSelect: () =>
+          reopenMenu([
+            { heading: `Delete profile “${name()}”? Its spaces become Personal.` },
+            { label: "Delete", danger: true, onSelect: () => act({ type: "deleteProfile", id }) },
+            { label: "Cancel", onSelect: () => {} },
+          ]),
+      },
+    ];
+    openMenu(e, items);
+  };
+
+  return (
+    <Group
+      title="Profiles"
+      note="Each profile has its own logins, cookies, Essentials, saved passwords and extensions."
+    >
+      <Row
+        label="Personal"
+        desc={`Default profile · ${spaceCount(null)} space${spaceCount(null) === 1 ? "" : "s"}`}
+        icon={<span class="prof-tile">P</span>}
+      >
+        <Button
+          variant={confirm.armedKey() === "clear-" ? "danger" : "default"}
+          onClick={() => confirm.arm("clear-", () => clearData(""))}
+        >
+          {confirm.armedKey() === "clear-" ? "Confirm clear?" : "Clear browsing data"}
+        </Button>
+      </Row>
+      <For each={profiles()}>
+        {(prof) => (
+          <Row
+            label={
+              renamingId() === prof.id ? (
+                <input
+                  class="m-input prof-rename"
+                  value={prof.name}
+                  maxLength={40}
+                  ref={(el) => requestAnimationFrame(() => (el.focus(), el.select()))}
+                  onBlur={(e) => {
+                    const v = e.currentTarget.value.trim();
+                    if (v && v !== prof.name) act({ type: "renameProfile", id: prof.id, name: v });
+                    setRenamingId(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") e.currentTarget.blur();
+                    if (e.key === "Escape") setRenamingId(null);
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                />
+              ) : (
+                prof.name
+              )
+            }
+            desc={`${spaceCount(prof.id)} space${spaceCount(prof.id) === 1 ? "" : "s"}`}
+            icon={<span class="prof-tile">{prof.name.trim().charAt(0).toUpperCase()}</span>}
+          >
+            <Button variant="ghost" onClick={(e) => profileMenu(e, prof.id)}>
+              …
+            </Button>
+          </Row>
+        )}
+      </For>
+      <Row label="New profile">
+        <span class="prof-create">
+          <TextInput value={newName()} onInput={setNewName} placeholder="New profile name" />
+          <Button
+            variant="primary"
+            disabled={!newName().trim()}
+            onClick={() => {
+              act({ type: "createProfile", name: newName().trim() });
+              setNewName("");
+            }}
+          >
+            Create
+          </Button>
+        </span>
+      </Row>
+    </Group>
+  );
+}
+
 function SectionBody(p: { sec: SettingsSection }) {
   return (
     <>
+      <Show when={p.sec === "profiles"}>
+        <ProfilesSection />
+      </Show>
       <Show when={p.sec === "general"}>
         <Group title="Search engine">
           <Row label="Address bar and Command Bar search engine">

@@ -914,7 +914,8 @@ fn pwstr_to_string(f: impl FnOnce(&mut windows::core::PWSTR) -> windows::core::R
 /// and surface it as Page.javascriptDialogOpening until the agent answers.
 pub fn script_dialog_opened(h: &mut Host, tab: TabId, args: ICoreWebView2ScriptDialogOpeningEventArgs, deferral: Option<ICoreWebView2Deferral>) {
     let Some(t) = h.state.tab(tab) else { return };
-    if t.essential || h.state.space(t.space).and_then(|s| s.profile.as_ref()).is_none() {
+    let agent = h.state.space(t.space).is_some_and(|s| crate::state::is_agent_profile(&s.profile));
+    if t.essential || !agent {
         return;
     }
     unsafe {
@@ -949,7 +950,8 @@ pub fn script_dialog_opened(h: &mut Host, tab: TabId, args: ICoreWebView2ScriptD
 /// requested download dir and emit Page.downloadWillBegin / downloadProgress.
 pub fn download_starting(h: &mut Host, tab: TabId, args: ICoreWebView2DownloadStartingEventArgs, deferral: Option<ICoreWebView2Deferral>) {
     let Some(t) = h.state.tab(tab) else { return };
-    if t.essential || h.state.space(t.space).and_then(|s| s.profile.as_ref()).is_none() {
+    let agent = h.state.space(t.space).is_some_and(|s| crate::state::is_agent_profile(&s.profile));
+    if t.essential || !agent {
         return;
     }
     let space = t.space;

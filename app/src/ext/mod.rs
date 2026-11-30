@@ -36,10 +36,17 @@ pub struct ExtInfo {
     pub options: Option<String>,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// Profile keys this extension is installed into ("" = Personal).
+    #[serde(default = "personal_only")]
+    pub profiles: Vec<String>,
 }
 
 fn yes() -> bool {
     true
+}
+
+fn personal_only() -> Vec<String> {
+    vec![String::new()]
 }
 
 struct Pending {
@@ -54,6 +61,8 @@ pub struct Extensions {
     pub list: Vec<ExtInfo>,
     pending: Option<Pending>,
     busy: bool,
+    /// Profile keys whose registered extensions were verified this session.
+    pub checked: std::collections::HashSet<String>,
 }
 
 fn registry_path() -> PathBuf {
@@ -70,7 +79,7 @@ impl Extensions {
         Self { list, ..Default::default() }
     }
 
-    fn save(&self) {
+    pub fn save(&self) {
         let path = registry_path();
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -81,10 +90,12 @@ impl Extensions {
         }
     }
 
-    pub fn list(&self) -> Value {
+    /// Metadata for the extensions installed into one profile ("" = Personal).
+    pub fn list_for(&self, profile: &str) -> Value {
         json!(self
             .list
             .iter()
+            .filter(|e| e.profiles.iter().any(|p| p == profile))
             .map(|e| json!({ "id": e.id, "name": e.name, "icon": e.icon, "enabled": e.enabled, "popup": e.popup.is_some(), "options": e.options.is_some() }))
             .collect::<Vec<_>>())
     }
@@ -126,7 +137,7 @@ fn prepare(id: &str) -> Result<(crx::Crx, ExtInfo), String> {
     let popup = action["default_popup"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
     let options = m["options_ui"]["page"].as_str().or(m["options_page"].as_str()).map(str::to_owned);
     let dir = root_dir().join(id).join(&version);
-    Ok((crx, ExtInfo { id: id.to_string(), name, version, dir, icon, popup, options, enabled: true }))
+    Ok((crx, ExtInfo { id: id.to_string(), name, version, dir, icon, popup, options, enabled: true, profiles: vec![String::new()] }))
 }
 
 fn permissions(zip: &[u8]) -> Vec<String> {
@@ -177,6 +188,18 @@ impl Host {
     /// The default (tabs) profile, through any live tab or popup webview.
     fn tabs_profile(&self) -> Option<ICoreWebView2Profile7> {
         self.views.values().next().map(|v| &v.core).or(self.popup.as_ref().map(|p| &p.view.core)).and_then(profile_of)
+    }
+
+    /// The WebView2 profile object for a profile key, resolved through a live
+    /// webview that belongs to it. None when no webview of that profile exists.
+    fn profile_for_key(&self, key: &str) -> Option<ICoreWebView2Profile7> {
+        self.views
+            .iter()
+            .find_map(|(tab, v)| {
+                let t = self.state.tab(*tab)?;
+                (self.state.tab_profile(t).unwrap_or_default() == key).then(|| &v.core)
+            })
+            .and_then(profile_of)
     }
 
     pub fn on_store_message(&mut self, tab: TabId, json: &str) {
@@ -247,8 +270,14 @@ impl Host {
                 }
                 self.send(json!({ "kind": "install", "phase": "installing", "id": id }));
                 std::thread::spawn(move || {
-                    let _ = std::fs::remove_dir_all(&p.info.dir);
-                    let res = crx::unpack(&p.crx, &p.info.dir);
+                    // Already on disk for another profile at the same version: reuse the files.
+                    let reuse = p.info.dir.join("manifest.json").is_file();
+                    let res = if reuse {
+                        Ok(())
+                    } else {
+                        let _ = std::fs::remove_dir_all(&p.info.dir);
+                        crx::unpack(&p.crx, &p.info.dir)
+                    };
                     post(move |h| match res {
                         Ok(()) => h.load_extension(p.tab, p.info),
                         Err(e) => h.install_failed(p.tab, &e),
@@ -303,9 +332,16 @@ impl Host {
     }
 
     fn forget_extension(&mut self, id: &str) {
-        if let Some(i) = self.ext.list.iter().position(|e| e.id == id) {
-            let e = self.ext.list.remove(i);
-            let _ = std::fs::remove_dir_all(e.dir.parent().unwrap_or(&e.dir));
+        let key = self.pw_key_current();
+        if let Some(e) = self.ext.list.iter_mut().find(|e| e.id == id) {
+            e.profiles.retain(|p| *p != key);
+        }
+        let orphaned = self.ext.get(id).is_some_and(|e| e.profiles.is_empty());
+        if orphaned {
+            if let Some(i) = self.ext.list.iter().position(|e| e.id == id) {
+                let e = self.ext.list.remove(i);
+                let _ = std::fs::remove_dir_all(e.dir.parent().unwrap_or(&e.dir));
+            }
         }
         if self.popup.as_ref().is_some_and(|p| p.ext == id) {
             self.close_popup();
@@ -322,7 +358,8 @@ impl Host {
         missing: impl FnOnce(&mut Host) + 'static,
         f: impl FnOnce(&mut Host, (String, ICoreWebView2BrowserExtension)) + 'static,
     ) {
-        let Some(profile) = self.tabs_profile() else {
+        let key = self.pw_key_current();
+        let Some(profile) = self.profile_for_key(&key).or_else(|| self.tabs_profile()) else {
             missing(self);
             return;
         };
@@ -413,17 +450,81 @@ impl Host {
         }
     }
 
-    fn install_done(&mut self, tab: TabId, info: ExtInfo, loaded_id: Option<String>) {
+    fn install_done(&mut self, tab: TabId, mut info: ExtInfo, loaded_id: Option<String>) {
         if loaded_id.as_deref().is_some_and(|l| l != info.id) {
             eprintln!("[mirage] extension loaded with id {loaded_id:?}, expected {}", info.id);
         }
+        let key = self.pw_key_tab(tab);
+        // Merge with an existing entry (same files, more profiles).
+        let existing = self.ext.get(&info.id).map(|e| e.profiles.clone());
         self.ext.list.retain(|e| e.id != info.id);
         let name = info.name.clone();
+        info.profiles = existing.unwrap_or_default();
+        if !info.profiles.iter().any(|p| *p == key) {
+            info.profiles.push(key);
+        }
+        if info.profiles.is_empty() {
+            info.profiles.push(String::new());
+        }
         self.ext.list.push(info);
         self.ext.save();
         self.ext.busy = false;
         self.send(json!({ "kind": "install", "phase": "done", "name": name }));
         self.emit_extensions();
         self.notify_store(tab);
+    }
+
+    /// WebView2 persists extensions per profile; when a profile's first webview appears,
+    /// verify the registered ones are actually loaded and add any that are missing.
+    pub fn ensure_profile_extensions(&mut self, tab: TabId) {
+        let key = self.pw_key_tab(tab);
+        if key.starts_with("agent-") || self.ext.checked.contains(&key) {
+            return;
+        }
+        let registered: Vec<(String, std::path::PathBuf)> = self
+            .ext
+            .list
+            .iter()
+            .filter(|e| e.profiles.iter().any(|p| *p == key) && e.dir.join("manifest.json").is_file())
+            .map(|e| (e.id.clone(), e.dir.clone()))
+            .collect();
+        self.ext.checked.insert(key.clone());
+        if registered.is_empty() {
+            return;
+        }
+        let Some(profile) = self.views.get(&tab).map(|v| &v.core).and_then(profile_of) else { return };
+        let profile_inner = profile.clone();
+        unsafe {
+            let _ = profile.GetBrowserExtensions(&ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |hr, list| {
+                hr?;
+                let mut loaded: Vec<String> = Vec::new();
+                if let Some(list) = list {
+                    let mut count = 0u32;
+                    list.Count(&mut count)?;
+                    for i in 0..count {
+                        let ext = list.GetValueAtIndex(i)?;
+                        let mut p = PWSTR::null();
+                        ext.Id(&mut p)?;
+                        loaded.push(webview2_com::take_pwstr(p));
+                    }
+                }
+                for (id, dir) in &registered {
+                    if loaded.iter().any(|l| l == id) {
+                        continue;
+                    }
+                    let path = HSTRING::from(dir.as_os_str());
+                    let _ = profile_inner.AddBrowserExtension(
+                        &path,
+                        &ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |hr, _| {
+                            if let Err(e) = hr {
+                                eprintln!("[mirage] re-adding extension to profile failed: {e}");
+                            }
+                            Ok(())
+                        })),
+                    );
+                }
+                Ok(())
+            })));
+        }
     }
 }

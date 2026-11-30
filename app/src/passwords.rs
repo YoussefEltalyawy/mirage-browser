@@ -50,8 +50,13 @@ pub struct PasswordVault {
     pub autofill_rect: Option<[f64; 4]>,
 }
 
-fn vault_path() -> PathBuf {
-    crate::session::data_dir().join("passwords.dat")
+/// Vault file for a profile key ("" = Personal, otherwise passwords-<key>.dat).
+pub fn vault_path_for(key: &str) -> PathBuf {
+    if key.is_empty() {
+        crate::session::data_dir().join("passwords.dat")
+    } else {
+        crate::session::data_dir().join(format!("passwords-{key}.dat"))
+    }
 }
 
 /// Normalizes a URL or bare domain into `(origin, normalized_host)` (e.g. `("https://github.com", "github.com")`).
@@ -188,8 +193,8 @@ pub fn generate_password(length: usize, symbols: bool) -> String {
 }
 
 impl PasswordVault {
-    pub fn load() -> Self {
-        Self::load_from(vault_path())
+    pub fn load_key(key: &str) -> Self {
+        Self::load_from(vault_path_for(key))
     }
 
     pub fn load_from(path: PathBuf) -> Self {

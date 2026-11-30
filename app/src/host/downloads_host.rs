@@ -143,7 +143,7 @@ impl Host {
             .state
             .tab(tab)
             .and_then(|t| self.state.space(t.space))
-            .is_some_and(|s| s.profile.is_some())
+            .is_some_and(|s| crate::state::is_agent_profile(&s.profile))
             && (self.agent.download_dir.is_some() || self.agent.download_denied);
         if agent_routed {
             return crate::agent::cdp::download_starting(self, tab, args, deferral);

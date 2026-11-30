@@ -168,3 +168,7 @@ export const IconFilePdf = () => (
 export const IconFileApp = () => (
   <Svg size={18}><rect x="2.5" y="2.5" width="11" height="11" rx="2.5" /><path d="M5.5 8l2 2 3-3.5" /></Svg>
 );
+
+export const IconUser = () => (
+  <Svg><circle cx="8" cy="5.5" r="2.5" /><path d="M3.5 13.5c.6-2.5 2.4-4 4.5-4s3.9 1.5 4.5 4" /></Svg>
+);

@@ -51,15 +51,21 @@ fn pick_save_csv(hwnd: HWND) -> Option<PathBuf> {
 }
 
 impl Host {
-    pub fn emit_passwords(&self) {
+    pub fn emit_passwords(&mut self) {
+        let key = self.pw_key_current();
+        let name = self.state.profile_name(&self.state.current_profile());
+        let vault = self.vault(&key).public_snapshot();
         self.send(json!({
             "kind": "passwords",
-            "vault": self.passwords.public_snapshot(),
+            "vault": vault,
+            "profile": key,
+            "profileName": name,
         }));
     }
 
     pub fn dismiss_autofill(&mut self) {
-        if self.passwords.autofill_rect.take().is_some() {
+        let key = self.pw_key_current();
+        if self.vault(&key).autofill_rect.take().is_some() {
             self.send(json!({ "kind": "autofill", "open": false }));
         }
     }
@@ -84,11 +90,12 @@ impl Host {
                 if self.visible_tab() != Some(tab) {
                     return;
                 }
-                let Some(v) = self.views.get(&tab) else { return };
+                let Some((vl, vt)) = self.views.get(&tab).map(|v| (v.rect.left, v.rect.top)) else { return };
                 let field = msg["field"].as_str().unwrap_or("password");
                 let rect: [f64; 4] = serde_json::from_value(msg["rect"].clone()).unwrap_or([0.0, 0.0, 180.0, 32.0]);
+                let key = self.pw_key_tab(tab);
                 let matches: Vec<_> = self
-                    .passwords
+                    .vault(&key)
                     .for_url(source)
                     .into_iter()
                     .map(|c| json!({ "id": c.id, "username": c.username, "host": c.host }))
@@ -98,15 +105,15 @@ impl Host {
                     self.dismiss_autofill();
                     return;
                 }
-                let page_x = v.rect.left as f64 / self.scale;
-                let page_y = v.rect.top as f64 / self.scale;
+                let page_x = vl as f64 / self.scale;
+                let page_y = vt as f64 / self.scale;
                 let x = (page_x + rect[0]).max(8.0);
                 let input_top = page_y + rect[1];
                 let y = (input_top + rect[3] + 4.0).max(44.0);
                 let w = rect[2].clamp(220.0, 320.0);
                 let item_rows = matches.len() + usize::from(suggest_new);
                 let est_h = (item_rows as f64) * 50.0 + 44.0;
-                self.passwords.autofill_rect = Some([x, y, w, est_h]);
+                self.vault(&key).autofill_rect = Some([x, y, w, est_h]);
                 self.send(json!({
                     "kind": "autofill",
                     "open": true,
@@ -127,7 +134,8 @@ impl Host {
                 }
                 let username = msg["username"].as_str().unwrap_or("");
                 let password = msg["password"].as_str().unwrap_or("");
-                if let Some(prompt) = self.passwords.check_submission(source, username, password) {
+                let key = self.pw_key_tab(tab);
+                if let Some(prompt) = self.vault(&key).check_submission(source, username, password) {
                     self.send(json!({
                         "kind": "pwPrompt",
                         "open": true,
@@ -137,7 +145,8 @@ impl Host {
                         "username": prompt.username,
                         "password": prompt.password,
                     }));
-                    self.passwords.pending = Some(prompt);
+                    self.vaults.values_mut().for_each(|v| v.pending = None);
+                    self.vault(&key).pending = Some(prompt);
                 }
             }
             _ => {}
@@ -163,7 +172,7 @@ impl Host {
                 let site = msg["site"].as_str().unwrap_or("");
                 let user = msg["username"].as_str().unwrap_or("");
                 let pw = msg["password"].as_str().unwrap_or("");
-                if self.passwords.upsert(site, user, pw).is_some() {
+                if self.vault_current().upsert(site, user, pw).is_some() {
                     self.emit_passwords();
                 }
             }
@@ -172,13 +181,13 @@ impl Host {
                 let site = msg["site"].as_str();
                 let user = msg["username"].as_str();
                 let pw = msg["password"].as_str();
-                if self.passwords.update(id, site, user, pw) {
+                if self.vault_current().update(id, site, user, pw) {
                     self.emit_passwords();
                 }
             }
             Some("remove") => {
                 if let Some(id) = msg["id"].as_u64() {
-                    if self.passwords.remove(id) {
+                    if self.vault_current().remove(id) {
                         self.emit_passwords();
                     }
                 }
@@ -186,12 +195,13 @@ impl Host {
             Some("reveal") => {
                 let Some(id) = msg["id"].as_u64() else { return };
                 let purpose = msg["purpose"].as_str().unwrap_or("view");
-                if let Some(c) = self.passwords.get(id) {
+                let pw = self.vault_current().get(id).map(|c| c.password.clone());
+                if let Some(pw) = pw {
                     self.send(json!({
                         "kind": "pwRevealed",
                         "id": id,
                         "purpose": purpose,
-                        "password": c.password,
+                        "password": pw,
                     }));
                 }
             }
@@ -205,13 +215,14 @@ impl Host {
                     v.core.Source(&mut p).ok()?;
                     Some(webview2_com::take_pwstr(p))
                 });
+                let key = self.pw_key_tab(tab);
                 let Some((user, pw)) = live_url.and_then(|u| {
-                    let c = self.passwords.get(cred_id)?;
+                    let c = self.vault(&key).get(cred_id)?;
                     passwords::matches_url(c, &u).then(|| (c.username.clone(), c.password.clone()))
                 }) else {
                     return;
                 };
-                self.passwords.touch_used(cred_id);
+                self.vault(&key).touch_used(cred_id);
                 self.execute_fill_in_tab(tab, &user, &pw, false);
                 self.emit_passwords();
             }
@@ -232,7 +243,9 @@ impl Host {
                 });
                 self.execute_fill_in_tab(tab, "", &pw, true);
                 if let Some((origin, host)) = live_url.as_deref().and_then(passwords::normalize_site) {
-                    self.passwords.pending = Some(PendingPrompt {
+                    let key = self.pw_key_tab(tab);
+                    self.vaults.values_mut().for_each(|v| v.pending = None);
+                    self.vault(&key).pending = Some(PendingPrompt {
                         origin: origin.clone(),
                         host: host.clone(),
                         username: String::new(),
@@ -251,31 +264,34 @@ impl Host {
                 }
             }
             Some("promptSave") => {
-                let Some(p) = self.passwords.pending.take() else { return };
+                let key = self.pw_key_pending();
+                let Some(p) = self.vault(&key).pending.take() else { return };
                 let user = msg["username"].as_str().unwrap_or(&p.username);
                 let pw = msg["password"].as_str().unwrap_or(&p.password);
                 if let Some(existing_id) = p.existing_id {
-                    self.passwords.update(existing_id, Some(&p.origin), Some(user), Some(pw));
+                    self.vault(&key).update(existing_id, Some(&p.origin), Some(user), Some(pw));
                 } else {
-                    self.passwords.upsert(&p.origin, user, pw);
+                    self.vault(&key).upsert(&p.origin, user, pw);
                 }
                 self.send(json!({ "kind": "pwPrompt", "open": false }));
                 self.emit_passwords();
             }
             Some("promptNever") => {
-                if let Some(p) = self.passwords.pending.take() {
-                    self.passwords.add_never_save(&p.origin);
+                let key = self.pw_key_pending();
+                if let Some(p) = self.vault(&key).pending.take() {
+                    self.vault(&key).add_never_save(&p.origin);
                     self.send(json!({ "kind": "pwPrompt", "open": false }));
                     self.emit_passwords();
                 }
             }
             Some("promptDismiss") => {
-                self.passwords.pending = None;
+                let key = self.pw_key_pending();
+                self.vault(&key).pending = None;
                 self.send(json!({ "kind": "pwPrompt", "open": false }));
             }
             Some("allowHost") => {
                 if let Some(host) = msg["host"].as_str() {
-                    self.passwords.remove_never_save(host);
+                    self.vault_current().remove_never_save(host);
                     self.emit_passwords();
                 }
             }
@@ -284,7 +300,7 @@ impl Host {
                 defer(move |h| {
                     if let Some(path) = pick_open_csv(hwnd) {
                         if let Ok(text) = std::fs::read_to_string(&path) {
-                            let count = h.passwords.import_csv(&text);
+                            let count = h.vault_current().import_csv(&text);
                             h.emit_passwords();
                             h.send(json!({ "kind": "pwImported", "count": count }));
                         }
@@ -295,7 +311,7 @@ impl Host {
                 let hwnd = self.hwnd;
                 defer(move |h| {
                     if let Some(path) = pick_save_csv(hwnd) {
-                        let csv = h.passwords.export_csv();
+                        let csv = h.vault_current().export_csv();
                         if std::fs::write(&path, csv).is_ok() {
                             h.send(json!({ "kind": "pwExported", "path": path.display().to_string() }));
                         }

@@ -907,7 +907,6 @@
 .menu-item {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
   width: 100%;
   height: 30px;
@@ -921,6 +920,7 @@
   text-align: left;
   cursor: pointer;
 }
+.menu-item > span:not(.menu-check):not(.menu-hint) { flex: 1; }
 .menu-item:hover { background: var(--m-fill); }
 .menu-item:disabled { opacity: 0.4; cursor: default; }
 .menu-item.danger { color: var(--m-danger); }
@@ -1435,3 +1435,35 @@
   text-align: center;
   font-size: 13px;
 }
+
+/* leading check glyph column in menu items */
+.menu-check {
+  display: inline-block;
+  width: 14px;
+  flex: none;
+  margin-right: 2px;
+  font-size: 11px;
+  color: var(--m-accent-text, currentColor);
+}
+
+/* Profiles settings */
+.prof-tile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--m-fill);
+  color: var(--m-text-2);
+  font-size: 13px;
+  font-weight: 600;
+  flex: none;
+}
+.prof-create {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.prof-create .m-input { width: 180px; }
+.prof-rename { height: 26px; font-size: 13px; padding: 0 8px; }

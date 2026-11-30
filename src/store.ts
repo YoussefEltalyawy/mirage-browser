@@ -14,7 +14,7 @@ import {
   type Tab,
 } from "./ipc";
 
-export type SettingsSection = "general" | "appearance" | "layout" | "screenshots" | "downloads" | "passwords" | "agents" | "extensions" | "shortcuts";
+export type SettingsSection = "general" | "profiles" | "appearance" | "layout" | "screenshots" | "downloads" | "passwords" | "agents" | "extensions" | "shortcuts";
 
 const [state, setState] = createStore<Snapshot>({
   spaces: [],
@@ -42,6 +42,7 @@ export const [windowActive, setWindowActive] = createSignal(true);
 export const [hoverLink, setHoverLink] = createSignal("");
 export const [extensions, setExtensions] = createSignal<Extension[]>([]);
 export const [vault, setVault] = createSignal<PasswordVaultState>({ items: [], neverSave: [] });
+export const [vaultProfileName, setVaultProfileName] = createSignal<string>("Personal");
 export const [autofill, setAutofill] = createSignal<AutofillState | null>(null);
 export const [pwPrompt, setPwPrompt] = createSignal<PwPromptState | null>(null);
 export interface AgentsInfo {
@@ -61,7 +62,7 @@ export const currentSpace = (): Space | undefined => state.spaces.find((s) => s.
 export const isSettingsTab = () => (activeTab()?.url ?? "").startsWith("mirage://settings");
 export const isDownloadsTab = () => (activeTab()?.url ?? "").startsWith("mirage://downloads");
 export const isInternalTab = () => (activeTab()?.url ?? "").startsWith("mirage://");
-const SECTIONS: SettingsSection[] = ["general", "appearance", "layout", "screenshots", "downloads", "passwords", "agents", "extensions", "shortcuts"];
+const SECTIONS: SettingsSection[] = ["general", "profiles", "appearance", "layout", "screenshots", "downloads", "passwords", "agents", "extensions", "shortcuts"];
 export const settingsSection = (): SettingsSection => {
   const m = (activeTab()?.url ?? "").match(/^mirage:\/\/settings\/([a-z]+)/);
   if (m && m[1] === "search") return "general";
@@ -146,7 +147,11 @@ export const siteLogins = createMemo<SavedCredential[]>(() => {
 });
 
 export const isAdaptive = () => state.settings.navInPage && state.settings.navStyle === "adaptive";
-export const essentialTabs = () => state.tabs.filter((t) => t.essential);
+export const currentProfileKey = () => state.spaces.find((s) => s.id === state.currentSpace)?.profile ?? null;
+export const essentialTabs = () => {
+  const cur = currentProfileKey();
+  return state.tabs.filter((t) => t.essential && (t.essentialProfile ?? null) === cur);
+};
 export const pinnedTabs = () => state.tabs.filter((t) => !t.essential && t.space === state.currentSpace && t.pinned);
 export const todayTabs = () => state.tabs.filter((t) => !t.essential && t.space === state.currentSpace && !t.pinned);
 
@@ -176,7 +181,10 @@ export function initStore() {
   on("peek", (m) => setPeek(m.on));
   on("link", (m) => setHoverLink(m.url));
   on("extensions", (m) => setExtensions(m.list));
-  on("passwords", (m) => setVault(m.vault));
+  on("passwords", (m) => {
+    setVault(m.vault);
+    if (m.profileName) setVaultProfileName(m.profileName);
+  });
   on("autofill", (m) => setAutofill(m.open ? m : null));
   on("pwPrompt", (m) => setPwPrompt(m.open ? m : null));
   on("screenshotInfo", (m) => setDefaultScreenshotDir(m.defaultDir));

@@ -162,6 +162,12 @@ impl Host {
                 }
             }
             Some("agentSettings") => self.on_agent_settings(&msg),
+            Some("profile") => {
+                if msg["op"].as_str() == Some("clearData") {
+                    let id = msg["id"].as_str().unwrap_or_default();
+                    self.profile_data(id.to_owned(), false);
+                }
+            }
             Some("download") => self.on_download_message(&msg),
             Some("thumbnails") => self.on_thumbnails(&msg),
             Some("password") => self.on_password_ui_message(&msg),
@@ -208,7 +214,8 @@ impl Host {
     }
 
     pub fn emit_extensions(&self) {
-        self.send(json!({ "kind": "extensions", "list": self.ext.list() }));
+        let key = self.state.current_profile().unwrap_or_default();
+        self.send(json!({ "kind": "extensions", "list": self.ext.list_for(&key) }));
     }
 
     /// Settings -> Agents snapshot: registry, live agent Spaces, setup state.
@@ -280,7 +287,7 @@ impl Host {
             }
             Some("clearData") => {
                 if let Some(id) = msg["id"].as_str() {
-                    self.agent_profile_data(id.to_owned(), false);
+                    self.profile_data(id.to_owned(), false);
                 }
             }
             Some("delete") => {
@@ -296,7 +303,7 @@ impl Host {
                     for sid in ids {
                         self.dispatch(Action::AgentCloseSpace { id: sid });
                     }
-                    self.agent_profile_data(id.clone(), true);
+                    self.profile_data(id.clone(), true);
                     crate::agents::delete(&id);
                 }
             }
@@ -308,11 +315,11 @@ impl Host {
 
     /// Clear or delete a WebView2 profile's data. Uses a live tab's webview
     /// when one exists, else a temporary hidden controller for that profile.
-    fn agent_profile_data(&mut self, profile: String, delete: bool) {
+    pub fn profile_data(&mut self, profile: String, delete: bool) {
         let core = self.views.iter().find_map(|(tab, v)| {
             let t = self.state.tab(*tab)?;
-            let s = self.state.space(t.space)?;
-            (s.profile.as_deref() == Some(profile.as_str())).then(|| v.core.clone())
+            let key = self.state.tab_profile(t).unwrap_or_default();
+            (key == profile).then(|| v.core.clone())
         });
         let run = move |core: ICoreWebView2| {
             unsafe {
@@ -340,7 +347,8 @@ impl Host {
         let Some(env) = self.env.clone() else { return };
         let hwnd = self.hwnd;
         let name = profile.clone();
-        let _ = view::create(&env, hwnd, Some(&name), move |res| {
+        let named = (!name.is_empty()).then_some(name.as_str());
+        let _ = view::create(&env, hwnd, named, move |res| {
             defer(move |_h| {
                 let Ok(comp) = res else { return };
                 unsafe {

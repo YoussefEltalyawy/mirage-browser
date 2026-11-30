@@ -1,5 +1,6 @@
 import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { act, type Space } from "../ipc";
+import { openSettings } from "../store";
 import { currentSpace, state } from "../store";
 import { IconBot, IconPlus } from "./icons";
 import { openMenu, closeMenu, reopenMenu, type MenuItem } from "./Menu";
@@ -15,6 +16,30 @@ function startRename(s: Space) {
 
 function spaceMenu(s: Space): MenuItem[] {
   const count = state.tabs.filter((t) => t.space === s.id).length;
+  const agentSpace = !!s.agent || (s.profile ?? "").startsWith("agent-");
+  const profiles = state.profiles ?? [];
+  const profileItems: MenuItem[] = agentSpace
+    ? []
+    : [
+        { separator: true },
+        { heading: "Profile" },
+        {
+          label: "Personal",
+          checked: !s.profile,
+          onSelect: () => act({ type: "setSpaceProfile", space: s.id, profile: null }),
+        },
+        ...profiles.map(
+          (p): MenuItem => ({
+            label: p.name,
+            checked: s.profile === p.id,
+            onSelect: () => act({ type: "setSpaceProfile", space: s.id, profile: p.id }),
+          }),
+        ),
+        {
+          label: "New profile…",
+          onSelect: () => openSettings("profiles"),
+        },
+      ];
   return [
     { label: "Rename", onSelect: () => startRename(s) },
     {
@@ -37,6 +62,7 @@ function spaceMenu(s: Space): MenuItem[] {
         </div>
       ),
     },
+    ...profileItems,
     { separator: true },
     ...(s.agent
       ? ([
@@ -101,7 +127,7 @@ export function SpaceHeader() {
             fallback={
               <>
                 <span class="space-name" onDblClick={() => setRenaming(s().id)}>{s().name}</span>
-                <Show when={s().agent || s().profile}>
+                <Show when={s().agent || (s().profile ?? "").startsWith("agent-")}>
                   <button
                     class="space-back-personal"
                     title="Back to Personal"
@@ -170,13 +196,21 @@ export function SpaceBar() {
   return (
     <div class="spacebar">
       <div class="space-dots" classList={{ clipL: edges().l, clipR: edges().r }} ref={dots}>
-        <For each={state.spaces.filter((sp) => !sp.agent && !sp.profile)}>
+        <For each={state.spaces.filter((sp) => !sp.agent && !(sp.profile ?? "").startsWith("agent-"))}>
           {(s, i) => (
             <button
               class="space-dot"
               classList={{ active: s.id === state.currentSpace, agent: !!s.agent }}
               style={{ "--h": s.hue }}
-              title={s.agent ? `${s.name} — ${s.agent.agent}${s.agent.status ? ` · ${s.agent.status}` : ""}${i() < 9 ? `  (Ctrl+Shift+${i() + 1})` : ""}` : i() < 9 ? `${s.name}  (Ctrl+Shift+${i() + 1})` : s.name}
+              title={(() => {
+                const prof = s.profile ? (state.profiles ?? []).find((p) => p.id === s.profile)?.name : null;
+                const base = prof ? `${s.name} · ${prof}` : s.name;
+                return s.agent
+                  ? `${s.name} — ${s.agent.agent}${s.agent.status ? ` · ${s.agent.status}` : ""}${i() < 9 ? `  (Ctrl+Shift+${i() + 1})` : ""}`
+                  : i() < 9
+                    ? `${base}  (Ctrl+Shift+${i() + 1})`
+                    : base;
+              })()}
               onClick={() => act({ type: "switchSpace", id: s.id })}
               onDblClick={() => startRename(s)}
               onContextMenu={(e) => openMenu(e, spaceMenu(s))}

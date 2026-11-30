@@ -137,6 +137,9 @@ pub struct Tab {
     /// Tab whose `window.open` created this one; closing returns there.
     #[serde(skip)]
     pub opener: Option<TabId>,
+    /// User profile this essential belongs to (None = Personal). Only meaningful for essentials.
+    #[serde(default)]
+    pub essential_profile: Option<String>,
 }
 
 /// Agent ownership of a task space (the ego bindings contract).
@@ -184,6 +187,15 @@ pub struct Closed {
     pub space: SpaceId,
 }
 
+/// A user profile (Arc-style): own cookies/storage, Essentials, passwords and extensions.
+/// Personal is implicit (profile key None / "") and never appears in this list.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UserProfile {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct State {
@@ -198,6 +210,8 @@ pub struct State {
     pub closed: Vec<Closed>,
     #[serde(default)]
     pub settings: Settings,
+    #[serde(default)]
+    pub profiles: Vec<UserProfile>,
 }
 
 /// User preferences (persisted with the session).
@@ -281,7 +295,20 @@ impl Default for State {
             sidebar_collapsed: false,
             closed: Vec::new(),
             settings: Settings::default(),
+            profiles: Vec::new(),
         }
+    }
+}
+
+/// True when a WebView2 profile id belongs to an agent (`agent-*`).
+pub fn is_agent_profile(p: &Option<String>) -> bool {
+    p.as_deref().is_some_and(|p| p.starts_with("agent-"))
+}
+
+impl Space {
+    /// Agent-owned or agent-profiled space: hidden from the user's space bar, automation-driven.
+    pub fn is_agent(&self) -> bool {
+        self.agent.is_some() || is_agent_profile(&self.profile)
     }
 }
 
@@ -357,6 +384,11 @@ pub enum Action {
     AgentActivateTab { space: SpaceId, id: TabId },
     /// Agent closes a tab inside its space.
     AgentCloseTab { id: TabId },
+    // ---- user profiles ----
+    CreateProfile { name: String },
+    RenameProfile { id: String, name: String },
+    DeleteProfile { id: String },
+    SetSpaceProfile { space: SpaceId, profile: Option<String> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -388,6 +420,8 @@ pub enum Effect {
     Ui(&'static str),
     /// Move keyboard focus to the chrome UI (internal pages have no webview).
     FocusUi,
+    /// Delete a user profile's WebView2 data, vault and extension memberships.
+    DeleteProfileData(String),
 }
 
 pub fn now_ms() -> u64 {
@@ -463,6 +497,28 @@ impl State {
         self.spaces.iter().find(|s| s.id == id)
     }
 
+    /// The WebView2 profile key a tab belongs to: essentials use their own
+    /// profile, other tabs their Space's. None/"" = Personal.
+    pub fn tab_profile(&self, tab: &Tab) -> Option<String> {
+        if tab.essential {
+            tab.essential_profile.clone()
+        } else {
+            self.space(tab.space).and_then(|s| s.profile.clone())
+        }
+    }
+
+    /// The profile of the current Space (None = Personal).
+    pub fn current_profile(&self) -> Option<String> {
+        self.space(self.current_space).and_then(|s| s.profile.clone())
+    }
+
+    pub fn profile_name(&self, id: &Option<String>) -> String {
+        match id {
+            None => "Personal".into(),
+            Some(id) => self.profiles.iter().find(|p| &p.id == id).map(|p| p.name.clone()).unwrap_or_else(|| "Personal".into()),
+        }
+    }
+
     /// Whether two spaces share a WebView2 profile (tabs may only move between them).
     fn same_profile(&self, a: SpaceId, b: SpaceId) -> bool {
         match (self.space(a), self.space(b)) {
@@ -490,7 +546,8 @@ impl State {
 
     /// Sidebar order for a space: global Essentials first, then the space's Pinned, then Today.
     pub fn space_list(&self, space: SpaceId) -> Vec<TabId> {
-        let essentials = self.tabs.iter().filter(|t| t.essential);
+        let list_profile = self.space(space).and_then(|s| s.profile.clone());
+        let essentials = self.tabs.iter().filter(|t| t.essential && t.essential_profile == list_profile);
         let in_space = |pinned: bool| self.tabs.iter().filter(move |t| !t.essential && t.space == space && t.pinned == pinned);
         essentials.chain(in_space(true)).chain(in_space(false)).map(|t| t.id).collect()
     }
@@ -504,7 +561,11 @@ impl State {
     }
 
     fn essential_end(&self) -> usize {
-        self.tabs.iter().rposition(|t| t.essential).map_or(0, |i| i + 1)
+        let cur = self.current_profile();
+        self.tabs.iter().rposition(|t| t.essential && t.essential_profile == cur).map_or_else(
+            || self.tabs.iter().position(|t| !t.essential).unwrap_or(self.tabs.len()),
+            |i| i + 1,
+        )
     }
 
     /// Vec index where a tab of `space` lands at the top of Today (or end of Pinned).
@@ -580,6 +641,7 @@ impl State {
                 last_active: now_ms(),
                 keep_awake: false,
                 opener: None,
+                essential_profile: None,
             },
         );
         if is_internal_url(&self.tabs[at].url) {
@@ -621,8 +683,28 @@ impl State {
     }
 
     fn activate(&mut self, id: TabId, fx: &mut Vec<Effect>) {
-        let Some((tab_space, essential)) = self.tab(id).map(|t| (t.space, t.essential)) else { return };
-        let target_space = if essential { self.current_space } else { tab_space };
+        let Some((tab_space, essential, essential_profile)) =
+            self.tab(id).map(|t| (t.space, t.essential, t.essential_profile.clone()))
+        else {
+            return;
+        };
+        let mut target_space = if essential { self.current_space } else { tab_space };
+        if essential {
+            // An essential is only at home in Spaces of its own profile. Activated
+            // from elsewhere (command bar), first switch to that profile's Space.
+            let cur = self.current_profile();
+            if essential_profile != cur {
+                if let Some(sp) = self
+                    .spaces
+                    .iter()
+                    .rev()
+                    .find(|s| s.profile == essential_profile && !s.is_agent())
+                    .map(|s| s.id)
+                {
+                    target_space = sp;
+                }
+            }
+        }
         if target_space == self.current_space && self.active() == Some(id) && self.active_live().is_some() {
             return;
         }
@@ -737,6 +819,7 @@ impl State {
         if essential {
             tab.essential = true;
             tab.pinned = false;
+            tab.essential_profile = self.space(self.current_space).and_then(|s| s.profile.clone());
             if tab.pinned_url.is_none() {
                 tab.pinned_url = Some(tab.url.clone());
             }
@@ -944,9 +1027,12 @@ impl State {
             Action::MoveToSpace { id, space } => {
                 // Tabs carry their space's WebView2 profile; never move across profiles.
                 let src = self.tab(id).map(|t| if t.essential { self.current_space } else { t.space });
+                let cross_profile = src.is_some_and(|s| !self.same_profile(s, space));
+                let agent_involved = self.space(space).is_some_and(|s| s.is_agent())
+                    || src.is_some_and(|s| self.space(s).is_some_and(|sp| sp.is_agent()));
                 let valid = self.spaces.iter().any(|s| s.id == space)
                     && self.tab(id).is_some_and(|t| t.essential || t.space != space)
-                    && src.is_some_and(|s| self.same_profile(s, space));
+                    && !agent_involved;
                 if valid {
                     let old = self.tab(id).map(|t| if t.essential { self.current_space } else { t.space }).expect("exists");
                     let was_active = self.spaces.iter().any(|s| s.active == Some(id));
@@ -960,6 +1046,13 @@ impl State {
                     tab.space = space;
                     tab.pinned = false;
                     tab.pinned_url = None;
+                    // Moving across profiles: the webview belongs to the old profile,
+                    // so discard it; it re-creates in the new profile when shown.
+                    if cross_profile && tab.life != Life::Discarded {
+                        fx.push(Effect::Close(id));
+                        tab.life = Life::Discarded;
+                        tab.loading = false;
+                    }
                     let at = self.section_index(space, false);
                     self.tabs.insert(at, tab);
                     for s in self.spaces.iter().map(|s| s.id).collect::<Vec<_>>() {
@@ -999,7 +1092,12 @@ impl State {
                 let id = self.next_id();
                 let hue = HUES[self.spaces.len() % HUES.len()];
                 let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("Space {}", self.spaces.len() + 1));
-                self.spaces.push(Space { id, name, hue, active: None, profile: None, agent: None });
+                // Inherit the current Space's profile, unless that's an agent Space.
+                let profile = self
+                    .space(self.current_space)
+                    .filter(|s| !s.is_agent())
+                    .and_then(|s| s.profile.clone());
+                self.spaces.push(Space { id, name, hue, active: None, profile, agent: None });
                 self.switch_space(id, fx);
             }
             Action::SwitchSpace { id } => self.switch_space(id, fx),
@@ -1008,7 +1106,7 @@ impl State {
                 let personal: Vec<SpaceId> = self
                     .spaces
                     .iter()
-                    .filter(|s| s.agent.is_none() && s.profile.is_none())
+                    .filter(|s| !s.is_agent())
                     .map(|s| s.id)
                     .collect();
                 if let Some(id) = personal.get(index).copied() {
@@ -1131,6 +1229,79 @@ impl State {
                 if let Some(id) = self.active_live() {
                     fx.push(Effect::Focus(id));
                 }
+            }
+            Action::CreateProfile { name } => {
+                let name = name.trim().chars().take(40).collect::<String>();
+                if name.is_empty() {
+                    return;
+                }
+                let slug: String = name.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+                let slug = slug.trim_matches('-').chars().take(24).collect::<String>();
+                let slug = if slug.is_empty() { "profile".into() } else { slug };
+                let mut n = 1;
+                let mut id = format!("user-{slug}-{n}");
+                while self.profiles.iter().any(|p| p.id == id) {
+                    n += 1;
+                    id = format!("user-{slug}-{n}");
+                }
+                self.profiles.push(UserProfile { id, name });
+            }
+            Action::RenameProfile { id, name } => {
+                let name = name.trim().chars().take(40).collect::<String>();
+                if name.is_empty() {
+                    return;
+                }
+                if let Some(p) = self.profiles.iter_mut().find(|p| p.id == id) {
+                    p.name = name;
+                }
+            }
+            Action::DeleteProfile { id } => {
+                if !self.profiles.iter().any(|p| p.id == id) {
+                    return;
+                }
+                self.profiles.retain(|p| p.id != id);
+                // Essentials of the deleted profile are removed (reopenable).
+                let ess: Vec<TabId> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| t.essential && t.essential_profile.as_deref() == Some(id.as_str()))
+                    .map(|t| t.id)
+                    .collect();
+                self.remove_tabs(&ess, fx);
+                // Its Spaces become Personal; live tabs re-create in the personal profile.
+                let affected: Vec<SpaceId> = self
+                    .spaces
+                    .iter()
+                    .filter(|s| s.profile.as_deref() == Some(id.as_str()))
+                    .map(|s| s.id)
+                    .collect();
+                for sp in &mut self.spaces {
+                    if sp.profile.as_deref() == Some(id.as_str()) {
+                        sp.profile = None;
+                    }
+                }
+                for space in affected {
+                    self.recreate_space_tabs(space, fx);
+                }
+                fx.push(Effect::DeleteProfileData(id));
+            }
+            Action::SetSpaceProfile { space, profile } => {
+                let ok = self.space(space).is_some_and(|s| !s.is_agent())
+                    && match &profile {
+                        None => true,
+                        Some(p) => !p.starts_with("agent-") && p != "mirage-ui" && self.profiles.iter().any(|x| &x.id == p),
+                    };
+                if !ok {
+                    return;
+                }
+                let unchanged = self.space(space).is_some_and(|s| s.profile == profile);
+                if unchanged {
+                    return;
+                }
+                if let Some(s) = self.space_mut(space) {
+                    s.profile = profile;
+                }
+                self.recreate_space_tabs(space, fx);
             }
             Action::AgentNewSpace { agent, name, profile } => {
                 let id = self.next_id();
@@ -1257,6 +1428,7 @@ impl State {
                 last_active: now_ms(),
                 keep_awake: false,
                 opener: None,
+                essential_profile: None,
             },
         );
         self.set_active(space, Some(id));
@@ -1264,6 +1436,31 @@ impl State {
             t.life = Life::Live;
         }
         fx.push(Effect::Create(id, url));
+    }
+
+    /// Discards all live non-essential tabs of a space (their webviews belong to
+    /// the old profile) and re-shows the active one, which re-creates in the new profile.
+    fn recreate_space_tabs(&mut self, space: SpaceId, fx: &mut Vec<Effect>) {
+        let ids: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|t| !t.essential && t.space == space && t.life != Life::Discarded)
+            .map(|t| t.id)
+            .collect();
+        for id in &ids {
+            fx.push(Effect::Close(*id));
+            if let Some(t) = self.tab_mut(*id) {
+                t.life = Life::Discarded;
+                t.loading = false;
+            }
+        }
+        if space == self.current_space {
+            if let Some(active) = self.space(space).and_then(|s| s.active) {
+                if self.tab(active).is_some_and(|t| !t.essential && t.life == Life::Discarded) {
+                    self.show_tab(active, space, fx);
+                }
+            }
+        }
     }
 
     /// Removes a space and its non-essential tabs (shared by user delete and agent close).
@@ -1291,7 +1488,7 @@ impl State {
         let agent_spaces: Vec<SpaceId> = self
             .spaces
             .iter()
-            .filter(|s| s.agent.is_some() || s.profile.is_some())
+            .filter(|s| s.agent.is_some() || is_agent_profile(&s.profile))
             .map(|s| s.id)
             .collect();
         for t in &mut self.tabs {
@@ -1789,4 +1986,126 @@ mod tests {
         assert_eq!(s.theme, "dark");
         assert!(s.download_open_panel, "default_true fields still default");
     }
+    fn with_profile(name: &str) -> State {
+        let mut s = State::default();
+        s.reduce(Action::CreateProfile { name: name.into() });
+        s
+    }
+
+    fn work_id(s: &State) -> String {
+        s.profiles.first().expect("profile").id.clone()
+    }
+
+    #[test]
+    fn essentials_are_filtered_per_profile() {
+        let mut s = with_profile("Work");
+        let work = work_id(&s);
+        // Personal space 1, plus a Work space.
+        s.reduce(Action::NewSpace { name: Some("Work".into()) });
+        let wspace = s.spaces.last().unwrap().id;
+        s.reduce(Action::SetSpaceProfile { space: wspace, profile: Some(work.clone()) });
+        s.reduce(Action::NewTab { url: Some("https://work.com".into()) });
+        let wtab = s.active().unwrap();
+        s.reduce(Action::ToggleEssential { id: Some(wtab) });
+        assert_eq!(s.tab(wtab).unwrap().essential_profile.as_deref(), Some(work.as_str()));
+        // Visible in the work space.
+        assert!(s.space_list(wspace).contains(&wtab));
+        // Not visible in the personal space.
+        assert!(!s.space_list(1).contains(&wtab));
+    }
+
+    #[test]
+    fn activating_cross_profile_essential_switches_space() {
+        let mut s = with_profile("Work");
+        let work = work_id(&s);
+        s.reduce(Action::NewSpace { name: Some("Work".into()) });
+        let wspace = s.spaces.last().unwrap().id;
+        s.reduce(Action::SetSpaceProfile { space: wspace, profile: Some(work.clone()) });
+        s.reduce(Action::NewTab { url: Some("https://work.com".into()) });
+        let wtab = s.active().unwrap();
+        s.reduce(Action::ToggleEssential { id: Some(wtab) });
+        // Go back to personal space.
+        s.reduce(Action::SwitchSpace { id: 1 });
+        assert_eq!(s.current_space, 1);
+        s.reduce(Action::Activate { id: wtab });
+        assert_eq!(s.current_space, wspace);
+        assert_eq!(s.active(), Some(wtab));
+    }
+
+    #[test]
+    fn set_space_profile_recreates_live_tabs() {
+        let mut s = with_profile("Work");
+        let work = work_id(&s);
+        s.reduce(Action::NewTab { url: Some("https://a.com".into()) });
+        let tab = s.active().unwrap();
+        let fx = s.reduce(Action::SetSpaceProfile { space: 1, profile: Some(work.clone()) });
+        assert!(fx.contains(&Effect::Close(tab)));
+        assert_eq!(s.tab(tab).unwrap().life, Life::Live, "active tab re-shown");
+        assert!(fx.iter().any(|e| matches!(e, Effect::Create(id, _) if *id == tab)));
+    }
+
+    #[test]
+    fn move_across_profiles_recreates_tab() {
+        let mut s = with_profile("Work");
+        let work = work_id(&s);
+        s.reduce(Action::NewTab { url: Some("https://a.com".into()) });
+        let tab = s.active().unwrap();
+        s.reduce(Action::NewSpace { name: Some("Work".into()) });
+        let wspace = s.spaces.last().unwrap().id;
+        s.reduce(Action::SetSpaceProfile { space: wspace, profile: Some(work.clone()) });
+        let fx = s.reduce(Action::MoveToSpace { id: tab, space: wspace });
+        assert!(fx.contains(&Effect::Close(tab)));
+        assert_eq!(s.tab(tab).unwrap().life, Life::Discarded);
+        assert_eq!(s.tab(tab).unwrap().space, wspace);
+    }
+
+    #[test]
+    fn new_space_inherits_profile() {
+        let mut s = with_profile("Work");
+        let work = work_id(&s);
+        s.reduce(Action::SetSpaceProfile { space: 1, profile: Some(work.clone()) });
+        s.reduce(Action::NewSpace { name: None });
+        assert_eq!(s.spaces.last().unwrap().profile.as_deref(), Some(work.as_str()));
+    }
+
+    #[test]
+    fn delete_profile_moves_spaces_and_removes_essentials() {
+        let mut s = with_profile("Work");
+        let work = work_id(&s);
+        s.reduce(Action::NewSpace { name: Some("Work".into()) });
+        let wspace = s.spaces.last().unwrap().id;
+        s.reduce(Action::SetSpaceProfile { space: wspace, profile: Some(work.clone()) });
+        s.reduce(Action::NewTab { url: Some("https://work.com".into()) });
+        let wtab = s.active().unwrap();
+        s.reduce(Action::ToggleEssential { id: Some(wtab) });
+        let fx = s.reduce(Action::DeleteProfile { id: work.clone() });
+        assert!(s.profiles.is_empty());
+        assert_eq!(s.space(wspace).unwrap().profile, None);
+        assert!(s.tab(wtab).is_none(), "essential removed");
+        assert!(fx.contains(&Effect::DeleteProfileData(work)));
+    }
+
+    #[test]
+    fn spacebar_index_includes_user_profile_spaces() {
+        let mut s = with_profile("Work");
+        let work = work_id(&s);
+        s.reduce(Action::NewSpace { name: Some("Work".into()) });
+        let wspace = s.spaces.last().unwrap().id;
+        s.reduce(Action::SetSpaceProfile { space: wspace, profile: Some(work) });
+        s.reduce(Action::SwitchSpace { id: 1 });
+        s.reduce(Action::SwitchSpaceIndex { index: 1 });
+        assert_eq!(s.current_space, wspace);
+    }
+
+    #[test]
+    fn old_session_json_without_profiles_restores() {
+        let json = json_str();
+        let s: State = serde_json::from_str(&json).expect("deserializes");
+        assert!(s.profiles.is_empty());
+    }
+
+    fn json_str() -> String {
+        r#"{"spaces":[{"id":1,"name":"Personal","hue":262}],"currentSpace":1,"tabs":[],"nextId":2}"#.to_string()
+    }
+
 }

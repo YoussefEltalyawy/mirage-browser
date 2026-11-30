@@ -200,7 +200,7 @@ pub struct Host {
     pub input: input::InputState,
     pub fullscreen: Option<Fullscreen>,
     pub ext: Extensions,
-    pub passwords: crate::passwords::PasswordVault,
+    pub vaults: std::collections::HashMap<String, crate::passwords::PasswordVault>,
     pub popup: Option<crate::ext::popup::Popup>,
     /// (token, extension id) of a popup whose controller is still being created.
     pub popup_pending: Option<(u64, String)>,
@@ -276,7 +276,7 @@ impl Host {
                 input: input::InputState::default(),
                 fullscreen: None,
                 ext: Extensions::load(),
-                passwords: crate::passwords::PasswordVault::load(),
+                vaults: std::collections::HashMap::new(),
                 popup: None,
                 popup_pending: None,
                 popup_seq: 0,
@@ -431,6 +431,7 @@ impl Host {
             "sidebarCollapsed": s.sidebar_collapsed,
             "closed": closed,
             "settings": s.settings,
+            "profiles": s.profiles,
         }}));
     }
 
@@ -447,7 +448,44 @@ impl Host {
 
     // ---------- actions & effects ----------
 
+    /// Profile key ("" = Personal) of the current Space.
+    pub fn pw_key_current(&self) -> String {
+        self.state.current_profile().unwrap_or_default()
+    }
+
+    /// Profile key of a tab (essentials carry their own).
+    pub fn pw_key_tab(&self, tab: TabId) -> String {
+        self.state.tab(tab).and_then(|t| self.state.tab_profile(t)).unwrap_or_default()
+    }
+
+    /// The vault of a profile, loaded lazily.
+    pub fn vault(&mut self, key: &str) -> &mut crate::passwords::PasswordVault {
+        self.vaults.entry(key.to_string()).or_insert_with(|| crate::passwords::PasswordVault::load_key(key))
+    }
+
+    pub fn vault_current(&mut self) -> &mut crate::passwords::PasswordVault {
+        let key = self.pw_key_current();
+        self.vault(&key)
+    }
+
+    /// Vault holding the pending Save/Update prompt: the profile of the tab that
+    /// submitted the login, which may differ from the current Space's profile.
+    pub fn pw_key_pending(&self) -> String {
+        let cur = self.pw_key_current();
+        if self.vaults.get(&cur).is_some_and(|v| v.pending.is_some()) {
+            return cur;
+        }
+        self.vaults.iter().find(|(_, v)| v.pending.is_some()).map(|(k, _)| k.clone()).unwrap_or(cur)
+    }
+
+    /// Autofill popover rect of the current profile's vault (no lazy load).
+    pub fn pw_autofill_rect(&self) -> Option<[f64; 4]> {
+        let key = self.pw_key_current();
+        self.vaults.get(&key).and_then(|v| v.autofill_rect)
+    }
+
     pub fn dispatch(&mut self, action: Action) {
+        let profile_before = self.state.current_profile();
         let persist = !matches!(
             action,
             Action::FocusOmnibox
@@ -469,6 +507,36 @@ impl Host {
             self.writer.save(&self.state);
         }
         self.apply_all(ui);
+        // Passwords and extensions are per profile: re-emit when a space switch crossed profiles.
+        if self.state.current_profile() != profile_before {
+            self.emit_passwords();
+            self.emit_extensions();
+        }
+    }
+
+    /// Deletes a user profile's WebView2 data, password vault file and extension memberships.
+    fn delete_profile_data(&mut self, id: &str) {
+        self.profile_data(id.to_string(), true);
+        let path = crate::passwords::vault_path_for(id);
+        let _ = std::fs::remove_file(path);
+        self.vaults.remove(id);
+        // Extensions: drop the profile's membership; delete files when unused.
+        let mut removed_files = false;
+        for e in self.ext.list.iter_mut() {
+            e.profiles.retain(|p| p != id);
+        }
+        let orphans: Vec<String> = self.ext.list.iter().filter(|e| e.profiles.is_empty()).map(|e| e.id.clone()).collect();
+        for oid in orphans {
+            if let Some(i) = self.ext.list.iter().position(|e| e.id == oid) {
+                let e = self.ext.list.remove(i);
+                let _ = std::fs::remove_dir_all(e.dir.parent().unwrap_or(&e.dir));
+                removed_files = true;
+            }
+        }
+        self.ext.save();
+        if removed_files || true {
+            self.emit_extensions();
+        }
     }
 
     /// Agent task-space tabs that aren't on screen keep the WebView2 "visible"
@@ -476,7 +544,7 @@ impl Host {
     pub fn bg_render(&self, id: TabId) -> bool {
         self.state.tab(id).is_some_and(|t| {
             self.state.space(t.space).is_some_and(|s| {
-                (s.agent.is_some() || s.profile.is_some())
+                (s.agent.is_some() || crate::state::is_agent_profile(&s.profile))
                     && !(t.space == self.state.current_space && s.active == Some(id))
             })
         })
@@ -620,6 +688,9 @@ impl Host {
                         h.sample_theme_color(id);
                     }
                 });
+            }
+            Effect::DeleteProfileData(id) => {
+                self.delete_profile_data(&id);
             }
             Effect::OpenPdf => self.open_pdf_dialog(),
             Effect::Screenshot(id, mode) => self.screenshot(id, &mode, None),
