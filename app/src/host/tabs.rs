@@ -455,7 +455,13 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                             let theme = if setting == "dark" { "dark" } else if setting == "light" { "light" } else { "system" };
                             h.tab_errors.insert(id, failed.clone());
                             if let Some(v) = h.views.get(&id) {
-                                let html = super::errorpage::render(&failed, status, title, msg, theme);
+                                let hue = h
+                                    .state
+                                    .tab(id)
+                                    .and_then(|tb| h.state.space(tb.space))
+                                    .map(|s| s.hue)
+                                    .unwrap_or(262);
+                                let html = super::errorpage::render(&failed, status, title, msg, theme, hue);
                                 let _ = v.core.NavigateToString(&HSTRING::from(html));
                             }
                             h.update_tab(id, |t| t.loading && { t.loading = false; true });

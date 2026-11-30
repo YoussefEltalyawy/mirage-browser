@@ -81,7 +81,7 @@ const BRAND: &str = r##"<svg width="28" height="28" viewBox="0 0 18 18" fill="no
 
 /// A quiet monochrome error page matching the Ask-style surface system.
 /// `theme`: "dark" | "light" | "system".
-pub fn render(failed_url: &str, status: COREWEBVIEW2_WEB_ERROR_STATUS, title: &str, msg: &str, theme: &str) -> String {
+pub fn render(failed_url: &str, status: COREWEBVIEW2_WEB_ERROR_STATUS, title: &str, msg: &str, theme: &str, hue: u16) -> String {
     let code = status_code(status);
     // JSON-encoded for the script block; "</" must not appear literally in
     // inline <script> or it can terminate the element early.
@@ -135,8 +135,8 @@ button {{
 }}
 button:hover {{ background: rgba(0, 0, 0, 0.075); }}
 button:active {{ transform: scale(0.97); }}
-button.primary {{ background: #1b1a1f; color: #f6f6f7; }}
-button.primary:hover {{ background: #1b1a1f; opacity: 0.9; }}
+button.primary {{ background: oklch(0.55 0.17 {hue}); color: #fff; box-shadow: 0 1px 2px oklch(0.55 0.17 {hue} / 0.35); }}
+button.primary:hover {{ background: oklch(0.50 0.17 {hue}); opacity: 1; }}
 p.code {{
   font-family: Consolas, "Cascadia Mono", monospace;
   font-size: 11px;
@@ -150,8 +150,8 @@ p.code {{
   p.url, p.code {{ color: #6b6a72; }}
   button {{ background: rgba(255, 255, 255, 0.06); color: #ececee; }}
   button:hover {{ background: rgba(255, 255, 255, 0.095); }}
-  button.primary {{ background: #ececee; color: #19181c; }}
-  button.primary:hover {{ background: #ececee; }}
+  button.primary {{ background: oklch(0.70 0.15 {hue}); color: oklch(0.17 0.03 {hue}); }}
+  button.primary:hover {{ background: oklch(0.75 0.14 {hue}); }}
 }}
 html[data-theme="dark"] body {{ color: #ececee; background: #19181c; }}
 html[data-theme="dark"] .mark {{ color: #6b6a72; }}
@@ -159,8 +159,8 @@ html[data-theme="dark"] p.msg {{ color: #9a99a1; }}
 html[data-theme="dark"] p.url, html[data-theme="dark"] p.code {{ color: #6b6a72; }}
 html[data-theme="dark"] button {{ background: rgba(255, 255, 255, 0.06); color: #ececee; }}
 html[data-theme="dark"] button:hover {{ background: rgba(255, 255, 255, 0.095); }}
-html[data-theme="dark"] button.primary {{ background: #ececee; color: #19181c; }}
-html[data-theme="dark"] button.primary:hover {{ background: #ececee; }}
+html[data-theme="dark"] button.primary {{ background: oklch(0.70 0.15 {hue}); color: oklch(0.17 0.03 {hue}); }}
+html[data-theme="dark"] button.primary:hover {{ background: oklch(0.75 0.14 {hue}); }}
 @media (prefers-reduced-motion: reduce) {{
   main {{ animation: none; }}
   button {{ transition: none; }}
@@ -195,5 +195,6 @@ document.getElementById("copy").addEventListener("click", function () {{
         code = escape_html(&code),
         url_json = url_json,
         details_json = details_json,
+        hue = hue,
     )
 }

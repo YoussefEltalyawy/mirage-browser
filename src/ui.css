@@ -978,7 +978,7 @@
 }
 
 /* empty new-tab state */
-.empty {
+.content > .empty {
   position: absolute;
   inset: 0;
   display: flex;
@@ -990,27 +990,9 @@
   color: var(--m-text-3);
   user-select: none;
 }
-.empty .empty-mark { opacity: 0.5; }
+.content > .empty .empty-mark { opacity: 0.5; }
 .empty-title { font-size: 15px; color: var(--m-text-2); margin: 10px 0 2px; }
 .empty-hint { font-size: 12px; color: var(--m-text-3); display: flex; gap: 4px; align-items: center; }
-
-/* ============================================================================
-   COMMAND BAR skin (overrides legacy tokens; layout unchanged)
-   ============================================================================ */
-.cmd {
-  border-radius: var(--m-r-pop);
-  background: var(--m-popover);
-  box-shadow: var(--m-popover-shadow);
-  animation: m-pop-in 140ms var(--m-ease);
-}
-.cmd-list { border-top: 1px solid var(--m-line); }
-.cmd-item { height: 30px; border-radius: 7px; font-size: 13px; color: var(--m-text); }
-.cmd-item.selected { background: var(--m-fill); }
-.cmd-icon { color: var(--m-text-2); }
-.cmd-input { color: var(--m-text-3); }
-.cmd-input input { color: var(--m-text); }
-.cmd-input input::placeholder { color: var(--m-text-3); }
-.cmd-backdrop { animation: m-fade-in 120ms var(--m-ease); }
 
 .empty-mark { display: grid; place-items: center; color: var(--m-text-3); opacity: 1; }
 .empty-mark svg { width: 32px; height: 32px; }
@@ -1257,8 +1239,7 @@
 .pw-prompt .btn.primary,
 .autofill-pop .btn.primary,
 .agent-prompt .btn.primary,
-.dialog .btn.primary,
-.cmd .btn.primary {
+.dialog .btn.primary {
   background: var(--m-text);
   color: var(--m-bg);
   border: 0;
@@ -1266,8 +1247,7 @@
 .pw-prompt .btn.primary:hover,
 .autofill-pop .btn.primary:hover,
 .agent-prompt .btn.primary:hover,
-.dialog .btn.primary:hover,
-.cmd .btn.primary:hover { background: var(--m-text); opacity: 0.88; }
+.dialog .btn.primary:hover { background: var(--m-text); opacity: 0.88; }
 
 /* ============================================================================
    AGENT SURFACES skin (pill shape kept; space glow untouched)
@@ -1326,3 +1306,132 @@
   color: var(--m-text);
 }
 .agent-prompt .btn:hover { background: var(--m-fill-hover); }
+
+
+/* ============================================================================
+   Space-colour accent. Tokens live on .app because --hue is set inline there;
+   surfaces stay neutral, only interactive/selected states take the hue.
+   ============================================================================ */
+
+.app {
+  --m-accent: oklch(0.55 0.17 var(--hue));
+  --m-accent-hover: oklch(0.50 0.17 var(--hue));
+  --m-on-accent: #fff;
+  --m-accent-text: oklch(0.50 0.16 var(--hue));
+  --m-accent-soft: color-mix(in oklch, var(--m-accent) 13%, transparent);
+  --m-accent-ring: color-mix(in oklch, var(--m-accent) 45%, transparent);
+}
+[data-theme="dark"] .app {
+  --m-accent: oklch(0.70 0.15 var(--hue));
+  --m-accent-hover: oklch(0.75 0.14 var(--hue));
+  --m-on-accent: oklch(0.17 0.03 var(--hue));
+  --m-accent-text: oklch(0.80 0.11 var(--hue));
+  --m-accent-soft: color-mix(in oklch, var(--m-accent) 18%, transparent);
+  --m-accent-ring: color-mix(in oklch, var(--m-accent) 45%, transparent);
+}
+
+/* 1. switch on */
+.m-switch.on { background: var(--m-accent); }
+.m-switch.on .m-switch-knob { background: #fff; }
+
+/* 2. primary buttons everywhere in redesigned surfaces */
+.m-btn.primary,
+.pw-prompt .btn.primary,
+.autofill-pop .btn.primary,
+.agent-prompt .btn.primary,
+.dialog .btn.primary,
+.agent-pill .btn.primary {
+  background: var(--m-accent);
+  color: var(--m-on-accent);
+  box-shadow: 0 1px 2px color-mix(in oklch, var(--m-accent) 35%, transparent);
+}
+.m-btn.primary:hover,
+.pw-prompt .btn.primary:hover,
+.autofill-pop .btn.primary:hover,
+.agent-prompt .btn.primary:hover,
+.dialog .btn.primary:hover,
+.agent-pill .btn.primary:hover {
+  background: var(--m-accent-hover);
+  opacity: 1;
+}
+
+/* 3. segmented selected label */
+.m-seg-btn.on { color: var(--m-accent-text); }
+
+/* 4. settings rail indicator + active item */
+.st-nav-ind { background: var(--m-accent-soft); }
+.st-nav-item { transition: color 160ms var(--m-ease); }
+.st-nav-item.on { color: var(--m-accent-text); }
+
+/* 5. slider fill */
+.m-slider::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, var(--m-accent) var(--pct), var(--m-fill) var(--pct));
+}
+
+/* 6. focus rings */
+.m-search:focus-within { box-shadow: 0 0 0 2px var(--m-accent-ring); }
+.m-input:focus { box-shadow: 0 0 0 2px var(--m-accent-ring); }
+.m-btn:focus-visible,
+.m-iconbtn:focus-visible,
+.m-seg-btn:focus-visible,
+.m-switch:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--m-accent-ring);
+}
+
+/* 7. downloads progress */
+.dl-progress-fill { background: var(--m-accent); }
+
+/* 8. text actions */
+.af-manage { color: var(--m-accent-text); }
+.af-manage:hover { color: var(--m-accent-text); }
+.toast button { color: var(--m-accent-text); }
+
+/* 9. agent working dots */
+.ov-agent-dot { background: var(--m-accent); }
+.agent-pill-dot { background: var(--m-accent); }
+
+/* 10. selection + native checkboxes inside redesigned surfaces */
+.settings-page ::selection, .settings-page::selection,
+.dl-page ::selection, .dl-page::selection,
+.spaces-overview ::selection, .spaces-overview::selection,
+.m-pop ::selection, .m-pop::selection,
+.menu ::selection, .menu::selection,
+.toast ::selection, .toast::selection,
+.pw-prompt ::selection, .pw-prompt::selection,
+.autofill-pop ::selection, .autofill-pop::selection,
+.agent-pill ::selection, .agent-pill::selection,
+.agent-prompt ::selection, .agent-prompt::selection,
+.dialog ::selection, .dialog::selection {
+  background: color-mix(in oklch, var(--m-accent) 30%, transparent);
+}
+.settings-page input[type="checkbox"], .settings-page input[type="radio"],
+.dl-page input[type="checkbox"], .dl-page input[type="radio"],
+.dialog input[type="checkbox"], .dialog input[type="radio"] {
+  accent-color: var(--m-accent);
+}
+
+/* 11. overview cards: resolved from each card's own inline --hue */
+.ov-card.current .ov-thumb { box-shadow: 0 0 0 2px oklch(0.65 0.15 var(--hue)); }
+.ov-card:hover .ov-thumb {
+  transform: translateY(-2px);
+  box-shadow: 0 0 0 2px color-mix(in oklch, oklch(0.65 0.15 var(--hue)) 45%, transparent);
+}
+.ov-card.current:hover .ov-thumb { box-shadow: 0 0 0 2px oklch(0.65 0.15 var(--hue)); }
+.ov-name { display: flex; align-items: center; gap: 7px; }
+.ov-name::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: oklch(0.68 0.15 var(--hue));
+  flex: none;
+}
+.pw-spacer {
+  flex: 1;
+}
+.st-kbd-glyph {
+  width: 16px;
+  text-align: center;
+  font-size: 13px;
+}

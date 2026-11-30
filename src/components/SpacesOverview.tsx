@@ -59,7 +59,7 @@ function SpaceCard(p: { id: number; index: number }) {
     setOverviewOpen(false);
   };
   return (
-    <button type="button" class="ov-card" classList={{ current: s()?.id === state.currentSpace }} style={{ "animation-delay": `${p.index * 16}ms` }} onClick={open}>
+    <button type="button" class="ov-card" classList={{ current: s()?.id === state.currentSpace }} style={{ "animation-delay": `${p.index * 16}ms`, "--hue": s()?.hue ?? 262 }} onClick={open}>
       <span class="ov-thumb">
         <Show when={thumb()} fallback={<span class="ov-initial">{s()?.name.trim().charAt(0).toUpperCase()}</span>}>
           <img src={thumb()} alt="" draggable={false} />

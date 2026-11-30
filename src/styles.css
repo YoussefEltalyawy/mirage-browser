@@ -2690,3 +2690,35 @@ kbd {
   box-shadow: var(--m-shadow-pop);
   animation: m-pop-in 200ms var(--m-ease);
 }
+
+/* Toolbar Spaces-overview button + agent badge (restored; removed by mistake with the old .ov-* overview rules) */
+.ov-btn {
+  position: relative;
+}
+
+.ov-btn.on {
+  background: var(--tb-hover, var(--hover));
+  color: var(--fg);
+}
+
+.ov-badge {
+  position: absolute;
+  top: 1px;
+  right: 0;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  color: #fff;
+  background: var(--accent);
+}
+
+.ov-badge.delegated {
+  animation: agent-dot-pulse 1.6s ease-in-out infinite;
+}
+

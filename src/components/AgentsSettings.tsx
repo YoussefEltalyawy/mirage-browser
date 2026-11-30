@@ -180,7 +180,7 @@ export function AgentsSettings() {
                       width: "8px",
                       height: "8px",
                       "border-radius": "50%",
-                      background: s.ownership === "agentDelegatedToUser" ? "var(--m-warn)" : "var(--m-ok)",
+                      background: s.ownership === "agentDelegatedToUser" ? "var(--m-warn)" : "var(--m-accent)",
                       animation: s.ownership === "agentDelegatedToUser" ? "none" : "m-pulse 1.6s ease-in-out infinite",
                       "flex-shrink": "0",
                     }}
