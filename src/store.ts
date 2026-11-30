@@ -1,3 +1,4 @@
+import { showToast } from "./toast";
 import { createMemo, createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import {
@@ -193,4 +194,13 @@ export function initStore() {
     setDownloads(m.list);
     setDownloadsDir(m.dir);
   });
+}
+
+/** Moves a Space into a profile and tells the user its tabs reload there. */
+export function moveSpaceToProfile(spaceId: number, profile: string | null) {
+  const s = state.spaces.find((x) => x.id === spaceId);
+  if (!s) return;
+  const name = profile ? (state.profiles ?? []).find((p) => p.id === profile)?.name ?? "profile" : "Personal";
+  act({ type: "setSpaceProfile", space: spaceId, profile });
+  showToast(`Moved “${s.name}” to ${name} — its tabs reloaded in that profile`, 3400);
 }

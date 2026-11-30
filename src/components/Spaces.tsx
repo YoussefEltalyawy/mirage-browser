@@ -1,8 +1,8 @@
 import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { act, type Space } from "../ipc";
-import { openSettings } from "../store";
-import { currentSpace, state } from "../store";
+import { currentSpace, moveSpaceToProfile, state } from "../store";
 import { IconBot, IconPlus } from "./icons";
+import { showToast } from "../toast";
 import { openMenu, closeMenu, reopenMenu, type MenuItem } from "./Menu";
 
 const HUES = [262, 200, 152, 24, 340, 46, 0, 180];
@@ -14,30 +14,64 @@ function startRename(s: Space) {
   setRenaming(s.id);
 }
 
+/** Toast for the inline "New profile from this Space" flow (the profile is created and the Space moved in one action). */
+function moveToast(spaceName: string, profileName: string) {
+  showToast(`Moved “${spaceName}” to ${profileName} — its tabs reloaded in that profile`, 3400);
+}
+
 function spaceMenu(s: Space): MenuItem[] {
   const count = state.tabs.filter((t) => t.space === s.id).length;
   const agentSpace = !!s.agent || (s.profile ?? "").startsWith("agent-");
   const profiles = state.profiles ?? [];
+  const currentProfileName = !s.profile ? "Personal" : profiles.find((p) => p.id === s.profile)?.name ?? "Personal";
+  const newProfileInline = (): MenuItem[] => [
+    { heading: `New profile from “${s.name}”` },
+    {
+      custom: () => (
+        <div class="menu-input-row">
+          <input
+            class="m-input menu-profile-input"
+            placeholder="Profile name"
+            maxLength={40}
+            ref={(el) => requestAnimationFrame(() => el.focus())}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === "Enter") {
+                const name = e.currentTarget.value.trim();
+                if (name) {
+                  act({ type: "createProfile", name, moveSpace: s.id });
+                  closeMenu();
+                  moveToast(s.name, name);
+                }
+              }
+              if (e.key === "Escape") closeMenu();
+            }}
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      ),
+    },
+    { label: "Cancel", onSelect: () => reopenMenu(spaceMenu(s)) },
+  ];
   const profileItems: MenuItem[] = agentSpace
     ? []
     : [
         { separator: true },
-        { heading: "Profile" },
+        { heading: `Profile · ${currentProfileName}` },
+        ...(s.profile
+          ? ([{ label: "Move to Personal", onSelect: () => moveSpaceToProfile(s.id, null) }] as MenuItem[])
+          : []),
+        ...profiles
+          .filter((p) => p.id !== s.profile)
+          .map(
+            (p): MenuItem => ({
+              label: `Move to ${p.name}`,
+              onSelect: () => moveSpaceToProfile(s.id, p.id),
+            }),
+          ),
         {
-          label: "Personal",
-          checked: !s.profile,
-          onSelect: () => act({ type: "setSpaceProfile", space: s.id, profile: null }),
-        },
-        ...profiles.map(
-          (p): MenuItem => ({
-            label: p.name,
-            checked: s.profile === p.id,
-            onSelect: () => act({ type: "setSpaceProfile", space: s.id, profile: p.id }),
-          }),
-        ),
-        {
-          label: "New profile…",
-          onSelect: () => openSettings("profiles"),
+          label: "New profile from this Space…",
+          onSelect: () => reopenMenu(newProfileInline()),
         },
       ];
   return [
@@ -223,7 +257,20 @@ export function SpaceBar() {
           )}
         </For>
       </div>
-      <button class="space-add" title="New space" onClick={() => act({ type: "newSpace" })}>
+      <button
+        class="space-add"
+        title="New space"
+        onClick={() => act({ type: "newSpace" })}
+        onContextMenu={(e) =>
+          openMenu(e, [
+            { heading: "New space in…" },
+            { label: "Personal", onSelect: () => act({ type: "newSpace", profile: "" }) },
+            ...(state.profiles ?? []).map(
+              (p): MenuItem => ({ label: p.name, onSelect: () => act({ type: "newSpace", profile: p.id }) }),
+            ),
+          ])
+        }
+      >
         <IconPlus />
       </button>
     </div>

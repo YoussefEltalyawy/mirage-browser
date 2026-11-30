@@ -3,12 +3,35 @@
 // (CapturePreview); agent-controlled Spaces refresh about once a second.
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { act, on, send } from "../ipc";
-import { overviewOpen, setOverviewOpen, state } from "../store";
+import { moveSpaceToProfile, overviewOpen, setOverviewOpen, state } from "../store";
 import { IconClose, IconPlus } from "./icons";
+import { openMenu, type MenuItem } from "./Menu";
 import { Button, IconButton } from "./ui";
 
 const [thumbs, setThumbs] = createSignal<Record<string, string>>({});
 let refreshTimer: number | undefined;
+
+/** Pointer-based card drag between profile groups. */
+interface DragState {
+  id: number;
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  over: string | null | undefined; // profile key of the hovered group (null = Personal)
+}
+const [drag, setDrag] = createSignal<DragState | null>(null);
+let lastDropAt = 0;
+
+function moveMenuItems(s: { id: number; profile?: string | null; name: string }): MenuItem[] {
+  const profiles = state.profiles ?? [];
+  return [
+    ...(s.profile ? ([{ label: "Move to Personal", onSelect: () => moveSpaceToProfile(s.id, null) }] as MenuItem[]) : []),
+    ...profiles
+      .filter((p) => p.id !== s.profile)
+      .map((p): MenuItem => ({ label: `Move to ${p.name}`, onSelect: () => moveSpaceToProfile(s.id, p.id) })),
+  ];
+}
 
 function requestThumbs() {
   const ids = state.spaces.map((s) => s.id);
@@ -55,11 +78,53 @@ function SpaceCard(p: { id: number; index: number }) {
     return a ? `${tabCount()} · ${a.agent}` : tabCount();
   };
   const open = () => {
+    if (drag() || Date.now() - lastDropAt < 350) return;
     act({ type: "switchSpace", id: p.id });
     setOverviewOpen(false);
   };
+  const draggable = () => {
+    const sp = s();
+    return !!sp && !sp.agent && !(sp.profile ?? "").startsWith("agent-");
+  };
+  const onPointerDown = (e: PointerEvent) => {
+    if (!draggable() || e.button !== 0) return;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const dx = startX - rect.left;
+    const dy = startY - rect.top;
+    let active = false;
+    const move = (ev: PointerEvent) => {
+      if (!active && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 7) return;
+      if (!active) active = true;
+      const el = document.elementFromPoint(ev.clientX, ev.clientY);
+      const group = el?.closest<HTMLElement>("[data-ovgroup]");
+      const over = group ? (group.dataset.ovgroup === "" ? null : group.dataset.ovgroup) : undefined;
+      setDrag({ id: p.id, x: ev.clientX, y: ev.clientY, dx, dy, over });
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("pointerup", up, true);
+      const d = drag();
+      setDrag(null);
+      if (active) lastDropAt = Date.now();
+      if (active && d && d.over !== undefined) {
+        const sp = s();
+        if (sp && (d.over ?? null) !== (sp.profile ?? null)) moveSpaceToProfile(p.id, d.over ?? null);
+      }
+    };
+    window.addEventListener("pointermove", move, true);
+    window.addEventListener("pointerup", up, true);
+  };
   return (
-    <button type="button" class="ov-card" classList={{ current: s()?.id === state.currentSpace }} style={{ "animation-delay": `${p.index * 16}ms`, "--hue": s()?.hue ?? 262 }} onClick={open}>
+    <button
+      type="button"
+      class="ov-card"
+      classList={{ current: s()?.id === state.currentSpace, "drag-src": drag()?.id === p.id }}
+      style={{ "animation-delay": `${p.index * 16}ms`, "--hue": s()?.hue ?? 262 }}
+      onClick={open}
+      onPointerDown={onPointerDown}
+    >
       <span class="ov-thumb">
         <Show when={thumb()} fallback={<span class="ov-initial">{s()?.name.trim().charAt(0).toUpperCase()}</span>}>
           <img src={thumb()} alt="" draggable={false} />
@@ -75,7 +140,69 @@ function SpaceCard(p: { id: number; index: number }) {
         <div class="ov-name">{s()?.name}</div>
         <div class="ov-sub">{meta()}</div>
       </span>
+      <Show when={draggable() && moveMenuItems(s()!).length > 0}>
+        <span
+          class="ov-card-menu"
+          title="Move to profile"
+          onClick={(e) => {
+            e.stopPropagation();
+            openMenu(e as unknown as MouseEvent, moveMenuItems(s()!));
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          …
+        </span>
+      </Show>
     </button>
+  );
+}
+
+/** Floating card clone that follows the cursor during a drag. */
+function DragGhost() {
+  const sp = () => state.spaces.find((x) => x.id === drag()?.id);
+  return (
+    <Show when={drag()}>
+      {(d) => (
+        <div class="ov-ghost" style={{ left: `${d().x - d().dx}px`, top: `${d().y - d().dy}px`, "--hue": sp()?.hue ?? 262 }}>
+          <span class="ov-name">{sp()?.name}</span>
+        </div>
+      )}
+    </Show>
+  );
+}
+
+/** One profile group: header with + New space, grid or empty drop zone. */
+function ProfileGroup(p: { label: string; profileKey: string | null; spaces: { id: number }[]; indexOffset: number }) {
+  const key = () => p.profileKey ?? "";
+  const highlighted = () => {
+    const d = drag();
+    if (!d || d.over === undefined) return false;
+    return (d.over ?? null) === p.profileKey && (state.spaces.find((x) => x.id === d.id)?.profile ?? null) !== p.profileKey;
+  };
+  return (
+    <>
+      <div class="ov-group-label">
+        <span>{p.label}</span>
+        <button
+          class="ov-newspace"
+          onClick={() => {
+            act({ type: "newSpace", profile: p.profileKey ?? "" });
+            setOverviewOpen(false);
+          }}
+        >
+          + New space
+        </button>
+      </div>
+      <div class="ov-grid" classList={{ "ov-drop-empty": p.spaces.length === 0, "ov-drop-hot": highlighted() }} data-ovgroup={key()}>
+        <For each={p.spaces}>{(sp, i) => <SpaceCard id={sp.id} index={i() + p.indexOffset} />}</For>
+        <Show when={p.spaces.length === 0}>
+          <div class="ov-drop-hint">{highlighted() ? `Move to ${p.label}` : "Drag a Space here"}</div>
+        </Show>
+        <Show when={p.spaces.length > 0 && highlighted()}>
+          <div class="ov-drop-tag">{`Move to ${p.label}`}</div>
+        </Show>
+      </div>
+    </>
   );
 }
 
@@ -83,9 +210,7 @@ export default function SpacesOverview() {
   const userSpace = (s: { agent?: unknown; profile?: string | null }) => !s.agent && !(s.profile ?? "").startsWith("agent-");
   const personal = () => state.spaces.filter((s) => userSpace(s) && !s.profile);
   const profileGroups = () =>
-    (state.profiles ?? [])
-      .map((p) => ({ profile: p, spaces: state.spaces.filter((s) => userSpace(s) && s.profile === p.id) }))
-      .filter((g) => g.spaces.length > 0);
+    (state.profiles ?? []).map((p) => ({ profile: p, spaces: state.spaces.filter((s) => userSpace(s) && s.profile === p.id) }));
   const agentSpaces = () => state.spaces.filter((s) => !userSpace(s));
 
   // keep mounted through the 120ms exit fade
@@ -133,20 +258,10 @@ export default function SpacesOverview() {
             </IconButton>
           </div>
 
-          <div class="ov-group-label">Personal</div>
-          <div class="ov-grid">
-            <For each={personal()}>{(sp, i) => <SpaceCard id={sp.id} index={i()} />}</For>
-          </div>
+          <ProfileGroup label="Personal" profileKey={null} spaces={personal()} indexOffset={0} />
 
           <For each={profileGroups()}>
-            {(g) => (
-              <>
-                <div class="ov-group-label">{g.profile.name}</div>
-                <div class="ov-grid">
-                  <For each={g.spaces}>{(sp, i) => <SpaceCard id={sp.id} index={i()} />}</For>
-                </div>
-              </>
-            )}
+            {(g) => <ProfileGroup label={g.profile.name} profileKey={g.profile.id} spaces={g.spaces} indexOffset={0} />}
           </For>
 
           <Show when={agentSpaces().length > 0}>
@@ -156,6 +271,7 @@ export default function SpacesOverview() {
             </div>
           </Show>
         </div>
+        <DragGhost />
       </div>
     </Show>
   );

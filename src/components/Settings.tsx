@@ -1,7 +1,6 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { act, downloadOp, extensionOp, on, screenshotOp, send, type Settings as S } from "../ipc";
-import {
-  currentSpace,
+import { currentSpace,
   defaultScreenshotDir,
   downloadsDir,
   extensions,
@@ -11,7 +10,7 @@ import {
   vault,
   vaultProfileName,
   type SettingsSection,
-} from "../store";
+  moveSpaceToProfile } from "../store";
 import { IconBot, IconCamera, IconClose, IconDownload, IconFolder, IconKey, IconPlus, IconPuzzle, IconSidebar, IconSparkle, IconSun, IconUser } from "./icons";
 import { AgentsSettings } from "./AgentsSettings";
 import { PasswordsSettings } from "./Passwords";
@@ -107,7 +106,16 @@ export default function SettingsPage() {
   const searching = () => query().trim().length > 0;
 
   return (
-    <div class="settings-page" data-overlay>
+    <div
+      class="settings-page"
+      classList={{ "st-narrow": narrowRail() }}
+      data-overlay
+      ref={(el) => {
+        const ro = new ResizeObserver(() => setNarrowRail(el.clientWidth < 720));
+        ro.observe(el);
+        onCleanup(() => ro.disconnect());
+      }}
+    >
       <nav class="st-rail" aria-label="Settings sections">
         <h1 class="st-rail-title">Settings</h1>
         <SearchField
@@ -141,6 +149,7 @@ export default function SettingsPage() {
                       class="st-nav-item"
                       classList={{ on: !searching() && sec() === item.sec }}
                       data-sec={item.sec}
+                      title={item.label}
                       onClick={() => {
                         setQuery("");
                         setSec(item.sec);
@@ -233,6 +242,8 @@ function SearchResults(p: { query: string }) {
   );
 }
 
+const [narrowRail, setNarrowRail] = createSignal(false);
+
 function ProfilesSection() {
   const confirm = useInlineConfirm();
   const [newName, setNewName] = createSignal("");
@@ -242,6 +253,44 @@ function ProfilesSection() {
     state.spaces.filter((s) => !s.agent && !(s.profile ?? "").startsWith("agent-") && (s.profile ?? null) === key).length;
 
   const clearData = (key: string) => send({ kind: "profile", op: "clearData", id: key });
+
+  const spacesOf = (key: string | null) =>
+    state.spaces.filter((s) => !s.agent && !(s.profile ?? "").startsWith("agent-") && (s.profile ?? null) === key);
+
+  /** Small hue-dot chips for the profile's Spaces; clicking switches to the Space. */
+  const chips = (key: string | null) => (
+    <span class="prof-chips">
+      <For each={spacesOf(key)}>
+        {(sp) => (
+          <button
+            class="prof-chip"
+            title={`Switch to ${sp.name}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              act({ type: "switchSpace", id: sp.id });
+            }}
+          >
+            <span class="prof-chip-dot" style={{ "--h": sp.hue }} />
+            {sp.name}
+          </button>
+        )}
+      </For>
+    </span>
+  );
+
+  /** "Add a Space…" menu: Spaces from other profiles move here on select. */
+  const addSpaceMenu = (e: MouseEvent, key: string | null) => {
+    const others = state.spaces.filter(
+      (s) => !s.agent && !(s.profile ?? "").startsWith("agent-") && (s.profile ?? null) !== key,
+    );
+    const items: MenuItem[] = others.length
+      ? others.map((s) => ({
+          label: s.name,
+          onSelect: () => moveSpaceToProfile(s.id, key),
+        }))
+      : [{ label: "No spaces in other profiles", disabled: true, onSelect: () => {} }];
+    openMenu(e, [{ heading: "Add a Space…" }, ...items]);
+  };
 
   const profileMenu = (e: MouseEvent, id: string) => {
     const name = () => (state.profiles ?? []).find((p) => p.id === id)?.name ?? "";
@@ -278,9 +327,17 @@ function ProfilesSection() {
     >
       <Row
         label="Personal"
-        desc={`Default profile · ${spaceCount(null)} space${spaceCount(null) === 1 ? "" : "s"}`}
+        desc={
+          <>
+            {`Default profile · ${spaceCount(null)} space${spaceCount(null) === 1 ? "" : "s"}`}
+            {chips(null)}
+          </>
+        }
         icon={<span class="prof-tile">P</span>}
       >
+        <Button variant="ghost" onClick={(e) => addSpaceMenu(e, null)}>
+          + Space
+        </Button>
         <Button
           variant={confirm.armedKey() === "clear-" ? "danger" : "default"}
           onClick={() => confirm.arm("clear-", () => clearData(""))}
@@ -313,9 +370,17 @@ function ProfilesSection() {
                 prof.name
               )
             }
-            desc={`${spaceCount(prof.id)} space${spaceCount(prof.id) === 1 ? "" : "s"}`}
+            desc={
+              <>
+                {`${spaceCount(prof.id)} space${spaceCount(prof.id) === 1 ? "" : "s"}`}
+                {chips(prof.id)}
+              </>
+            }
             icon={<span class="prof-tile">{prof.name.trim().charAt(0).toUpperCase()}</span>}
           >
+            <Button variant="ghost" onClick={(e) => addSpaceMenu(e, prof.id)}>
+              + Space
+            </Button>
             <Button variant="ghost" onClick={(e) => profileMenu(e, prof.id)}>
               …
             </Button>

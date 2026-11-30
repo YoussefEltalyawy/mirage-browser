@@ -337,7 +337,11 @@ pub enum Action {
     MoveToSpace { id: TabId, space: SpaceId },
     ReopenClosed,
     ClearToday,
-    NewSpace { name: Option<String> },
+    NewSpace {
+        name: Option<String>,
+        #[serde(default)]
+        profile: Option<String>,
+    },
     SwitchSpace { id: SpaceId },
     SwitchSpaceIndex { index: usize },
     UpdateSpace { id: SpaceId, name: Option<String>, hue: Option<u16> },
@@ -385,7 +389,11 @@ pub enum Action {
     /// Agent closes a tab inside its space.
     AgentCloseTab { id: TabId },
     // ---- user profiles ----
-    CreateProfile { name: String },
+    CreateProfile {
+        name: String,
+        #[serde(default, rename = "moveSpace")]
+        move_space: Option<SpaceId>,
+    },
     RenameProfile { id: String, name: String },
     DeleteProfile { id: String },
     SetSpaceProfile { space: SpaceId, profile: Option<String> },
@@ -1088,15 +1096,27 @@ impl State {
                     .collect();
                 self.remove_tabs(&ids, fx);
             }
-            Action::NewSpace { name } => {
+            Action::NewSpace { name, profile } => {
                 let id = self.next_id();
                 let hue = HUES[self.spaces.len() % HUES.len()];
                 let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("Space {}", self.spaces.len() + 1));
-                // Inherit the current Space's profile, unless that's an agent Space.
-                let profile = self
-                    .space(self.current_space)
-                    .filter(|s| !s.is_agent())
-                    .and_then(|s| s.profile.clone());
+                // An explicit profile overrides inheritance: "" means Personal, a known user
+                // profile id means that profile; anything else falls back to inheriting the
+                // current Space's profile, unless that's an agent Space.
+                let explicit = profile.as_deref().and_then(|p| {
+                    if p.is_empty() {
+                        Some(None)
+                    } else if !p.starts_with("agent-") && p != "mirage-ui" && self.profiles.iter().any(|x| x.id == p) {
+                        Some(Some(p.to_string()))
+                    } else {
+                        None
+                    }
+                });
+                let profile = explicit.unwrap_or_else(|| {
+                    self.space(self.current_space)
+                        .filter(|s| !s.is_agent())
+                        .and_then(|s| s.profile.clone())
+                });
                 self.spaces.push(Space { id, name, hue, active: None, profile, agent: None });
                 self.switch_space(id, fx);
             }
@@ -1230,7 +1250,7 @@ impl State {
                     fx.push(Effect::Focus(id));
                 }
             }
-            Action::CreateProfile { name } => {
+            Action::CreateProfile { name, move_space } => {
                 let name = name.trim().chars().take(40).collect::<String>();
                 if name.is_empty() {
                     return;
@@ -1244,7 +1264,15 @@ impl State {
                     n += 1;
                     id = format!("user-{slug}-{n}");
                 }
-                self.profiles.push(UserProfile { id, name });
+                self.profiles.push(UserProfile { id: id.clone(), name });
+                if let Some(space) = move_space {
+                    if self.space(space).is_some_and(|s| !s.is_agent() && s.profile.as_ref() != Some(&id)) {
+                        if let Some(s) = self.space_mut(space) {
+                            s.profile = Some(id);
+                        }
+                        self.recreate_space_tabs(space, fx);
+                    }
+                }
             }
             Action::RenameProfile { id, name } => {
                 let name = name.trim().chars().take(40).collect::<String>();
@@ -1641,7 +1669,7 @@ mod tests {
         assert!(s.tab(2).unwrap().essential);
         assert!(!s.tab(2).unwrap().pinned);
         assert_eq!(order(&s), vec![2, 3]);
-        s.reduce(Action::NewSpace { name: Some("Dev.".into()) });
+        s.reduce(Action::NewSpace { name: Some("Dev.".into()), profile: None });
         let dev = s.current_space;
         // Essential tab 2 appears in Dev space too, and activating it stays in Dev space.
         assert_eq!(order(&s), vec![2]);
@@ -1656,7 +1684,7 @@ mod tests {
     #[test]
     fn spaces_keep_their_own_active_tab() {
         let mut s = with(2); // space 1: [3, 2], active 3
-        let fx = s.reduce(Action::NewSpace { name: Some("Work".into()) });
+        let fx = s.reduce(Action::NewSpace { name: Some("Work".into()), profile: None });
         assert_eq!(fx, vec![Effect::Hide(3), Effect::Relayout]);
         let work = s.current_space;
         s.reduce(Action::NewTab { url: Some("w.com".into()) });
@@ -1679,7 +1707,7 @@ mod tests {
     fn move_to_space_and_clear_today() {
         let mut s = with(3); // [4, 3, 2], active 4
         s.reduce(Action::TogglePin { id: Some(2) });
-        s.reduce(Action::NewSpace { name: None });
+        s.reduce(Action::NewSpace { name: None, profile: None });
         let other = s.current_space;
         s.reduce(Action::SwitchSpace { id: 1 });
         let fx = s.reduce(Action::MoveToSpace { id: 4, space: other });
@@ -1941,7 +1969,7 @@ mod tests {
         assert!(s.reduce(Action::MoveToSpace { id: iso_tab, space: 1 }).is_empty());
         assert_eq!(s.tab(iso_tab).unwrap().space, ag);
         // same-profile move still works: two personal spaces
-        s.reduce(Action::NewSpace { name: Some("Also personal".into()) });
+        s.reduce(Action::NewSpace { name: Some("Also personal".into()), profile: None });
         let other = s.current_space;
         s.reduce(Action::SwitchSpace { id: 1 });
         assert!(!s.reduce(Action::MoveToSpace { id: 3, space: other }).is_empty() || s.tab(3).unwrap().space == other);
@@ -1988,7 +2016,7 @@ mod tests {
     }
     fn with_profile(name: &str) -> State {
         let mut s = State::default();
-        s.reduce(Action::CreateProfile { name: name.into() });
+        s.reduce(Action::CreateProfile { name: name.into(), move_space: None });
         s
     }
 
@@ -1997,11 +2025,39 @@ mod tests {
     }
 
     #[test]
+    fn new_space_explicit_profile_overrides_inheritance() {
+        let mut s = with_profile("Work");
+        let work = work_id(&s);
+        // Explicit known profile wins even though the current Space is Personal.
+        s.reduce(Action::NewSpace { name: None, profile: Some(work.clone()) });
+        assert_eq!(s.spaces.last().unwrap().profile.as_deref(), Some(work.as_str()));
+        // An unknown id falls back to inheritance (the current Space is in Work now).
+        s.reduce(Action::NewSpace { name: None, profile: Some("user-bogus-9".into()) });
+        assert_eq!(s.spaces.last().unwrap().profile.as_deref(), Some(work.as_str()));
+        // Explicit "" means Personal even when the current Space is in Work.
+        s.reduce(Action::NewSpace { name: None, profile: Some(String::new()) });
+        assert_eq!(s.spaces.last().unwrap().profile, None);
+    }
+
+    #[test]
+    fn create_profile_move_space_moves_and_recreates() {
+        let mut s = State::default();
+        s.reduce(Action::NewTab { url: Some("https://x.com".into()) });
+        let tab = s.active().unwrap();
+        let fx = s.reduce(Action::CreateProfile { name: "Work".into(), move_space: Some(1) });
+        let work = s.profiles.first().unwrap().id.clone();
+        assert_eq!(s.space(1).unwrap().profile.as_deref(), Some(work.as_str()));
+        assert!(fx.iter().any(|e| matches!(e, crate::state::Effect::Close(id) if *id == tab)), "live tab recreated: {fx:?}");
+        // The active tab is re-shown in the new profile right away.
+        assert_eq!(s.tab(tab).unwrap().life, crate::state::Life::Live);
+    }
+
+    #[test]
     fn essentials_are_filtered_per_profile() {
         let mut s = with_profile("Work");
         let work = work_id(&s);
         // Personal space 1, plus a Work space.
-        s.reduce(Action::NewSpace { name: Some("Work".into()) });
+        s.reduce(Action::NewSpace { name: Some("Work".into()), profile: None });
         let wspace = s.spaces.last().unwrap().id;
         s.reduce(Action::SetSpaceProfile { space: wspace, profile: Some(work.clone()) });
         s.reduce(Action::NewTab { url: Some("https://work.com".into()) });
@@ -2018,7 +2074,7 @@ mod tests {
     fn activating_cross_profile_essential_switches_space() {
         let mut s = with_profile("Work");
         let work = work_id(&s);
-        s.reduce(Action::NewSpace { name: Some("Work".into()) });
+        s.reduce(Action::NewSpace { name: Some("Work".into()), profile: None });
         let wspace = s.spaces.last().unwrap().id;
         s.reduce(Action::SetSpaceProfile { space: wspace, profile: Some(work.clone()) });
         s.reduce(Action::NewTab { url: Some("https://work.com".into()) });
@@ -2050,7 +2106,7 @@ mod tests {
         let work = work_id(&s);
         s.reduce(Action::NewTab { url: Some("https://a.com".into()) });
         let tab = s.active().unwrap();
-        s.reduce(Action::NewSpace { name: Some("Work".into()) });
+        s.reduce(Action::NewSpace { name: Some("Work".into()), profile: None });
         let wspace = s.spaces.last().unwrap().id;
         s.reduce(Action::SetSpaceProfile { space: wspace, profile: Some(work.clone()) });
         let fx = s.reduce(Action::MoveToSpace { id: tab, space: wspace });
@@ -2064,7 +2120,7 @@ mod tests {
         let mut s = with_profile("Work");
         let work = work_id(&s);
         s.reduce(Action::SetSpaceProfile { space: 1, profile: Some(work.clone()) });
-        s.reduce(Action::NewSpace { name: None });
+        s.reduce(Action::NewSpace { name: None, profile: None });
         assert_eq!(s.spaces.last().unwrap().profile.as_deref(), Some(work.as_str()));
     }
 
@@ -2072,7 +2128,7 @@ mod tests {
     fn delete_profile_moves_spaces_and_removes_essentials() {
         let mut s = with_profile("Work");
         let work = work_id(&s);
-        s.reduce(Action::NewSpace { name: Some("Work".into()) });
+        s.reduce(Action::NewSpace { name: Some("Work".into()), profile: None });
         let wspace = s.spaces.last().unwrap().id;
         s.reduce(Action::SetSpaceProfile { space: wspace, profile: Some(work.clone()) });
         s.reduce(Action::NewTab { url: Some("https://work.com".into()) });
@@ -2089,7 +2145,7 @@ mod tests {
     fn spacebar_index_includes_user_profile_spaces() {
         let mut s = with_profile("Work");
         let work = work_id(&s);
-        s.reduce(Action::NewSpace { name: Some("Work".into()) });
+        s.reduce(Action::NewSpace { name: Some("Work".into()), profile: None });
         let wspace = s.spaces.last().unwrap().id;
         s.reduce(Action::SetSpaceProfile { space: wspace, profile: Some(work) });
         s.reduce(Action::SwitchSpace { id: 1 });

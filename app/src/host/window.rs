@@ -171,6 +171,11 @@ impl Host {
             return HTCLIENT;
         }
         let (lx, ly) = (x as f64 / self.scale, y as f64 / self.scale);
+        // Overlay regions (menus, popovers) take UI input even where they cover a drag strip,
+        // so they must stay client area or clicks become HTCAPTION and start a window move.
+        if self.regions.overlays.iter().any(|r| contains(r, lx, ly)) {
+            return HTCLIENT;
+        }
         if self.regions.max.is_some_and(|r| contains(&r, lx, ly)) {
             return HTMAXBUTTON;
         }

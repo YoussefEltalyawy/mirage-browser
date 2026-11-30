@@ -137,8 +137,8 @@
 }
 .m-row-icon svg { width: 16px; height: 16px; }
 .m-row-text {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 auto;
+  min-width: 160px;
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -550,6 +550,22 @@
   .m-row .m-dots { gap: 5px; }
   .m-row .m-dot { width: 14px; height: 14px; }
 }
+
+/* very narrow settings page: icon-only rail (width measured on .settings-page itself) */
+.settings-page.st-narrow .st-rail { width: 52px; padding: 20px 6px 12px; }
+.settings-page.st-narrow .st-rail-title,
+.settings-page.st-narrow .st-rail .m-search { display: none; }
+.settings-page.st-narrow .st-nav-item { justify-content: center; padding: 0; }
+.settings-page.st-narrow .st-nav-item > span,
+.settings-page.st-narrow .st-nav-item .st-nav-badge { display: none; }
+.settings-page.st-narrow .st-nav-item > span.st-kbd-glyph { display: inline-block; }
+.settings-page.st-narrow .st-content { padding: 20px 20px 60px; }
+
+/* compact profile-row space button */
+.prof-addspace {
+  white-space: nowrap;
+}
+.prof-chips { max-width: 100%; }
 
 /* settings search empty state */
 .st-no-results {
@@ -1467,3 +1483,126 @@
 }
 .prof-create .m-input { width: 180px; }
 .prof-rename { height: 26px; font-size: 13px; padding: 0 8px; }
+
+/* ---- p10: profile move UX ---- */
+.ov-group-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ov-newspace {
+  border: 0;
+  background: transparent;
+  color: var(--m-text-3);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 1px 6px;
+  border-radius: 6px;
+  opacity: 0;
+  transition: opacity 120ms, color 120ms, background 120ms;
+}
+.ov-group-label:hover .ov-newspace,
+.ov-newspace:focus-visible { opacity: 1; }
+.ov-newspace:hover { color: var(--m-accent-text, var(--m-text)); background: var(--m-fill); }
+.ov-grid { position: relative; border-radius: 12px; }
+.ov-grid.ov-drop-empty {
+  border: 1.5px dashed color-mix(in srgb, var(--m-text) 18%, transparent);
+  min-height: 74px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ov-drop-hint {
+  color: var(--m-text-3);
+  font-size: 13px;
+  padding: 20px;
+}
+.ov-grid.ov-drop-hot {
+  outline: 2px solid color-mix(in srgb, var(--m-accent, var(--m-text)) 55%, transparent);
+  outline-offset: 4px;
+}
+.ov-drop-tag {
+  position: absolute;
+  top: -10px;
+  right: 8px;
+  background: var(--m-accent, var(--m-fill));
+  color: var(--m-on-accent, var(--m-text));
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  pointer-events: none;
+  z-index: 2;
+}
+.ov-card.drag-src { opacity: 0.35; }
+.ov-ghost {
+  position: fixed;
+  z-index: 50;
+  pointer-events: none;
+  background: var(--m-bg, #222);
+  border-radius: 10px;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.35), 0 0 0 1px var(--m-line);
+  padding: 14px 18px;
+  opacity: 0.92;
+  transform: scale(1.03) rotate(1deg);
+}
+.ov-ghost .ov-name { font-size: 13px; font-weight: 600; }
+.ov-card { position: relative; }
+.ov-card-menu {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 26px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--m-bg, #111) 72%, transparent);
+  color: var(--m-text-2);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms;
+  z-index: 2;
+}
+.ov-card:hover .ov-card-menu { opacity: 1; }
+.ov-card-menu:hover { color: var(--m-text); background: color-mix(in srgb, var(--m-bg, #111) 88%, transparent); }
+
+/* inline profile-name input inside the space menu */
+.menu-input-row { padding: 4px 8px 6px; }
+.menu-profile-input {
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 13px;
+  padding: 5px 8px;
+}
+
+/* Settings → Profiles: space chips */
+.prof-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.prof-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--m-line);
+  background: transparent;
+  color: var(--m-text-2);
+  border-radius: 999px;
+  padding: 2px 10px 2px 8px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 120ms, color 120ms;
+}
+.prof-chip:hover { background: var(--m-fill); color: var(--m-text); }
+.prof-chip-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: oklch(0.65 0.15 var(--h, 262));
+}

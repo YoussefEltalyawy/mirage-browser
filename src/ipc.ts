@@ -171,7 +171,7 @@ export type Action =
   | { type: "moveToSpace"; id: number; space: number }
   | { type: "reopenClosed" }
   | { type: "clearToday" }
-  | { type: "newSpace"; name?: string | null }
+  | { type: "newSpace"; name?: string | null; profile?: string | null }
   | { type: "switchSpace"; id: number }
   | { type: "switchSpaceIndex"; index: number }
   | { type: "updateSpace"; id: number; name?: string | null; hue?: number | null }
@@ -193,7 +193,7 @@ export type Action =
   | { type: "downloadsPage" }
   | { type: "openInternal"; url: string }
   | { type: "toggleKeepAwake"; id?: number | null }
-  | { type: "createProfile"; name: string }
+  | { type: "createProfile"; name: string; moveSpace?: number | null }
   | { type: "renameProfile"; id: string; name: string }
   | { type: "deleteProfile"; id: string }
   | { type: "setSpaceProfile"; space: number; profile: string | null };
@@ -324,7 +324,7 @@ function mock(msg: { kind: string; [k: string]: unknown }) {
       break;
     }
     case "switchSpace": mockState.currentSpace = a.id; break;
-    case "newSpace": mockState.spaces.push({ id: nextId++, name: a.name ?? "Space", hue: 152, active: null }); break;
+    case "newSpace": mockState.spaces.push({ id: nextId++, name: a.name ?? "Space", hue: 152, active: null, profile: a.profile || null }); break;
     case "updateSpace": Object.assign(mockState.spaces.find((x) => x.id === a.id)!, a.name ? { name: a.name } : {}, a.hue != null ? { hue: a.hue } : {}); break;
     case "toggleSidebar": mockState.sidebarCollapsed = !mockState.sidebarCollapsed; break;
     case "updateSettings": Object.assign(mockState.settings, a.patch); break;
