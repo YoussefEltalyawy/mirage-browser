@@ -79,7 +79,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 pub struct Writer {
-    tx: mpsc::Sender<Vec<u8>>,
+    tx: Option<mpsc::Sender<Vec<u8>>>,
     path: PathBuf,
 }
 
@@ -111,18 +111,27 @@ impl Writer {
                 }
             })
             .expect("spawn session thread");
-        Self { tx, path }
+        Self { tx: Some(tx), path }
+    }
+
+    /// A writer that never writes: secondary windows share the session file
+    /// with the primary, which alone owns it.
+    pub fn noop() -> Self {
+        Self { tx: None, path: PathBuf::new() }
     }
 
     /// Debounced save.
     pub fn save(&self, state: &State) {
-        if let Ok(bytes) = serde_json::to_vec(state) {
-            let _ = self.tx.send(bytes);
+        if let (Some(tx), Ok(bytes)) = (&self.tx, serde_json::to_vec(state)) {
+            let _ = tx.send(bytes);
         }
     }
 
     /// Synchronous save (on exit).
     pub fn flush(&self, state: &State) {
+        if self.tx.is_none() {
+            return;
+        }
         if let Ok(bytes) = serde_json::to_vec(state) {
             if let Err(e) = write_atomic(&self.path, &bytes) {
                 eprintln!("[mirage] failed to save session: {e}");

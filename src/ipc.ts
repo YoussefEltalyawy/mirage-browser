@@ -56,6 +56,12 @@ export interface Closed {
   space: number;
 }
 
+export interface Split {
+  left: number;
+  right: number;
+  ratio: number;
+}
+
 export type ScreenshotAction = "both" | "copy" | "save";
 
 export interface Settings {
@@ -138,6 +144,7 @@ export interface Snapshot {
   closed: Closed[];
   settings: Settings;
   profiles?: UserProfile[];
+  splits?: Split[];
 }
 
 export interface Extension {
@@ -196,7 +203,15 @@ export type Action =
   | { type: "createProfile"; name: string; moveSpace?: number | null }
   | { type: "renameProfile"; id: string; name: string }
   | { type: "deleteProfile"; id: string }
-  | { type: "setSpaceProfile"; space: number; profile: string | null };
+  | { type: "setSpaceProfile"; space: number; profile: string | null }
+  | { type: "splitView" }
+  | { type: "splitWith"; id: number }
+  | { type: "splitReplace"; replace: number; with: number }
+  | { type: "unsplit"; id?: number | null }
+  | { type: "swapSplit"; id?: number | null }
+  | { type: "setSplitRatio"; ratio: number }
+  | { type: "newWindow" }
+  | { type: "detachTab"; id: number };
 
 /** Messages from the host, keyed by `kind`. */
 export interface HostMessages {

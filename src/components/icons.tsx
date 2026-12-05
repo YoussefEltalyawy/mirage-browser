@@ -172,3 +172,19 @@ export const IconFileApp = () => (
 export const IconUser = () => (
   <Svg><circle cx="8" cy="5.5" r="2.5" /><path d="M3.5 13.5c.6-2.5 2.4-4 4.5-4s3.9 1.5 4.5 4" /></Svg>
 );
+
+/* Two side-by-side rounded panes. */
+export const IconSplit = () => (
+  <Svg>
+    <rect x="1.8" y="3" width="5.4" height="10" rx="1.6" />
+    <rect x="8.8" y="3" width="5.4" height="10" rx="1.6" />
+  </Svg>
+);
+
+/* Window pop-out: a small window lifting out of a larger one. */
+export const IconNewWindow = () => (
+  <Svg>
+    <rect x="1.8" y="4.8" width="8.4" height="8.4" rx="1.8" />
+    <path d="M6.2 4.8V3.6a1.8 1.8 0 0 1 1.8-1.8h4.4a1.8 1.8 0 0 1 1.8 1.8v4.4a1.8 1.8 0 0 1-1.8 1.8h-1.2" />
+  </Svg>
+);

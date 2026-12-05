@@ -2,6 +2,7 @@ import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { act, on } from "./ipc";
 import { shortcut } from "./shortcuts";
 import {
+  activeSplit,
   activeTab,
   commandOpen,
   currentSpace,
@@ -18,6 +19,8 @@ import {
   isSettingsTab,
   isDownloadsTab,
 } from "./store";
+import SplitView, { splitHasWebview } from "./components/SplitView";
+import { TearOffGhost } from "./components/TabList";
 import { trackRegions } from "./regions";
 import Sidebar from "./components/Sidebar";
 import { MenuHost } from "./components/Menu";
@@ -80,11 +83,17 @@ export default function App() {
       }}
       style={{ "--hue": currentSpace()?.hue ?? 262, "--tint-k": state.settings.tint }}
     >
-      <main class="content" classList={{ live: !!activeTab() && !isInternalTab() }}>
-        <Show when={isSettingsTab()}>
+      <main
+        class="content"
+        classList={{ live: (!!activeTab() && !isInternalTab()) || (activeSplit() != null && splitHasWebview()) }}
+      >
+        <Show when={activeSplit()}>
+          <SplitView />
+        </Show>
+        <Show when={!activeSplit() && isSettingsTab()}>
           <SettingsPage />
         </Show>
-        <Show when={isDownloadsTab()}>
+        <Show when={!activeSplit() && isDownloadsTab()}>
           <DownloadsPage />
         </Show>
         <Show when={!activeTab()}>
@@ -121,6 +130,7 @@ export default function App() {
       <RegionPicker />
       <ToastHost />
       <MenuHost />
+      <TearOffGhost />
     </div>
   );
 }

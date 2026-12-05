@@ -124,7 +124,8 @@ impl Host {
                 self.emit_screenshot_info();
                 self.emit_agents();
                 self.emit_downloads();
-                // Restore the visible tab only after the chrome has painted.
+                // Restore the visible tab(s) only after the chrome has painted; activating
+                // the active tab recreates a split's partner through the reducer diff.
                 if let Some(id) = self.state.active() {
                     if !self.views.contains_key(&id) && !self.creating.contains_key(&id) {
                         self.dispatch(Action::Activate { id });
@@ -186,6 +187,25 @@ impl Host {
                     self.reveal_file(path);
                 }
             }
+            Some("tearOff") => {
+                if let Some(id) = msg["id"].as_u64() {
+                    let at_cursor = msg["atCursor"].as_bool().unwrap_or(false);
+                    self.tear_off_tab(id, at_cursor);
+                }
+            }
+            Some("splitRatio") => {
+                if let Some(r) = msg["ratio"].as_f64() {
+                    // Live divider drag: adjust the in-memory ratio and layout directly,
+                    // skipping the reducer (and its session write) for 60fps dragging.
+                    let ratio = r.clamp(0.20, 0.80);
+                    if let Some(sp) = self.state.active_split().cloned() {
+                        if let Some(existing) = self.state.splits.iter_mut().find(|s| s.left == sp.left && s.right == sp.right) {
+                            existing.ratio = ratio;
+                        }
+                        self.layout(false);
+                    }
+                }
+            }
             Some("openPdf") => self.open_pdf_dialog(),
             Some("setPeek") => self.set_peek(msg["on"].as_bool().unwrap_or(false)),
             _ => {}
@@ -195,7 +215,9 @@ impl Host {
     /// Command-line / second-instance arguments: open http(s) URLs as tabs.
     pub fn open_args(&mut self, args: &str) {
         for arg in args.split('\u{1f}').filter(|a| !a.is_empty()) {
-            if arg.starts_with("http://") || arg.starts_with("https://") || arg.starts_with("file:") {
+            if arg.starts_with("mirage://") && arg != "mirage://split" {
+                self.dispatch(Action::OpenInternal { url: arg.to_string() });
+            } else if arg.starts_with("http://") || arg.starts_with("https://") || arg.starts_with("file:") {
                 self.dispatch(Action::NewTab { url: Some(arg.to_string()) });
             } else if std::path::Path::new(arg).is_file() {
                 // Files opened with Mirage from Explorer (.html, .pdf, .svg).
@@ -653,6 +675,19 @@ fn configure_ui(v: &View) -> windows::core::Result<()> {
         v.comp.add_CursorChanged(
             &CursorChangedEventHandler::create(Box::new(|_, _| {
                 defer(|h| h.cursor_changed(Target::Ui));
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        core.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(|_, args| {
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                if let Some(args) = args {
+                    let _ = args.ProcessFailedKind(&mut kind);
+                }
+                defer(move |_| {
+                    super::recover::restart(&format!("ui webview process failed (kind {})", kind.0));
+                });
                 Ok(())
             })),
             &mut token,

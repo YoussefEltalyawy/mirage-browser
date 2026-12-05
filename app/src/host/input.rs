@@ -8,7 +8,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::{Host, Target};
-use crate::state::SIDEBAR_WIDTH;
+use crate::state::{Action, SIDEBAR_WIDTH};
 
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -66,6 +66,11 @@ impl Host {
         if self.regions.overlays.iter().any(|r| contains(r, lx, ly)) {
             return Target::Ui;
         }
+        for id in self.state.visible_tabs() {
+            if self.views.get(&id).is_some_and(|v| v.visible && v.contains(x, y)) {
+                return Target::Tab(id);
+            }
+        }
         match page {
             Some(id) if self.views.get(&id).is_some_and(|v| v.contains(x, y)) => Target::Tab(id),
             _ => Target::Ui,
@@ -104,6 +109,11 @@ impl Host {
                 SetCapture(self.hwnd);
             }
             self.input.capture = Some(target);
+            if let Target::Tab(id) = target {
+                if self.state.active() != Some(id) && self.state.is_visible(id) {
+                    self.dispatch(Action::Activate { id });
+                }
+            }
             if self.input.focus != target {
                 self.focus(target);
             }

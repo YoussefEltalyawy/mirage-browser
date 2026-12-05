@@ -1,10 +1,11 @@
 import { createMemo, Show, type JSX } from "solid-js";
 import { act, type ScreenshotAction } from "../ipc";
-import { activeTab, dark, downloads, downloadsUnseen, isAdaptive, openSettings, overviewOpen, setDownloadsPanelOpen, setDownloadsUnseen, setOverviewOpen, state,
+import { activeSplit, activeTab, dark, downloads, downloadsUnseen, isAdaptive, openSettings, overviewOpen, setDownloadsPanelOpen, setDownloadsUnseen, setOverviewOpen, state,
   isInternalTab,
+  tabById,
 } from "../store";
 import { aggregateProgress, DownloadsPanel } from "./Downloads";
-import { IconCamera, IconDownload, IconGrid, IconSidebar } from "./icons";
+import { IconCamera, IconDownload, IconGrid, IconSidebar, IconSplit } from "./icons";
 import { openMenuAt } from "./Menu";
 import ExtensionsButton from "./Extensions";
 import NavButtons from "./NavButtons";
@@ -52,6 +53,31 @@ function adaptiveVars(rgb: [number, number, number] | null | undefined, isDark: 
  * The strip above the page: window controls in their usual top-right place, and (optionally)
  * the navigation bar in either Framed or Adaptive (seamless site-matched) style.
  */
+function splitMenu(e: MouseEvent) {
+  const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  const sp = activeSplit();
+  const inactivePane = () => {
+    if (!sp) return undefined;
+    const active = activeTab()?.id;
+    const other = sp.left === active ? sp.right : sp.left;
+    return tabById(other);
+  };
+  openMenuAt(r.right - 230, r.bottom + 6, [
+    { label: "Swap left & right", hint: "Ctrl+Shift+\\", onSelect: () => act({ type: "swapSplit" }) },
+    { label: "Reset 50 / 50", onSelect: () => act({ type: "setSplitRatio", ratio: 0.5 }) },
+    { separator: true },
+    { label: "Unsplit tabs", hint: "Ctrl+\\", onSelect: () => act({ type: "unsplit" }) },
+    {
+      label: "Close inactive pane",
+      danger: true,
+      onSelect: () => {
+        const t = inactivePane();
+        if (t) act({ type: "closeTab", id: t.id });
+      },
+    },
+  ]);
+}
+
 export default function TopBar() {
   const agentSpaces = () => state.spaces.filter((s) => s.agent);
   const agentCount = () => agentSpaces().length;
@@ -117,6 +143,15 @@ export default function TopBar() {
           <DownloadsPanel />
         </div>
       </Show>
+      <button
+        class="icon-btn"
+        title={activeSplit() ? "Split View options" : "Split View (Ctrl+\\)"}
+        classList={{ on: activeSplit() != null }}
+        disabled={!activeTab()}
+        onClick={(e) => (activeSplit() ? splitMenu(e) : act({ type: "splitView" }))}
+      >
+        <IconSplit />
+      </button>
       <button
         class="icon-btn ov-btn"
         title="Spaces overview (Ctrl+Shift+O)"

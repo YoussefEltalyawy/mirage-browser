@@ -21,7 +21,13 @@ const MIN_H: i32 = 420;
 /// Second instances send URLs/commands with this WM_COPYDATA id.
 pub const COPYDATA_OPEN: usize = 0x4D49;
 
-pub fn create() -> Result<HWND> {
+/// Optional window geometry requested at launch (tab tear-off, cascade).
+pub struct WindowGeom {
+    pub pos: Option<(i32, i32)>,
+    pub size: Option<(i32, i32)>,
+}
+
+pub fn create(geom: Option<WindowGeom>, secondary: bool) -> Result<HWND> {
     unsafe {
         let instance = GetModuleHandleW(None)?;
         let icon_big = LoadImageW(Some(instance.into()), PCWSTR(1 as _), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_DEFAULTCOLOR)
@@ -48,10 +54,45 @@ pub fn create() -> Result<HWND> {
             hIconSm: icon_sm,
             ..Default::default()
         });
-        // Size in logical pixels for the primary monitor's DPI, centered.
+        // Size in logical pixels for the primary monitor's DPI, centered — unless the launch
+        // asked for a specific position (tab tear-off at the cursor) or a cascade offset.
         let dpi = GetDpiForSystem() as i32;
         let (w, h) = ((1280 * dpi / 96), (820 * dpi / 96));
         let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        let (mut x, mut y) = ((sw - w).max(0) / 2, (sh - h).max(0) / 2);
+        let (mut w, mut h) = (w, h);
+        let geom = geom.unwrap_or(WindowGeom { pos: None, size: None });
+        if let Some((px, py)) = geom.pos {
+            // Tear-off: monitor at the cursor, centered on it horizontally, near its top,
+            // clamped fully inside the work area.
+            let monitor = MonitorFromPoint(POINT { x: px, y: py }, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(monitor, &mut mi);
+            let mdpi = dpi; // per-monitor-aware: WM_DPICHANGED corrects the rest after creation
+            if let Some((sw2, sh2)) = geom.size {
+                (w, h) = (sw2.max(MIN_W), sh2.max(MIN_H));
+            } else {
+                (w, h) = ((1280 * mdpi / 96), (820 * mdpi / 96));
+            }
+            let work = mi.rcWork;
+            x = px - w / 2;
+            y = py - 20;
+            x = x.max(work.left).min((work.right - w).max(work.left));
+            y = y.max(work.top).min((work.bottom - h).max(work.top));
+        } else if let Some((sw2, sh2)) = geom.size {
+            (w, h) = (sw2.max(MIN_W), sh2.max(MIN_H));
+            x = ((sw - w).max(0)) / 2;
+            y = ((sh - h).max(0)) / 2;
+            if secondary {
+                let off = ((std::process::id() % 5) as i32 + 1) * 36;
+                x = (x + off).min((sw - w - 8).max(0));
+                y = (y + off).min((sh - h - 8).max(0));
+            }
+        } else if secondary {
+            let off = ((std::process::id() % 5) as i32 + 1) * 36;
+            x = (x + off).min((sw - w - 8).max(0));
+            y = (y + off).min((sh - h - 8).max(0));
+        }
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP,
             CLASS,
@@ -59,8 +100,8 @@ pub fn create() -> Result<HWND> {
             // No WS_SYSMENU: with the frame extended over the client, DWM would otherwise paint its
             // own caption buttons under ours. Thick frame + min/max boxes keep resize and snap.
             WINDOW_STYLE(WS_OVERLAPPEDWINDOW.0 & !WS_SYSMENU.0),
-            (sw - w).max(0) / 2,
-            (sh - h).max(0) / 2,
+            x,
+            y,
             w,
             h,
             None,

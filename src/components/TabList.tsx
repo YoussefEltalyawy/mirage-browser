@@ -1,8 +1,8 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import { act, type Tab } from "../ipc";
-import { essentialTabs, pinnedTabs, setSettingsOpen, settingsOpen, state, todayTabs, currentSpace, stateHooks } from "../store";
+import { act, send, type Tab } from "../ipc";
+import { activeTab, essentialTabs, pinnedTabs, setSettingsOpen, settingsOpen, splitOf, state, todayTabs, currentSpace, stateHooks } from "../store";
 import { collapse, flipper } from "../motion";
-import { IconClose, IconDownload, IconGear, IconGlobe, IconMuted, IconPlus, IconSpeaker } from "./icons";
+import { IconClose, IconDownload, IconGear, IconGlobe, IconMuted, IconNewWindow, IconPlus, IconSpeaker } from "./icons";
 import { openMenu, type MenuItem } from "./Menu";
 
 function tabTitle(t: Tab): string {
@@ -33,6 +33,32 @@ function tabMenu(t: Tab): MenuItem[] {
       ? [{ label: "Back to pinned URL", onSelect: () => act({ type: "resetPinned", id: t.id }) }]
       : []),
     { label: "Copy link", onSelect: () => void navigator.clipboard.writeText(t.url) },
+    ...(!t.essential && t.url !== "mirage://split"
+      ? ([
+          splitOf(t.id)
+            ? { label: "Swap split sides", hint: "Ctrl+Shift+\\", onSelect: () => act({ type: "swapSplit", id: t.id }) }
+            : {
+                label: "Open in Split View",
+                hint: "Ctrl+\\",
+                onSelect: () => {
+                  const active = activeTab();
+                  if (active?.id === t.id) act({ type: "splitView" });
+                  else if (active) act({ type: "splitWith", id: t.id });
+                },
+              },
+          ...(splitOf(t.id) ? [{ label: "Unsplit tabs", onSelect: () => act({ type: "unsplit", id: t.id }) } as MenuItem] : []),
+        ] as MenuItem[])
+      : []),
+    ...(t.url !== "mirage://split"
+      ? [
+          {
+            // Pinned/essential tabs stay in this window (DetachTab no-ops): the new
+            // window opens a copy. Today tabs truly move.
+            label: t.pinned || t.essential ? "Open in new window" : "Move to new window",
+            onSelect: () => send({ kind: "tearOff", id: t.id, atCursor: false }),
+          } as MenuItem,
+        ]
+      : []),
     ...(others.length
       ? ([{ separator: true }, { heading: "Move to space" }] as MenuItem[]).concat(
           others.map((s) => ({ label: s.name, onSelect: () => act({ type: "moveToSpace", id: t.id, space: s.id }) })),
@@ -61,6 +87,8 @@ interface Drop {
 
 const [dragging, setDragging] = createSignal<number | null>(null);
 const [drop, setDrop] = createSignal<Drop | null>(null);
+/** Tab being dragged out of the window: follows the cursor until release tears it off. */
+export const [tearOff, setTearOff] = createSignal<{ tab: Tab; x: number; y: number } | null>(null);
 
 /** Layout Y (ignoring CSS transforms!) relative to viewport and relative to `list` scroll content. */
 function rowLayoutTop(el: HTMLElement, list: HTMLElement): { vpTop: number; listTop: number; height: number } {
@@ -197,13 +225,56 @@ function attachDrag(e: PointerEvent, tab: Tab, el: HTMLElement, axis: "xy" | "y"
       axis === "xy"
         ? `translate(${ev.clientX - start.x}px, ${ev.clientY - start.y}px)`
         : `translateY(${ev.clientY - start.y}px)`;
-    setDrop(computeDrop(ev.clientX, ev.clientY, tab.id, listRef));
+    // Torn out of the sidebar strip (or the window entirely): tear off into a new window.
+    const sb = document.querySelector<HTMLElement>(".sidebar")?.getBoundingClientRect();
+    const torn =
+      !tab.pinned &&
+      !tab.essential &&
+      ((sb != null && ev.clientX > sb.right + 72) ||
+        ev.clientX < -12 ||
+        ev.clientX > window.innerWidth + 12 ||
+        ev.clientY < -12 ||
+        ev.clientY > window.innerHeight + 12);
+    if (torn) {
+      setTearOff({ tab, x: ev.clientX, y: ev.clientY });
+      setDrop(null);
+    } else {
+      setTearOff(null);
+      setDrop(computeDrop(ev.clientX, ev.clientY, tab.id, listRef));
+    }
+  };
+  const keydown = (ev: KeyboardEvent) => {
+    if (ev.key !== "Escape") return;
+    ev.stopPropagation();
+    el.removeEventListener("pointermove", move);
+    el.removeEventListener("pointerup", up);
+    el.removeEventListener("pointercancel", up);
+    el.removeEventListener("lostpointercapture", up);
+    window.removeEventListener("keydown", keydown, true);
+    el.classList.remove("lifted");
+    el.style.transform = "";
+    setDragging(null);
+    setDrop(null);
+    setTearOff(null);
   };
   const up = (ev: PointerEvent) => {
     el.removeEventListener("pointermove", move);
     el.removeEventListener("pointerup", up);
     el.removeEventListener("pointercancel", up);
     el.removeEventListener("lostpointercapture", up);
+    window.removeEventListener("keydown", keydown, true);
+    const torn = tearOff();
+    if (torn && wasTabDragged(dragging(), tab.id)) {
+      // Released outside: the host spawns the new window at the cursor and detaches the tab.
+      el.classList.remove("lifted");
+      el.style.transform = "";
+      setDragging(null);
+      setDrop(null);
+      setTearOff(null);
+      send({ kind: "tearOff", id: tab.id, atCursor: true });
+      return;
+    }
+    setTearOff(null);
     const d = drop();
     const wasDragging = dragging() != null;
     el.classList.remove("lifted");
@@ -241,6 +312,41 @@ function attachDrag(e: PointerEvent, tab: Tab, el: HTMLElement, axis: "xy" | "y"
   el.addEventListener("pointerup", up);
   el.addEventListener("pointercancel", up);
   el.addEventListener("lostpointercapture", up);
+  window.addEventListener("keydown", keydown, true);
+}
+
+function wasTabDragged(dragId: number | null, id: number): boolean {
+  return dragId === id;
+}
+
+/** The floating card that follows the cursor while a tab is being torn out. */
+export function TearOffGhost() {
+  const pos = () => {
+    const t = tearOff();
+    if (!t) return null;
+    const x = Math.min(Math.max(12, t.x + 14), window.innerWidth - 230);
+    const y = Math.min(Math.max(12, t.y + 16), window.innerHeight - 60);
+    return { x, y, tab: t.tab };
+  };
+  return (
+    <Show when={pos()}>
+      {(p) => (
+        <div class="tearoff-ghost" style={{ left: `${p().x}px`, top: `${p().y}px` }}>
+          <span class="tearoff-icon">
+            <Show when={p().tab.favicon} fallback={<IconGlobe />}>
+              <img src={p().tab.favicon!} alt="" width="16" height="16" draggable={false} />
+            </Show>
+          </span>
+          <span class="tearoff-text">
+            <span class="tearoff-title">{p().tab.title || p().tab.url}</span>
+            <span class="tearoff-sub">
+              <IconNewWindow /> Open in new window
+            </span>
+          </span>
+        </div>
+      )}
+    </Show>
+  );
 }
 
 /** Essential tabs: global icon-tile grid at the top of the sidebar (shared across spaces). */
@@ -311,6 +417,92 @@ export function EssentialGrid() {
   );
 }
 
+type RowItem = { kind: "single"; tab: Tab } | { kind: "pair"; a: Tab; b: Tab };
+
+/** Folds split partners in the same section into one combined row item. */
+function rowsOf(list: Tab[]): RowItem[] {
+  const out: RowItem[] = [];
+  const skip = new Set<number>();
+  for (const t of list) {
+    if (skip.has(t.id)) continue;
+    const sp = splitOf(t.id);
+    if (sp) {
+      const partnerId = sp.left === t.id ? sp.right : sp.left;
+      const partner = list.find((x) => x.id === partnerId);
+      if (partner) {
+        const [a, b] = sp.left === t.id ? [t, partner] : [partner, t];
+        out.push({ kind: "pair", a, b });
+        skip.add(partner.id);
+        continue;
+      }
+    }
+    out.push({ kind: "single", tab: t });
+  }
+  return out;
+}
+
+function SplitHalf(p: { tab: Tab }) {
+  const active = () => !settingsOpen() && currentSpace()?.active === p.tab.id;
+  let half!: HTMLDivElement;
+  return (
+    <div
+      ref={half}
+      class="split-half"
+      classList={{ active: active(), dormant: p.tab.life === "discarded", torn: tearOff()?.tab.id === p.tab.id }}
+      role="tab"
+      data-tab-id={p.tab.id}
+      data-flip={`t${p.tab.id}`}
+      aria-selected={active()}
+      title={tabTitle(p.tab)}
+      onPointerDown={(e) => attachDrag(e, p.tab, half, "y")}
+      onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+      onAuxClick={(e) => e.button === 1 && act({ type: "closeTab", id: p.tab.id })}
+      onContextMenu={(e) => openMenu(e, tabMenu(p.tab))}
+    >
+      <span class="tab-icon" classList={{ spinning: p.tab.loading, popped: !p.tab.loading }}>
+        <Show
+          when={!p.tab.url.startsWith("mirage://")}
+          fallback={<Show when={p.tab.url.startsWith("mirage://downloads")} fallback={<IconGear />}><IconDownload /></Show>}
+        >
+          <Show when={p.tab.favicon} fallback={<IconGlobe />}>
+            <img src={p.tab.favicon!} alt="" width="14" height="14" draggable={false} />
+          </Show>
+        </Show>
+      </span>
+      <span class="tab-title">{tabTitle(p.tab)}</span>
+      <button
+        class="tab-close"
+        title="Close tab"
+        onClick={() => act({ type: "closeTab", id: p.tab.id })}
+      >
+        <IconClose />
+      </button>
+    </div>
+  );
+}
+
+function SplitPairRow(p: { a: Tab; b: Tab }) {
+  const active = () => {
+    const id = currentSpace()?.active;
+    return !settingsOpen() && (id === p.a.id || id === p.b.id);
+  };
+  return (
+    <div class="tab-split-row" classList={{ active: active() }} role="presentation">
+      <SplitHalf tab={p.a} />
+      <span class="split-row-divider" />
+      <SplitHalf tab={p.b} />
+    </div>
+  );
+}
+
+function RowOrPair(p: { item: RowItem }) {
+  return (
+    <Show when={p.item.kind === "pair"} fallback={<TabRow tab={(p.item as { kind: "single"; tab: Tab }).tab} />}>
+      <SplitPairRow a={(p.item as { kind: "pair"; a: Tab; b: Tab }).a} b={(p.item as { kind: "pair"; a: Tab; b: Tab }).b} />
+    </Show>
+  );
+}
+
 function TabRow(p: { tab: Tab }) {
   const active = () => !settingsOpen() && currentSpace()?.active === p.tab.id;
   let row!: HTMLDivElement;
@@ -328,6 +520,7 @@ function TabRow(p: { tab: Tab }) {
         active: active(),
         dormant: p.tab.life === "discarded",
         dragging: dragging() === p.tab.id,
+        torn: tearOff()?.tab.id === p.tab.id,
         parting: dragging() != null && dragging() !== p.tab.id,
       }}
       style={dragging() !== p.tab.id && shift() !== 0 ? { transform: `translateY(${shift()}px)` } : undefined}
@@ -404,6 +597,8 @@ export default function TabList() {
       const id = currentSpace()?.active;
       const row = id == null ? null : list?.querySelector<HTMLElement>(`[data-tab-id="${id}"]`);
       if (!row || !list) return setGlide(null);
+      // A split half highlights itself; the full-width glider would poke out behind it.
+      if (row.classList.contains("split-half")) return setGlide(null);
       let top = 0;
       for (let e: HTMLElement | null = row; e && e !== list; e = e.offsetParent as HTMLElement | null) top += e.offsetTop;
       setGlide({ top, height: row.offsetHeight });
@@ -434,7 +629,7 @@ export default function TabList() {
         {(g) => <div class="tab-glider" style={{ transform: `translateY(${g().top}px)`, height: `${g().height}px` }} />}
       </Show>
       <div class="section" data-section="pinned" classList={{ empty: pinnedTabs().length === 0 }}>
-        <For each={pinnedTabs()}>{(tab) => <TabRow tab={tab} />}</For>
+        <For each={rowsOf(pinnedTabs())}>{(item) => <RowOrPair item={item} />}</For>
       </div>
       <div class="divider" data-flip="divider">
         <span class="divider-line" />
@@ -449,7 +644,7 @@ export default function TabList() {
         <span class="tab-title">New Tab</span>
       </button>
       <div class="section" data-section="today">
-        <For each={todayTabs()}>{(tab) => <TabRow tab={tab} />}</For>
+        <For each={rowsOf(todayTabs())}>{(item) => <RowOrPair item={item} />}</For>
       </div>
       <Show when={drop() && !drop()!.essential && drop()!.y !== undefined}>
         <div class="drop-line" style={{ top: `${drop()!.y}px` }}>

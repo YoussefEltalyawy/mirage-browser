@@ -92,8 +92,8 @@ impl Host {
         } else {
             self.ensure_profile_extensions(id);
         }
-        let visible = self.state.active() == Some(id);
-        v.set_rect(self.content_rect(), self.radius());
+        let visible = self.state.is_visible(id);
+        v.set_rect(self.tab_rect(id), self.radius());
         if !visible && self.bg_render(id) {
             // Off-screen agent tab: keep the WebView2 visible so the page keeps
             // running; only detach the DComp visual.
@@ -128,7 +128,7 @@ impl Host {
         if first {
             self.apply_theme(); // the page profile's colour scheme
         }
-        if visible {
+        if visible && self.state.active() == Some(id) {
             self.focus(Target::Tab(id));
         }
         crate::agent::cdp::tab_created(self, id);
@@ -160,10 +160,32 @@ impl Host {
     }
 
     pub fn set_fullscreen_from(&mut self, id: TabId, on: bool) {
-        if on && self.state.active() == Some(id) {
+        if on && self.state.is_visible(id) {
+            if self.state.active() != Some(id) {
+                self.dispatch(Action::Activate { id });
+            }
+            // Hide the split partner while fullscreen covers the whole window.
+            if let Some(sp) = self.state.active_split().cloned() {
+                let partner = if sp.left == id { sp.right } else { sp.left };
+                if let Some(v) = self.views.get_mut(&partner) {
+                    v.set_visible(false);
+                }
+            }
             self.enter_fullscreen();
         } else if !on {
+            let partner = self.state.active_split().map(|sp| if sp.left == id { sp.right } else { sp.left });
             self.exit_fullscreen();
+            if let Some(p) = partner {
+                if self.state.is_visible(p) {
+                    let rect = self.tab_rect(p);
+                    let radius = self.radius();
+                    if let Some(v) = self.views.get_mut(&p) {
+                        v.set_rect(rect, radius);
+                        v.set_visible(true);
+                    }
+                }
+            }
+            self.layout(false);
         }
     }
 
@@ -637,7 +659,7 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                     wv.StatusBarText(&mut p)?;
                     let text = take(p);
                     defer(move |h| {
-                        if h.visible_tab() == Some(id) {
+                        if h.state.is_visible(id) {
                             h.send(serde_json::json!({ "kind": "link", "url": text }));
                         }
                     });
@@ -667,19 +689,39 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
             &mut token,
         )?;
 
-        core.add_ProcessFailed(
+        {
+            // Reload an unresponsive renderer only if it stays unresponsive
+            // (~10s of repeat events); WV2 re-fires the event while it hangs.
+            let unresponsive_since = std::rc::Rc::new(std::cell::Cell::new(0u64));
+            core.add_ProcessFailed(
             &ProcessFailedEventHandler::create(Box::new(move |wv, args| {
                 let (Some(wv), Some(args)) = (wv, args) else { return Ok(()) };
                 let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
                 args.ProcessFailedKind(&mut kind)?;
-                // A crashed renderer leaves a blank page: reload it (Chrome shows a "sad tab").
                 if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                    // A crashed renderer leaves a blank page: reload it (Chrome shows a "sad tab").
                     let _ = wv.Reload();
+                } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+                    // The whole WebView2 runtime died: every webview blanks out and the
+                    // window degrades to a blurred shell. Nothing in-process can recover.
+                    defer(|_| {
+                        super::recover::restart("webview2 browser process exited");
+                    });
+                } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE {
+                    let now = crate::state::now_ms() / 1000;
+                    let since = unresponsive_since.get();
+                    if since == 0 {
+                        unresponsive_since.set(now);
+                    } else if now.saturating_sub(since) >= 10 {
+                        unresponsive_since.set(0);
+                        let _ = wv.Reload();
+                    }
                 }
                 Ok(())
             })),
             &mut token,
         )?;
+        }
 
         core.add_NewWindowRequested(
             &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {

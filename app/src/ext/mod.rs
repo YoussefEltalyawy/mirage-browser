@@ -39,6 +39,28 @@ pub struct ExtInfo {
     /// Profile keys this extension is installed into ("" = Personal).
     #[serde(default = "personal_only")]
     pub profiles: Vec<String>,
+    /// Profile keys where this extension is currently disabled.
+    #[serde(default)]
+    pub disabled_profiles: Vec<String>,
+}
+
+impl ExtInfo {
+    pub fn has_profile(&self, profile: &str) -> bool {
+        self.profiles.iter().any(|p| p == profile)
+    }
+
+    pub fn is_enabled_in(&self, profile: &str) -> bool {
+        self.enabled && !self.disabled_profiles.iter().any(|p| p == profile)
+    }
+
+    pub fn set_enabled_in(&mut self, profile: &str, on: bool) {
+        if on {
+            self.enabled = true;
+            self.disabled_profiles.retain(|p| p != profile);
+        } else if !self.disabled_profiles.iter().any(|p| p == profile) {
+            self.disabled_profiles.push(profile.to_string());
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -95,9 +117,18 @@ impl Extensions {
         json!(self
             .list
             .iter()
-            .filter(|e| e.profiles.iter().any(|p| p == profile))
-            .map(|e| json!({ "id": e.id, "name": e.name, "icon": e.icon, "enabled": e.enabled, "popup": e.popup.is_some(), "options": e.options.is_some() }))
+            .filter(|e| e.has_profile(profile))
+            .map(|e| json!({ "id": e.id, "name": e.name, "icon": e.icon, "enabled": e.is_enabled_in(profile), "popup": e.popup.is_some(), "options": e.options.is_some() }))
             .collect::<Vec<_>>())
+    }
+
+    /// Extension ids installed into one profile ("" = Personal).
+    pub fn installed_ids_for(&self, profile: &str) -> Vec<&str> {
+        self.list.iter().filter(|e| e.has_profile(profile)).map(|e| e.id.as_str()).collect()
+    }
+
+    pub fn is_installed_in(&self, id: &str, profile: &str) -> bool {
+        self.get(id).is_some_and(|e| e.has_profile(profile))
     }
 
     pub fn get(&self, id: &str) -> Option<&ExtInfo> {
@@ -137,7 +168,7 @@ fn prepare(id: &str) -> Result<(crx::Crx, ExtInfo), String> {
     let popup = action["default_popup"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
     let options = m["options_ui"]["page"].as_str().or(m["options_page"].as_str()).map(str::to_owned);
     let dir = root_dir().join(id).join(&version);
-    Ok((crx, ExtInfo { id: id.to_string(), name, version, dir, icon, popup, options, enabled: true, profiles: vec![String::new()] }))
+    Ok((crx, ExtInfo { id: id.to_string(), name, version, dir, icon, popup, options, enabled: true, profiles: vec![String::new()], disabled_profiles: Vec::new() }))
 }
 
 fn permissions(zip: &[u8]) -> Vec<String> {
@@ -170,10 +201,11 @@ fn permissions(zip: &[u8]) -> Vec<String> {
 }
 
 /// "Turn off" when the extension isn't loaded right now: just record the choice.
-fn toggle_locally(id: String) -> impl FnOnce(&mut Host) + 'static {
+fn toggle_locally(id: String, key: String) -> impl FnOnce(&mut Host) + 'static {
     move |h| {
         if let Some(e) = h.ext.list.iter_mut().find(|e| e.id == id) {
-            e.enabled = !e.enabled;
+            let on = !e.is_enabled_in(&key);
+            e.set_enabled_in(&key, on);
         }
         h.ext.save();
         h.emit_extensions();
@@ -185,11 +217,6 @@ fn profile_of(core: &ICoreWebView2) -> Option<ICoreWebView2Profile7> {
 }
 
 impl Host {
-    /// The default (tabs) profile, through any live tab or popup webview.
-    fn tabs_profile(&self) -> Option<ICoreWebView2Profile7> {
-        self.views.values().next().map(|v| &v.core).or(self.popup.as_ref().map(|p| &p.view.core)).and_then(profile_of)
-    }
-
     /// The WebView2 profile object for a profile key, resolved through a live
     /// webview that belongs to it. None when no webview of that profile exists.
     fn profile_for_key(&self, key: &str) -> Option<ICoreWebView2Profile7> {
@@ -216,11 +243,31 @@ impl Host {
 
     fn notify_store(&self, tab: TabId) {
         if let Some(v) = self.views.get(&tab) {
-            let ids: Vec<&str> = self.ext.list.iter().map(|e| e.id.as_str()).collect();
+            let key = self.pw_key_tab(tab);
+            let ids = self.ext.installed_ids_for(&key);
             let msg = json!({ "installed": ids, "busy": self.ext.busy }).to_string();
             unsafe {
                 let _ = v.core.PostWebMessageAsJson(&HSTRING::from(msg));
             }
+        }
+    }
+
+    fn notify_stores_for_profile(&self, key: &str) {
+        let tabs: Vec<TabId> = self
+            .views
+            .keys()
+            .copied()
+            .filter(|&id| {
+                self.pw_key_tab(id) == key
+                    && self
+                        .state
+                        .tab(id)
+                        .and_then(|t| url::Url::parse(&t.url).ok())
+                        .is_some_and(|u| u.host_str() == Some("chromewebstore.google.com"))
+            })
+            .collect();
+        for tab in tabs {
+            self.notify_store(tab);
         }
     }
 
@@ -241,8 +288,9 @@ impl Host {
         match result {
             Ok((crx, info)) => {
                 let perms = permissions(&crx.zip);
+                let key = self.pw_key_tab(tab);
                 self.send(json!({ "kind": "install", "phase": "confirm", "id": id, "name": info.name, "icon": info.icon, "permissions": perms,
-                    "update": self.ext.get(&id).is_some() }));
+                    "update": self.ext.is_installed_in(&id, &key) }));
                 self.ext.pending = Some(Pending { id, tab, crx, info });
             }
             Err(e) => self.install_failed(tab, &e),
@@ -294,27 +342,32 @@ impl Host {
                     self.dispatch(Action::NewTab { url: Some(format!("chrome-extension://{id}/{}", page.trim_start_matches('/'))) });
                 }
             }
-            Some("toggle") => self.with_extension(&id, toggle_locally(id.clone()), |h, ext| {
-                let on = !h.ext.get(&ext.0).is_some_and(|e| e.enabled);
-                let ext_id = ext.0.clone();
-                unsafe {
-                    let _ = ext.1.Enable(
-                        on,
-                        &BrowserExtensionEnableCompletedHandler::create(Box::new(move |hr| {
-                            if hr.is_ok() {
-                                defer(move |h| {
-                                    if let Some(e) = h.ext.list.iter_mut().find(|e| e.id == ext_id) {
-                                        e.enabled = on;
-                                    }
-                                    h.ext.save();
-                                    h.emit_extensions();
-                                });
-                            }
-                            Ok(())
-                        })),
-                    );
-                }
-            }),
+            Some("toggle") => {
+                let key = self.pw_key_current();
+                let key_cb = key.clone();
+                self.with_extension(&id, toggle_locally(id.clone(), key), move |h, ext| {
+                    let on = !h.ext.get(&ext.0).is_some_and(|e| e.is_enabled_in(&key_cb));
+                    let ext_id = ext.0.clone();
+                    let key_done = key_cb.clone();
+                    unsafe {
+                        let _ = ext.1.Enable(
+                            on,
+                            &BrowserExtensionEnableCompletedHandler::create(Box::new(move |hr| {
+                                if hr.is_ok() {
+                                    defer(move |h| {
+                                        if let Some(e) = h.ext.list.iter_mut().find(|e| e.id == ext_id) {
+                                            e.set_enabled_in(&key_done, on);
+                                        }
+                                        h.ext.save();
+                                        h.emit_extensions();
+                                    });
+                                }
+                                Ok(())
+                            })),
+                        );
+                    }
+                });
+            }
             Some("remove") => self.with_extension(&id, {
                 let id = id.clone();
                 move |h| h.forget_extension(&id)
@@ -335,6 +388,7 @@ impl Host {
         let key = self.pw_key_current();
         if let Some(e) = self.ext.list.iter_mut().find(|e| e.id == id) {
             e.profiles.retain(|p| *p != key);
+            e.disabled_profiles.retain(|p| *p != key);
         }
         let orphaned = self.ext.get(id).is_some_and(|e| e.profiles.is_empty());
         if orphaned {
@@ -348,10 +402,11 @@ impl Host {
         }
         self.ext.save();
         self.emit_extensions();
+        self.notify_stores_for_profile(&key);
     }
 
-    /// Finds a loaded extension in the tabs profile and runs `f` with it, or `missing` when it
-    /// isn't loaded (or no webview of that profile exists yet).
+    /// Finds a loaded extension in the current Space's profile and runs `f` with it, or `missing`
+    /// when it isn't loaded (or no webview of that profile exists yet).
     fn with_extension(
         &mut self,
         id: &str,
@@ -359,10 +414,20 @@ impl Host {
         f: impl FnOnce(&mut Host, (String, ICoreWebView2BrowserExtension)) + 'static,
     ) {
         let key = self.pw_key_current();
-        let Some(profile) = self.profile_for_key(&key).or_else(|| self.tabs_profile()) else {
+        let Some(profile) = self.profile_for_key(&key) else {
             missing(self);
             return;
         };
+        self.with_extension_in_profile(profile, id, missing, f);
+    }
+
+    fn with_extension_in_profile(
+        &mut self,
+        profile: ICoreWebView2Profile7,
+        id: &str,
+        missing: impl FnOnce(&mut Host) + 'static,
+        f: impl FnOnce(&mut Host, (String, ICoreWebView2BrowserExtension)) + 'static,
+    ) {
         let id = id.to_string();
         let mut f = Some(f);
         let mut missing = Some(missing);
@@ -393,11 +458,20 @@ impl Host {
     }
 
     fn load_extension(&mut self, tab: TabId, info: ExtInfo) {
-        let Some(profile) = self.views.get(&tab).map(|v| &v.core).and_then(profile_of).or_else(|| self.tabs_profile()) else {
+        let key = self.pw_key_tab(tab);
+        let Some(profile) = self
+            .views
+            .get(&tab)
+            .map(|v| &v.core)
+            .and_then(profile_of)
+            .or_else(|| self.profile_for_key(&key))
+        else {
             return self.install_failed(tab, "no browser profile available");
         };
-        // Updating: unload the old version first (WebView2 refuses duplicate ids).
+        // Updating: unload any existing copy in THIS profile first (WebView2 refuses duplicate ids).
         let old = self.ext.get(&info.id).cloned();
+        let can_delete_old_dir = old.as_ref().is_some_and(|o| o.profiles.iter().all(|p| p == &key));
+        let old_dir = old.as_ref().map(|o| o.dir.clone());
         let path = HSTRING::from(info.dir.as_os_str());
         let add = move |profile: ICoreWebView2Profile7, info: ExtInfo| unsafe {
             let res = profile.AddBrowserExtension(
@@ -419,35 +493,34 @@ impl Host {
                 eprintln!("[mirage] AddBrowserExtension: {e}");
             }
         };
-        match old {
-            Some(old) => {
-                let id = info.id.clone();
-                // Shared between the "found" and "not loaded" paths; exactly one runs.
-                let pending = std::rc::Rc::new(std::cell::RefCell::new(Some((add, profile, info))));
-                let fallback = pending.clone();
-                self.with_extension(
-                    &id,
-                    move |_| {
-                        if let Some((add, profile, info)) = fallback.borrow_mut().take() {
-                            add(profile, info);
-                        }
-                    },
-                    move |_, (_, ext)| unsafe {
-                        let old_dir = old.dir.clone();
-                        let _ = ext.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(move |_| {
-                            if let Some((add, profile, info)) = pending.borrow_mut().take() {
-                                if old_dir != info.dir {
-                                    let _ = std::fs::remove_dir_all(&old_dir);
+        let id = info.id.clone();
+        // Check the target tab's own WebView2 profile: if already loaded there, remove first.
+        let pending = std::rc::Rc::new(std::cell::RefCell::new(Some((add, profile.clone(), info))));
+        let fallback = pending.clone();
+        self.with_extension_in_profile(
+            profile,
+            &id,
+            move |_| {
+                if let Some((add, profile, info)) = fallback.borrow_mut().take() {
+                    add(profile, info);
+                }
+            },
+            move |_, (_, ext)| unsafe {
+                let _ = ext.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(move |_| {
+                    if let Some((add, profile, info)) = pending.borrow_mut().take() {
+                        if can_delete_old_dir {
+                            if let Some(ref od) = old_dir {
+                                if od != &info.dir {
+                                    let _ = std::fs::remove_dir_all(od);
                                 }
-                                add(profile, info);
                             }
-                            Ok(())
-                        })));
-                    },
-                );
-            }
-            None => add(profile, info),
-        }
+                        }
+                        add(profile, info);
+                    }
+                    Ok(())
+                })));
+            },
+        );
     }
 
     fn install_done(&mut self, tab: TabId, mut info: ExtInfo, loaded_id: Option<String>) {
@@ -456,12 +529,18 @@ impl Host {
         }
         let key = self.pw_key_tab(tab);
         // Merge with an existing entry (same files, more profiles).
-        let existing = self.ext.get(&info.id).map(|e| e.profiles.clone());
+        let (existing_profiles, existing_disabled) = self
+            .ext
+            .get(&info.id)
+            .map(|e| (e.profiles.clone(), e.disabled_profiles.clone()))
+            .unwrap_or_default();
         self.ext.list.retain(|e| e.id != info.id);
         let name = info.name.clone();
-        info.profiles = existing.unwrap_or_default();
+        info.profiles = existing_profiles;
+        info.disabled_profiles = existing_disabled;
+        info.disabled_profiles.retain(|p| p != &key);
         if !info.profiles.iter().any(|p| *p == key) {
-            info.profiles.push(key);
+            info.profiles.push(key.clone());
         }
         if info.profiles.is_empty() {
             info.profiles.push(String::new());
@@ -472,6 +551,7 @@ impl Host {
         self.send(json!({ "kind": "install", "phase": "done", "name": name }));
         self.emit_extensions();
         self.notify_store(tab);
+        self.notify_stores_for_profile(&key);
     }
 
     /// WebView2 persists extensions per profile; when a profile's first webview appears,
@@ -526,5 +606,54 @@ impl Host {
                 Ok(())
             })));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ext(id: &str, profiles: &[&str]) -> ExtInfo {
+        ExtInfo {
+            id: id.into(),
+            name: id.into(),
+            version: "1.0".into(),
+            dir: PathBuf::from(id),
+            icon: None,
+            popup: None,
+            options: None,
+            enabled: true,
+            profiles: profiles.iter().map(|s| s.to_string()).collect(),
+            disabled_profiles: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn store_installed_ids_are_filtered_per_profile() {
+        let mut exts = Extensions::default();
+        exts.list.push(ext("ext-personal", &[""]));
+        exts.list.push(ext("ext-work", &["user-work-1"]));
+        exts.list.push(ext("ext-both", &["", "user-work-1"]));
+
+        assert_eq!(exts.installed_ids_for(""), vec!["ext-personal", "ext-both"]);
+        assert_eq!(exts.installed_ids_for("user-work-1"), vec!["ext-work", "ext-both"]);
+        assert!(exts.installed_ids_for("user-other-2").is_empty());
+
+        assert!(exts.is_installed_in("ext-personal", ""));
+        assert!(!exts.is_installed_in("ext-personal", "user-work-1"));
+        assert!(!exts.is_installed_in("ext-work", ""));
+        assert!(exts.is_installed_in("ext-both", "user-work-1"));
+    }
+
+    #[test]
+    fn enable_toggle_is_isolated_per_profile() {
+        let mut e = ext("ext-both", &["", "user-work-1"]);
+        assert!(e.is_enabled_in(""));
+        assert!(e.is_enabled_in("user-work-1"));
+        e.set_enabled_in("user-work-1", false);
+        assert!(e.is_enabled_in(""));
+        assert!(!e.is_enabled_in("user-work-1"));
+        e.set_enabled_in("user-work-1", true);
+        assert!(e.is_enabled_in("user-work-1"));
     }
 }

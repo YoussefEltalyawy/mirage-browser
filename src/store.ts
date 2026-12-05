@@ -148,6 +148,17 @@ export const siteLogins = createMemo<SavedCredential[]>(() => {
 });
 
 export const isAdaptive = () => state.settings.navInPage && state.settings.navStyle === "adaptive";
+
+// ---------- Split view ----------
+export const tabById = (id: number): Tab | undefined => state.tabs.find((t) => t.id === id);
+export const splitOf = (id: number): import("./ipc").Split | undefined =>
+  (state.splits ?? []).find((s) => s.left === id || s.right === id);
+/** The split on screen, if the active tab is one of its panes. */
+export const activeSplit = (): import("./ipc").Split | undefined => {
+  const a = activeTab();
+  return a ? splitOf(a.id) : undefined;
+};
+export const isSplitPickerTab = (t?: Tab): boolean => t?.url === "mirage://split";
 export const currentProfileKey = () => state.spaces.find((s) => s.id === state.currentSpace)?.profile ?? null;
 export const essentialTabs = () => {
   const cur = currentProfileKey();

@@ -750,7 +750,7 @@ kbd {
 }
 
 .tab.dormant .tab-icon {
-  opacity: 0.55;
+  opacity: 0.85;
 }
 
 /* Reserve the drop target height up front so the list doesn't jump mid-drag. */
@@ -1804,7 +1804,7 @@ kbd {
 }
 
 .essential-tile.dormant .essential-icon {
-  opacity: 0.45;
+  opacity: 0.85;
 }
 
 .essential-audio {
@@ -2722,3 +2722,348 @@ kbd {
   animation: agent-dot-pulse 1.6s ease-in-out infinite;
 }
 
+
+/* ---------- Split View ---------- */
+:root {
+  /* Keep in sync with SPLIT_GAP in app/src/state.rs. */
+  --split-gap: 8px;
+}
+
+.split-view {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.split-pane {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: var(--radius);
+  pointer-events: none;
+  box-shadow: 0 0 0 1px var(--card-edge);
+}
+
+.split-pane.active {
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+
+.app.adaptive .split-pane {
+  border-radius: 0;
+}
+
+.split-pane.internal {
+  pointer-events: auto;
+  background: var(--card);
+  overflow: hidden;
+}
+
+.split-pane-content {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  overflow: hidden;
+}
+
+.split-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: var(--split-gap);
+  pointer-events: auto;
+  cursor: col-resize;
+  display: grid;
+  place-items: center;
+  z-index: 3;
+}
+
+.split-divider-pill {
+  width: 4px;
+  height: 34px;
+  border-radius: 2px;
+  background: var(--card-edge);
+  transition: background 120ms var(--ease), height 120ms var(--ease);
+  box-shadow: 0 0 0 1px var(--card);
+}
+
+.split-divider:hover .split-divider-pill,
+.split-divider.dragging .split-divider-pill {
+  background: var(--accent);
+  height: 48px;
+}
+
+/* Split picker (mirage://split) */
+.split-picker {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  background: var(--m-bg, var(--card));
+  overflow-y: auto;
+  padding: 24px;
+  box-sizing: border-box;
+}
+
+.split-picker-card {
+  width: min(340px, 92%);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.split-picker-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: 0 0 0 1px var(--card-edge);
+  color: var(--fg-2);
+}
+
+.split-picker-field:focus-within {
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+
+.split-picker-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font: inherit;
+  color: var(--fg);
+}
+
+.split-picker-heading {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--fg-3);
+  padding: 2px 4px 6px;
+}
+
+.split-picker-list {
+  background: var(--card);
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--card-edge);
+  padding: 4px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.split-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 34px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  font: inherit;
+  color: var(--fg);
+  text-align: left;
+  cursor: default;
+}
+
+.split-picker-row:hover {
+  background: var(--hover);
+}
+
+.split-picker-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--fg-2);
+}
+
+.split-picker-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.split-picker-cancel {
+  align-self: center;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: var(--fg-2);
+  padding: 6px 12px;
+  border-radius: 7px;
+  cursor: default;
+}
+
+.split-picker-cancel:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+/* ---------- Split tab rows ---------- */
+.tab-split-row {
+  height: 34px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
+  overflow: hidden;
+}
+
+.tab-split-row.active {
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+
+.split-half {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px 0 8px;
+  border-radius: 7px;
+}
+
+.split-half:hover {
+  background: var(--hover);
+}
+
+.split-half.active {
+  background: var(--selected);
+  box-shadow: 0 0 0 1px var(--selected-edge);
+}
+
+.split-half .tab-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.split-half .tab-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+
+.split-half .tab-close {
+  opacity: 0;
+}
+
+.split-half:hover .tab-close {
+  opacity: 1;
+}
+
+.split-row-divider {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.tab.torn,
+.split-half.torn {
+  opacity: 0.45;
+}
+
+/* ---------- Tear-off ghost ---------- */
+.tearoff-ghost {
+  position: fixed;
+  pointer-events: none;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 218px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: 0 0 0 1px var(--accent), 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+.tearoff-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--fg-2);
+}
+
+.tearoff-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.tearoff-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+
+.tearoff-sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.tearoff-sub svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* ---------- Acrylic favicon clarity ---------- */
+/* Dormant favicons stay fully opaque on frosted glass: anything less washes
+   out into whatever wallpaper bleeds through the blur. */
+:root[data-material="acrylic"] .tab.dormant .tab-icon:not(.spinning),
+:root[data-material="acrylic"] .split-half.dormant .tab-icon:not(.spinning),
+:root[data-material="acrylic"] .essential-tile.dormant .essential-icon:not(.spinning) {
+  opacity: 1;
+}
+
+/* Dual-contrast shadows keep both dark and light favicons readable over busy
+   wallpaper behind the glass. */
+:root[data-theme="dark"][data-material="acrylic"] .tab-icon img {
+  filter: drop-shadow(0 0 1px rgba(255, 255, 255, 0.65)) drop-shadow(0 1px 3px rgba(0, 0, 0, 0.65));
+}
+
+:root:not([data-theme="dark"])[data-material="acrylic"] .tab-icon img {
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.38)) drop-shadow(0 1px 2px rgba(255, 255, 255, 0.85));
+}
+
+/* Essential chips get a firmer backdrop so favicons sit cleanly on the glass. */
+:root[data-theme="dark"][data-material="acrylic"] .essential-tile {
+  background: rgba(255, 255, 255, 0.11);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10);
+}
+
+:root:not([data-theme="dark"])[data-material="acrylic"] .essential-tile {
+  background: rgba(255, 255, 255, 0.64);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06);
+}
+
+/* An unfocused Acrylic window already loses DWM saturation; don't fade the
+   sidebar's favicons along with it. */
+.app.acrylic.inactive .sidebar {
+  opacity: 0.94;
+}

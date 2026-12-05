@@ -15,6 +15,8 @@ pub const INSET: f64 = 8.0;
 pub const TOPBAR: f64 = 40.0;
 pub const SIDEBAR_WIDTH: f64 = 248.0;
 pub const RADIUS: f64 = 8.0;
+/// Gap between split-view panes. Keep in sync with `--split-gap` in src/styles.css.
+pub const SPLIT_GAP: f64 = 8.0;
 const MAX_CLOSED: usize = 25;
 /// Background tabs with a webview beyond this count are discarded, least recently used first.
 pub const MAX_LIVE: usize = 8;
@@ -31,6 +33,8 @@ pub fn internal_title(url: &str) -> &'static str {
         "Settings"
     } else if url.starts_with("mirage://downloads") {
         "Downloads"
+    } else if url.starts_with("mirage://split") {
+        "Split View"
     } else {
         "Mirage"
     }
@@ -42,6 +46,8 @@ pub fn internal_root(url: &str) -> &str {
         "mirage://settings"
     } else if url.starts_with("mirage://downloads") {
         "mirage://downloads"
+    } else if url.starts_with("mirage://split") {
+        "mirage://split"
     } else {
         url
     }
@@ -196,6 +202,15 @@ pub struct UserProfile {
     pub name: String,
 }
 
+/// Two tabs shown side by side in one window (split view).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Split {
+    pub left: TabId,
+    pub right: TabId,
+    pub ratio: f64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct State {
@@ -212,6 +227,8 @@ pub struct State {
     pub settings: Settings,
     #[serde(default)]
     pub profiles: Vec<UserProfile>,
+    #[serde(default)]
+    pub splits: Vec<Split>,
 }
 
 /// User preferences (persisted with the session).
@@ -296,6 +313,7 @@ impl Default for State {
             closed: Vec::new(),
             settings: Settings::default(),
             profiles: Vec::new(),
+            splits: Vec::new(),
         }
     }
 }
@@ -388,6 +406,22 @@ pub enum Action {
     AgentActivateTab { space: SpaceId, id: TabId },
     /// Agent closes a tab inside its space.
     AgentCloseTab { id: TabId },
+    /// Ctrl+\: split the active tab with a picker pane, or dissolve the split.
+    SplitView,
+    /// Pair the active tab with existing tab `id`.
+    SplitWith { id: TabId },
+    /// Replace `replace` (e.g. a mirage://split picker) in its split with existing tab `with`.
+    SplitReplace { replace: TabId, with: TabId },
+    /// Dissolve the split containing `id` (default: active).
+    Unsplit { id: Option<TabId> },
+    /// Swap the two panes of the split containing `id` (default: active).
+    SwapSplit { id: Option<TabId> },
+    /// Set the active split's width ratio (clamped 0.20..=0.80).
+    SetSplitRatio { ratio: f64 },
+    /// Ctrl+N: open a new window.
+    NewWindow,
+    /// Move a tab into its own new window (no closed-list record).
+    DetachTab { id: TabId },
     // ---- user profiles ----
     CreateProfile {
         name: String,
@@ -430,6 +464,8 @@ pub enum Effect {
     FocusUi,
     /// Delete a user profile's WebView2 data, vault and extension memberships.
     DeleteProfileData(String),
+    /// Spawn a new browser window (secondary process).
+    NewWindow,
 }
 
 pub fn now_ms() -> u64 {
@@ -476,6 +512,27 @@ impl State {
         if !matches!(self.settings.material.as_str(), "solid" | "mica" | "acrylic") {
             self.settings.material = "mica".into();
         }
+        // Prune broken splits: missing tabs, self-pairs, a tab in two splits, bad ratios.
+        let mut seen: Vec<TabId> = Vec::new();
+        let existing: std::collections::HashSet<TabId> = self.tabs.iter().map(|t| t.id).collect();
+        self.splits.retain(|s| {
+            let ok = s.left != s.right
+                && existing.contains(&s.left)
+                && existing.contains(&s.right)
+                && !seen.contains(&s.left)
+                && !seen.contains(&s.right);
+            if ok {
+                seen.push(s.left);
+                seen.push(s.right);
+            }
+            ok
+        });
+        for s in &mut self.splits {
+            s.ratio = s.ratio.clamp(0.20, 0.80);
+        }
+        // Leftover split-picker tabs without a valid split are dropped.
+        let in_split: Vec<TabId> = self.splits.iter().flat_map(|s| [s.left, s.right]).collect();
+        self.tabs.retain(|t| t.url != "mirage://split" || in_split.contains(&t.id));
         self
     }
 
@@ -544,6 +601,56 @@ impl State {
         if let Some(s) = self.space_mut(space) {
             s.active = id;
         }
+    }
+
+    /// The split a tab belongs to, if any.
+    pub fn split_of(&self, id: TabId) -> Option<&Split> {
+        self.splits.iter().find(|s| s.left == id || s.right == id)
+    }
+
+    /// The split containing the active tab, if any.
+    pub fn active_split(&self) -> Option<&Split> {
+        self.active().and_then(|a| self.split_of(a))
+    }
+
+    /// Tabs visible right now: both panes of the active split, or just the active tab.
+    pub fn visible_tabs(&self) -> Vec<TabId> {
+        match self.active_split() {
+            Some(s) => vec![s.left, s.right],
+            None => self.active().into_iter().collect(),
+        }
+    }
+
+    /// Whether the tab is on screen right now.
+    pub fn is_visible(&self, id: TabId) -> bool {
+        self.visible_tabs().contains(&id)
+    }
+
+    /// Removes every split referencing any of `ids`. Returns true if the active split dissolved.
+    fn remove_splits_for(&mut self, ids: &[TabId]) -> bool {
+        let had_active = self.active_split().is_some();
+        let before = self.splits.len();
+        self.splits.retain(|s| !ids.contains(&s.left) && !ids.contains(&s.right));
+        before != self.splits.len() && had_active && self.active_split().is_none()
+    }
+
+    /// Creates/shows one tab's webview if needed (no focus or active change).
+    fn show_one(&mut self, id: TabId, fx: &mut Vec<Effect>) {
+        let Some(t) = self.tab_mut(id) else { return };
+        t.last_active = now_ms();
+        if is_internal_url(&t.url) {
+            t.loading = false;
+            t.life = Life::Live;
+            return;
+        }
+        if t.life == Life::Discarded {
+            t.loading = true;
+            let url = Url::parse(&t.url).unwrap_or_else(|_| omnibox::resolve(&t.url));
+            fx.push(Effect::Create(id, url));
+        } else {
+            fx.push(Effect::Show(id));
+        }
+        t.life = Life::Live;
     }
 
     /// The visible tab, if it has a webview.
@@ -714,13 +821,61 @@ impl State {
             }
         }
         if target_space == self.current_space && self.active() == Some(id) && self.active_live().is_some() {
-            return;
+            // Already active: only a no-op when every visible pane is actually live.
+            // After a session restore all tabs are discarded, and the split partner
+            // must still be recreated below.
+            let all_live = self
+                .visible_tabs()
+                .iter()
+                .all(|v| self.tab(*v).is_some_and(|t| t.life != Life::Discarded || is_internal_url(&t.url)));
+            if all_live {
+                return;
+            }
         }
-        if self.active() != Some(id) {
-            self.hide_active(fx);
+        let old_vis = self.visible_tabs();
+        let old_split = self.active_split().cloned();
+        if let Some(prev) = self.active() {
+            if prev != id {
+                if let Some(t) = self.tab_mut(prev) {
+                    t.last_active = now_ms();
+                }
+            }
         }
         self.current_space = target_space;
-        self.show_tab(id, target_space, fx);
+        self.set_active(target_space, Some(id));
+        let new_vis = self.visible_tabs();
+        let new_split = self.active_split().cloned();
+        // Hide panes that left the screen, create/show panes that entered it.
+        for &o in &old_vis {
+            if !new_vis.contains(&o) {
+                if let Some(t) = self.tab(o) {
+                    if t.life != Life::Discarded && !is_internal_url(&t.url) {
+                        fx.push(Effect::Hide(o));
+                    }
+                }
+            }
+        }
+        for &n in &new_vis {
+            let needs_create = self.tab(n).is_some_and(|t| t.life == Life::Discarded && !is_internal_url(&t.url));
+            if !old_vis.contains(&n) || needs_create {
+                self.show_one(n, fx);
+            }
+        }
+        let internal = self.tab(id).is_some_and(|t| is_internal_url(&t.url));
+        if let Some(t) = self.tab_mut(id) {
+            t.last_active = now_ms();
+        }
+        if internal {
+            fx.push(Effect::FocusUi);
+        } else if old_vis.contains(&id) {
+            // Focus moving between two already-visible panes of the same split:
+            // no hide/show, just move keyboard focus. (A discarded pane was already
+            // recreated by the loop above.)
+            fx.push(Effect::Focus(id));
+        }
+        if old_split != new_split {
+            fx.push(Effect::Relayout);
+        }
     }
 
     /// Makes `id` the visible tab of `space` (creating its webview if needed).
@@ -760,8 +915,13 @@ impl State {
         let Some(tab) = self.tab(id).cloned() else { return };
         let active_spaces: Vec<SpaceId> = self.spaces.iter().filter(|s| s.active == Some(id)).map(|s| s.id).collect();
         let was_current_active = active_spaces.contains(&self.current_space);
+        // Closing one half of a split dissolves it; the partner takes over full-width.
+        let partner = self.split_of(id).map(|s| if s.left == id { s.right } else { s.left }).filter(|p| self.tab(*p).is_some());
+        if self.remove_splits_for(&[id]) {
+            fx.push(Effect::Relayout);
+        }
         let back = tab.opener.filter(|o| self.tab(*o).is_some_and(|t| t.essential || t.space == self.current_space));
-        let next = if was_current_active { back.or_else(|| self.neighbor(id)) } else { None };
+        let next = if was_current_active { partner.or(back).or_else(|| self.neighbor(id)) } else { None };
         if tab.life != Life::Discarded {
             fx.push(Effect::Close(id));
         }
@@ -792,7 +952,11 @@ impl State {
         let Some(tab) = self.tab(id).cloned() else { return };
         let active_spaces: Vec<SpaceId> = self.spaces.iter().filter(|s| s.active == Some(id)).map(|s| s.id).collect();
         let was_current_active = active_spaces.contains(&self.current_space);
-        let next = if was_current_active { self.neighbor(id) } else { None };
+        let partner = self.split_of(id).map(|s| if s.left == id { s.right } else { s.left }).filter(|p| self.tab(*p).is_some());
+        if self.remove_splits_for(&[id]) {
+            fx.push(Effect::Relayout);
+        }
+        let next = if was_current_active { partner.or_else(|| self.neighbor(id)) } else { None };
         if tab.life != Life::Discarded {
             fx.push(Effect::Close(id));
         }
@@ -881,20 +1045,45 @@ impl State {
         }
         let prev = self.active();
         let next = self.spaces.iter().find(|s| s.id == id).and_then(|s| s.active);
-        if prev == next && self.active_live().is_some() {
+        if prev == next && self.active_live().is_some() && self.active_split().is_none() {
             self.current_space = id;
             return;
         }
-        self.hide_active(fx);
+        let old_vis = self.visible_tabs();
+        let old_split = self.active_split().cloned();
+        if let Some(p) = prev {
+            if let Some(t) = self.tab_mut(p) {
+                t.last_active = now_ms();
+            }
+        }
         self.current_space = id;
-        match self.active() {
-            Some(tab) => self.show_tab(tab, id, fx),
-            None => fx.push(Effect::Relayout),
+        let new_vis = self.visible_tabs();
+        let new_split = self.active_split().cloned();
+        for &o in &old_vis {
+            if !new_vis.contains(&o) {
+                if let Some(t) = self.tab(o) {
+                    if t.life != Life::Discarded && !is_internal_url(&t.url) {
+                        fx.push(Effect::Hide(o));
+                    }
+                }
+            }
+        }
+        for &n in &new_vis {
+            let needs_create = self.tab(n).is_some_and(|t| t.life == Life::Discarded && !is_internal_url(&t.url));
+            if !old_vis.contains(&n) || needs_create {
+                self.show_one(n, fx);
+            }
+        }
+        if new_vis.is_empty() || old_split != new_split {
+            fx.push(Effect::Relayout);
         }
     }
 
     /// Removes tabs in bulk (no neighbour activation) and records them so they can be reopened.
     fn remove_tabs(&mut self, ids: &[TabId], fx: &mut Vec<Effect>) {
+        if self.remove_splits_for(ids) {
+            fx.push(Effect::Relayout);
+        }
         let removed: Vec<Tab> = self.tabs.iter().filter(|t| ids.contains(&t.id)).cloned().collect();
         for t in removed {
             if t.life != Life::Discarded {
@@ -906,6 +1095,61 @@ impl State {
         for s in &mut self.spaces {
             s.active = s.active.filter(|a| !ids.contains(a));
         }
+    }
+
+    /// Removes a tab object outright (no closed-list record). Used for split pickers and tear-off.
+    fn drop_tab_object(&mut self, id: TabId) {
+        self.tabs.retain(|t| t.id != id);
+        for s in &mut self.spaces {
+            if s.active == Some(id) {
+                s.active = None;
+            }
+        }
+    }
+
+    /// Dissolves the split containing `id` (or the active tab): picker panes are dropped,
+    /// the surviving real tab becomes active, the hidden partner's webview is hidden.
+    fn unsplit_inner(&mut self, id: Option<TabId>, fx: &mut Vec<Effect>) {
+        let Some(target) = id.or_else(|| self.active()) else { return };
+        let Some(sp) = self.split_of(target).cloned() else { return };
+        let sides = [sp.left, sp.right];
+        // Whether this split is the one on screen decides if panes hide and focus moves.
+        let was_active_split = self.active().map_or(true, |a| sides.contains(&a));
+        self.splits.retain(|s| s.left != sp.left || s.right != sp.right);
+        let picker = sides.into_iter().find(|i| self.tab(*i).is_some_and(|t| t.url == "mirage://split"));
+        if let Some(p) = picker {
+            self.drop_tab_object(p);
+        }
+        // The surviving pane: the current active when it's a real side of this split,
+        // otherwise whichever non-picker side still exists.
+        let cur = self.active();
+        let na = sides
+            .into_iter()
+            .find(|i| Some(*i) == cur && Some(*i) != picker && self.tab(*i).is_some())
+            .or_else(|| sides.into_iter().find(|i| Some(*i) != picker && self.tab(*i).is_some()));
+        if let Some(na) = na {
+            if was_active_split {
+                // Every other visible pane leaves the screen — including the inactive
+                // half when the active one was the right side.
+                for side in sides {
+                    if side != na
+                        && Some(side) != picker
+                        && self.tab(side).is_some_and(|t| t.life != Life::Discarded && !is_internal_url(&t.url))
+                    {
+                        fx.push(Effect::Hide(side));
+                    }
+                }
+                if self.active() != Some(na) {
+                    self.set_active(self.current_space, Some(na));
+                }
+                if self.tab(na).is_some_and(|t| is_internal_url(&t.url)) {
+                    fx.push(Effect::FocusUi);
+                } else {
+                    fx.push(Effect::Focus(na));
+                }
+            }
+        }
+        fx.push(Effect::Relayout);
     }
 
     pub fn reduce(&mut self, action: Action) -> Vec<Effect> {
@@ -1042,6 +1286,9 @@ impl State {
                     && self.tab(id).is_some_and(|t| t.essential || t.space != space)
                     && !agent_involved;
                 if valid {
+                    if self.remove_splits_for(&[id]) {
+                        fx.push(Effect::Relayout);
+                    }
                     let old = self.tab(id).map(|t| if t.essential { self.current_space } else { t.space }).expect("exists");
                     let was_active = self.spaces.iter().any(|s| s.active == Some(id));
                     let next = if was_active { self.neighbor(id) } else { None };
@@ -1087,11 +1334,11 @@ impl State {
             }
             Action::ClearToday => {
                 let space = self.current_space;
-                let active = self.space(space).and_then(|s| s.active);
+                let vis = self.visible_tabs();
                 let ids: Vec<TabId> = self
                     .tabs
                     .iter()
-                    .filter(|t| !t.essential && t.space == space && !t.pinned && Some(t.id) != active)
+                    .filter(|t| !t.essential && t.space == space && !t.pinned && !vis.contains(&t.id))
                     .map(|t| t.id)
                     .collect();
                 self.remove_tabs(&ids, fx);
@@ -1331,6 +1578,197 @@ impl State {
                 }
                 self.recreate_space_tabs(space, fx);
             }
+            Action::SplitView => {
+                if self.active_split().is_some() {
+                    self.unsplit_inner(None, fx);
+                } else {
+                    let agent = self.space(self.current_space).is_some_and(|s| s.is_agent());
+                    let active = self.active();
+                    if agent || active.is_none() {
+                        return;
+                    }
+                    let active = active.expect("checked");
+                    let picker = self.next_id();
+                    let space = self.current_space;
+                    let after = Some(active)
+                        .filter(|a| self.tab(*a).is_some_and(|t| !t.essential && t.space == space && !t.pinned))
+                        .and_then(|a| self.index_of(a))
+                        .map_or_else(|| self.section_index(space, false), |i| i + 1);
+                    self.tabs.insert(
+                        after,
+                        Tab {
+                            id: picker,
+                            space,
+                            essential: false,
+                            pinned: false,
+                            pinned_url: None,
+                            url: "mirage://split".into(),
+                            title: "Split View".into(),
+                            favicon: None,
+                            theme_color: None,
+                            loading: false,
+                            can_go_back: false,
+                            can_go_forward: false,
+                            audible: false,
+                            muted: false,
+                            life: Life::Live,
+                            last_active: now_ms(),
+                            keep_awake: false,
+                            opener: None,
+                            essential_profile: None,
+                        },
+                    );
+                    self.splits.push(Split { left: active, right: picker, ratio: 0.5 });
+                    self.set_active(space, Some(picker));
+                    fx.push(Effect::Relayout);
+                    fx.push(Effect::FocusUi);
+                }
+            }
+            Action::SplitWith { id } => {
+                let Some(active) = self.active() else { return };
+                if active == id || !self.tabs.iter().any(|t| t.id == id) {
+                    return;
+                }
+                let agent = self.space(self.current_space).is_some_and(|s| s.is_agent())
+                    || self.tab(id).is_some_and(|t| self.space(t.space).is_some_and(|sp| sp.is_agent() && !t.essential));
+                if agent {
+                    return;
+                }
+                // `id` must be in the current space or an essential of the current profile.
+                let ok = self.tab(id).is_some_and(|t| {
+                    (t.essential && t.essential_profile == self.current_profile()) || (!t.essential && t.space == self.current_space)
+                });
+                if !ok {
+                    return;
+                }
+                // Panes on screen before re-pairing: a replaced partner must be hidden below.
+                let old_vis = self.visible_tabs();
+                // Replacing a picker pane keeps the split position; otherwise a fresh split.
+                // The picker can be either side: the partner of `active` (the user picked a tab
+                // while the real page was focused) or `active` itself (the picker was focused).
+                let picker_split = self.split_of(active).cloned().and_then(|s| {
+                    let partner = if s.left == active { s.right } else { s.left };
+                    if self.tab(partner).is_some_and(|t| t.url == "mirage://split") {
+                        Some((s, partner))
+                    } else if self.tab(active).is_some_and(|t| t.url == "mirage://split") {
+                        Some((s, active))
+                    } else {
+                        None
+                    }
+                });
+                if let Some((s, picker)) = picker_split {
+                    let _ = s;
+                    self.remove_splits_for(&[id]);
+                    if let Some(sp) = self.splits.iter_mut().find(|sp| sp.left == picker || sp.right == picker) {
+                        if sp.left == picker {
+                            sp.left = id;
+                        } else {
+                            sp.right = id;
+                        }
+                    }
+                    self.drop_tab_object(picker);
+                } else {
+                    self.remove_splits_for(&[active, id]);
+                    self.splits.push(Split { left: active, right: id, ratio: 0.5 });
+                }
+                if !self.is_visible(id) {
+                    // The partner is always visible in a split; make sure it is live.
+                }
+                self.show_one(id, fx);
+                self.set_active(self.current_space, Some(id));
+                if self.tab(id).is_some_and(|t| is_internal_url(&t.url)) {
+                    fx.push(Effect::FocusUi);
+                } else {
+                    fx.push(Effect::Focus(id));
+                }
+                // A prior real partner that is no longer paired leaves the screen.
+                let new_vis = self.visible_tabs();
+                for o in old_vis {
+                    if !new_vis.contains(&o)
+                        && self.tab(o).is_some_and(|t| t.life != Life::Discarded && !is_internal_url(&t.url))
+                    {
+                        fx.push(Effect::Hide(o));
+                    }
+                }
+                fx.push(Effect::Relayout);
+            }
+            Action::SplitReplace { replace, with } => {
+                let Some(sp) = self.split_of(replace).cloned() else { return };
+                let partner = if sp.left == replace { sp.right } else { sp.left };
+                if with == partner || !self.tabs.iter().any(|t| t.id == with) {
+                    return;
+                }
+                // Same space (or matching essential) and never agent.
+                let ok = self.tab(with).is_some_and(|t| {
+                    let agent_tab = self.space(t.space).is_some_and(|sp| sp.is_agent() && !t.essential);
+                    !agent_tab && ((t.essential && t.essential_profile == self.current_profile()) || (!t.essential && t.space == self.current_space))
+                });
+                if !ok {
+                    return;
+                }
+                self.remove_splits_for(&[with]);
+                if let Some(sp) = self.splits.iter_mut().find(|sp| sp.left == replace || sp.right == replace) {
+                    if sp.left == replace {
+                        sp.left = with;
+                    } else {
+                        sp.right = with;
+                    }
+                }
+                self.drop_tab_object(replace);
+                self.show_one(with, fx);
+                self.set_active(self.current_space, Some(with));
+                if self.tab(with).is_some_and(|t| is_internal_url(&t.url)) {
+                    fx.push(Effect::FocusUi);
+                } else {
+                    fx.push(Effect::Focus(with));
+                }
+                fx.push(Effect::Relayout);
+            }
+            Action::Unsplit { id } => self.unsplit_inner(id, fx),
+            Action::SwapSplit { id } => {
+                if let Some(target) = id.or_else(|| self.active()) {
+                    if let Some(sp) = self.splits.iter_mut().find(|s| s.left == target || s.right == target) {
+                        std::mem::swap(&mut sp.left, &mut sp.right);
+                        fx.push(Effect::Relayout);
+                    }
+                }
+            }
+            Action::SetSplitRatio { ratio } => {
+                let active = self.active();
+                if let Some(a) = active {
+                    if let Some(sp) = self.splits.iter_mut().find(|s| s.left == a || s.right == a) {
+                        sp.ratio = ratio.clamp(0.20, 0.80);
+                        fx.push(Effect::Relayout);
+                    }
+                }
+            }
+            Action::NewWindow => fx.push(Effect::NewWindow),
+            Action::DetachTab { id } => {
+                let pinned_or_essential = self.tab(id).is_some_and(|t| t.pinned || t.essential);
+                if pinned_or_essential || !self.tabs.iter().any(|t| t.id == id) {
+                    return;
+                }
+                // Dissolve any split the tab was in; the partner or neighbor takes over.
+                let partner = self.split_of(id).map(|s| if s.left == id { s.right } else { s.left }).filter(|p| self.tab(*p).is_some());
+                if self.remove_splits_for(&[id]) {
+                    fx.push(Effect::Relayout);
+                }
+                let was_active = self.active() == Some(id);
+                if self.tab(id).is_some_and(|t| t.life != Life::Discarded) {
+                    fx.push(Effect::Close(id));
+                }
+                // The neighbor must be computed before the tab object is dropped.
+                let fallback = self.neighbor(id);
+                self.drop_tab_object(id);
+                if was_active {
+                    let next = partner.or(fallback);
+                    if let Some(n) = next {
+                        self.activate(n, fx);
+                    } else {
+                        fx.push(Effect::Relayout);
+                    }
+                }
+            }
             Action::AgentNewSpace { agent, name, profile } => {
                 let id = self.next_id();
                 let hue = HUES[self.spaces.len() % HUES.len()];
@@ -1486,6 +1924,13 @@ impl State {
             if let Some(active) = self.space(space).and_then(|s| s.active) {
                 if self.tab(active).is_some_and(|t| !t.essential && t.life == Life::Discarded) {
                     self.show_tab(active, space, fx);
+                    // The split partner recreates alongside the active pane.
+                    if let Some(sp) = self.active_split().cloned() {
+                        let partner = if sp.left == active { sp.right } else { sp.left };
+                        if partner != active && self.tab(partner).is_some_and(|t| !t.essential && t.life == Life::Discarded) {
+                            self.show_one(partner, fx);
+                        }
+                    }
                 }
             }
         }
@@ -1507,7 +1952,7 @@ impl State {
     /// Also caps how many background webviews may stay alive.
     fn sweep(&mut self, now: u64, suspend_after: u64, discard_after: u64) -> Vec<Effect> {
         let mut fx = Vec::new();
-        let visible = self.active();
+        let visible = self.visible_tabs();
         let mut alive: Vec<(u64, TabId)> = Vec::new();
         // Agent task spaces — and Spaces still on an agent profile after
         // finish/complete — stay live: agents drive them while the user looks
@@ -1520,7 +1965,7 @@ impl State {
             .map(|s| s.id)
             .collect();
         for t in &mut self.tabs {
-            if Some(t.id) == visible || t.life == Life::Discarded || t.audible {
+            if visible.contains(&t.id) || t.life == Life::Discarded || t.audible {
                 continue;
             }
             // PDFs, open documents/editors, internal pages and user-pinned-awake
@@ -2162,6 +2607,244 @@ mod tests {
 
     fn json_str() -> String {
         r#"{"spaces":[{"id":1,"name":"Personal","hue":262}],"currentSpace":1,"tabs":[],"nextId":2}"#.to_string()
+    }
+
+
+    // ---------- split view ----------
+
+    fn split_pair() -> (State, TabId, TabId) {
+        // State with tabs 2 and 3 split side by side, 3 active.
+        let mut s = with(2);
+        s.reduce(Action::Activate { id: 2 });
+        s.reduce(Action::SplitWith { id: 3 });
+        (s, 2, 3)
+    }
+
+    #[test]
+    fn split_view_creates_picker_and_pairs() {
+        let mut s = with(1);
+        let active = s.active().unwrap();
+        let fx = s.reduce(Action::SplitView);
+        assert_eq!(s.splits.len(), 1);
+        let sp = &s.splits[0];
+        assert_eq!(sp.left, active);
+        assert_eq!(sp.ratio, 0.5);
+        let picker = s.tab(sp.right).expect("picker tab exists");
+        assert_eq!(picker.url, "mirage://split");
+        assert_eq!(s.active(), Some(sp.right));
+        assert!(fx.contains(&Effect::Relayout));
+        assert!(fx.contains(&Effect::FocusUi));
+        assert_eq!(s.visible_tabs(), vec![sp.left, sp.right]);
+    }
+
+    #[test]
+    fn split_view_toggles_off_and_drops_picker() {
+        let mut s = with(1);
+        s.reduce(Action::SplitView);
+        let picker = s.splits[0].right;
+        s.reduce(Action::SplitView);
+        assert!(s.splits.is_empty());
+        assert!(s.tab(picker).is_none(), "picker tab removed, not closed-recorded");
+        assert!(s.closed.iter().all(|c| c.url != "mirage://split"));
+    }
+
+    #[test]
+    fn split_with_pairs_two_real_tabs() {
+        let (s, a, b) = split_pair();
+        assert_eq!(s.splits.len(), 1);
+        let sp = &s.splits[0];
+        assert_eq!((sp.left, sp.right), (a, b));
+        assert_eq!(s.active(), Some(b));
+        assert!(s.is_visible(a) && s.is_visible(b));
+    }
+
+    #[test]
+    fn split_with_replaces_picker_in_place() {
+        let mut s = with(2);
+        s.reduce(Action::Activate { id: 2 });
+        s.reduce(Action::SplitView);
+        let picker = s.splits[0].right;
+        s.reduce(Action::SplitWith { id: 3 });
+        assert_eq!(s.splits.len(), 1);
+        assert_eq!((s.splits[0].left, s.splits[0].right), (2, 3));
+        assert!(s.tab(picker).is_none());
+    }
+
+    #[test]
+    fn split_replace_substitutes_and_drops_picker() {
+        let mut s = with(2);
+        s.reduce(Action::Activate { id: 2 });
+        s.reduce(Action::SplitView);
+        let picker = s.splits[0].right;
+        let fx = s.reduce(Action::SplitReplace { replace: picker, with: 3 });
+        assert_eq!(s.splits.len(), 1);
+        assert_eq!((s.splits[0].left, s.splits[0].right), (2, 3));
+        assert!(s.tab(picker).is_none());
+        assert!(fx.contains(&Effect::Relayout));
+        assert_eq!(s.active(), Some(3));
+    }
+
+    #[test]
+    fn unsplit_dissolves_and_hides_partner() {
+        let (mut s, a, b) = split_pair();
+        let fx = s.reduce(Action::Unsplit { id: None });
+        assert!(s.splits.is_empty());
+        assert!(fx.contains(&Effect::Relayout));
+        assert!(s.tab(a).is_some() && s.tab(b).is_some(), "real tabs survive unsplit");
+    }
+
+    #[test]
+    fn swap_split_flips_sides() {
+        let (mut s, a, b) = split_pair();
+        let fx = s.reduce(Action::SwapSplit { id: None });
+        assert_eq!((s.splits[0].left, s.splits[0].right), (b, a));
+        assert!(fx.contains(&Effect::Relayout));
+    }
+
+    #[test]
+    fn set_split_ratio_clamps() {
+        let (mut s, _, _) = split_pair();
+        s.reduce(Action::SetSplitRatio { ratio: 0.05 });
+        assert_eq!(s.splits[0].ratio, 0.20);
+        s.reduce(Action::SetSplitRatio { ratio: 0.95 });
+        assert_eq!(s.splits[0].ratio, 0.80);
+        s.reduce(Action::SetSplitRatio { ratio: 0.62 });
+        assert_eq!(s.splits[0].ratio, 0.62);
+    }
+
+    #[test]
+    fn closing_one_half_promotes_partner() {
+        let (mut s, a, b) = split_pair();
+        // b is active; closing it must activate the partner full-width.
+        let _fx = s.reduce(Action::CloseTab { id: Some(b) });
+        assert!(s.splits.is_empty());
+        assert_eq!(s.active(), Some(a));
+        assert_eq!(s.visible_tabs(), vec![a]);
+    }
+
+    #[test]
+    fn clear_today_preserves_both_split_halves() {
+        let (mut s, a, b) = split_pair();
+        // A third, non-visible Today tab is the only one cleared.
+        s.reduce(Action::NewTab { url: Some("x.com".into()) });
+        let third = s.active().unwrap();
+        assert_ne!(third, a);
+        // Re-establish the split as active view.
+        s.reduce(Action::Activate { id: b });
+        let fx = s.reduce(Action::ClearToday);
+        assert!(s.tab(a).is_some() && s.tab(b).is_some(), "split halves survive ClearToday");
+        assert!(fx.iter().any(|e| matches!(e, Effect::Close(id) if *id == third)));
+        assert_eq!(s.splits.len(), 1);
+    }
+
+    #[test]
+    fn sweep_exempts_both_split_halves() {
+        let (mut s, a, b) = split_pair();
+        for id in [a, b] {
+            s.tab_mut(id).unwrap().last_active = 0;
+        }
+        let fx = s.reduce(Action::Sweep { now: now_ms(), suspend_after: 1000, discard_after: 2000 });
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Suspend(id) if *id == a || *id == b)));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Close(id) if *id == a || *id == b)));
+    }
+
+    #[test]
+    fn restored_prunes_broken_splits_and_pickers() {
+        let (mut s, a, b) = split_pair();
+        // Break it: left == right self-pair, a missing tab, a duplicated tab, bad ratio,
+        // plus a stray picker tab without any split.
+        let stray = s.next_id;
+        s.next_id += 1;
+        let mut picker = s.tab(a).unwrap().clone();
+        picker.id = stray;
+        picker.url = "mirage://split".into();
+        s.tabs.push(picker);
+        s.splits.push(Split { left: a, right: a, ratio: 0.5 });
+        s.splits.push(Split { left: 999, right: stray, ratio: 0.5 });
+        s.splits[0].ratio = 4.0;
+        let s = s.restored();
+        assert_eq!(s.splits.len(), 1, "only the original valid split survives");
+        assert_eq!((s.splits[0].left, s.splits[0].right), (a, b));
+        assert_eq!(s.splits[0].ratio, 0.80, "ratio clamped");
+        assert!(s.tab(stray).is_none(), "stray picker pruned");
+    }
+
+    #[test]
+    fn detach_tab_removes_without_closed_record_and_dissolves_split() {
+        let (mut s, a, b) = split_pair();
+        let closed_before = s.closed.len();
+        let fx = s.reduce(Action::DetachTab { id: b });
+        assert!(s.tab(b).is_none());
+        assert_eq!(s.closed.len(), closed_before, "detach is not a close");
+        assert!(s.splits.is_empty());
+        assert_eq!(s.active(), Some(a), "partner takes over");
+        assert!(fx.iter().any(|e| matches!(e, Effect::Close(id) if *id == b)));
+    }
+
+#[test]
+    fn detach_active_non_split_tab_activates_neighbor() {
+        // Bug 1: neighbor() was computed after the tab was dropped, leaving no active tab.
+        let mut s = with(2); // order [3, 2], active 3
+        assert_eq!(s.active(), Some(3));
+        s.reduce(Action::DetachTab { id: 3 });
+        assert!(s.tab(3).is_none());
+        assert_eq!(s.active(), Some(2), "neighbor takes over after detaching the active tab");
+    }
+
+    #[test]
+    fn restored_split_recreates_both_panes_on_activate() {
+        // Bug 2: after a session restore both panes are discarded; activating the split's
+        // active tab must recreate the partner too, not just the active pane.
+        let (s, a, b) = split_pair();
+        let mut s = s.restored();
+        assert!(s.tab(a).unwrap().life == Life::Discarded && s.tab(b).unwrap().life == Life::Discarded);
+        assert_eq!(s.splits.len(), 1, "valid split survives restore");
+        let active = s.active().expect("split active tab survives restore");
+        let fx = s.reduce(Action::Activate { id: active });
+        let creates: Vec<TabId> = fx
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Create(id, _) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert!(creates.contains(&a), "left pane recreated: {creates:?}");
+        assert!(creates.contains(&b), "right pane recreated: {creates:?}");
+    }
+
+    #[test]
+    fn unsplit_hides_inactive_left_pane_when_right_is_active() {
+        // Bug 3: with (left: 2, right: 3) and active 3, unsplitting must hide pane 2.
+        let (mut s, a, b) = split_pair();
+        assert_eq!(s.active(), Some(b));
+        let fx = s.reduce(Action::Unsplit { id: None });
+        assert!(s.splits.is_empty());
+        assert!(fx.iter().any(|e| matches!(e, Effect::Hide(id) if *id == a)), "inactive left pane hidden: {fx:?}");
+        assert!(fx.iter().any(|e| matches!(e, Effect::Focus(id) if *id == b)), "surviving pane focused: {fx:?}");
+        assert_eq!(s.active(), Some(b));
+    }
+
+    #[test]
+    fn split_with_replaces_existing_real_split_and_hides_old_partner() {
+        // Bug 4: re-pairing an already-split tab hides the partner it replaces.
+        let mut s = with(3); // tabs 2, 3, 4
+        s.reduce(Action::Activate { id: 2 });
+        s.reduce(Action::SplitWith { id: 3 });
+        assert_eq!((s.splits[0].left, s.splits[0].right), (2, 3));
+        let fx = s.reduce(Action::SplitWith { id: 4 });
+        assert_eq!(s.splits.len(), 1);
+        assert_eq!((s.splits[0].left, s.splits[0].right), (3, 4));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Hide(id) if *id == 2)), "old partner hidden: {fx:?}");
+        assert_eq!(s.active(), Some(4));
+    }
+
+    #[test]
+    fn detach_pinned_is_noop() {
+        let mut s = with(1);
+        let id = s.active().unwrap();
+        s.reduce(Action::TogglePin { id: Some(id) });
+        s.reduce(Action::DetachTab { id });
+        assert!(s.tab(id).is_some());
     }
 
 }

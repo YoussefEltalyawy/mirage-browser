@@ -119,3 +119,9 @@ target\debug\mirage.exe`, then from `G:\dev\ego-lite\package\ego-browser`:
    EGO_BROWSER_REAL_E2E_FORCE=1 npm run e2e`
   (`EGO_BROWSER_REAL_E2E_ONLY='["case name"]'` for subsets; the runner rebuilds
   `dist/` — keep the `page-ledger.ts` env patch in that clone.)
+
+## Crash/freeze recovery (`app/src/host/recover.rs`)
+- WebView2 is out-of-process: if its browser process dies, EVERY webview blanks and the window degrades to a blurred shell (Mica showing the desktop). If a renderer hangs, that page goes dead while the UI still renders. Neither recovers in-process.
+- `ProcessFailed` handling: page renderers reload on `RENDER_PROCESS_EXITED`; `RENDER_PROCESS_UNRESPONSIVE` reloads only after ~10 s of repeat events (WV2 re-fires while hung); `BROWSER_PROCESS_EXITED` and any UI-webview failure relaunch Mirage and `process::exit(0)` (no destructors — the dead runtime can hang unwinding). Restarts coalesce via an atomic and are capped (guard file `<data>/crash-restarts`, 3 per 10 min).
+- Watchdog thread (`start_watchdog`): posts a UI-thread heartbeat every 2 s; a stall >6 s is appended to `<data>/hang.log`; a continuous 12 s stall auto-relaunches (a synchronous COM call blocked on a hung WV2 browser process can never recover in-process). 30 s grace at startup.
+- Verified: killing the WV2 browser process of a QA instance → new Mirage spawns healthy with session restored. QA without OS input: drive.mjs/CDP only — never scripts/input.ps1 while the user is working.

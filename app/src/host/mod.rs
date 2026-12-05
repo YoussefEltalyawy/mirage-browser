@@ -6,6 +6,7 @@
 //! directly: they `defer` a job that runs from the message loop with exclusive access.
 
 pub mod downloads_host;
+pub mod recover;
 pub mod errorpage;
 pub mod input;
 pub mod passwords_host;
@@ -29,7 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ext::Extensions;
 use crate::session::Writer;
-use crate::state::{Action, Effect, Nav, State, TabId, INSET, RADIUS, TOPBAR};
+use crate::state::{Action, Effect, Nav, State, TabId, INSET, RADIUS, SPLIT_GAP, TOPBAR};
 use view::View;
 
 pub const WM_APP_DRAIN: u32 = WM_APP + 1;
@@ -358,40 +359,63 @@ impl Host {
         }
     }
 
+    /// The on-screen rect of a tab: half of the content area when its split is active.
+    pub fn tab_rect(&self, id: TabId) -> RECT {
+        if self.fullscreen.is_some() {
+            return RECT { left: 0, top: 0, right: self.client.0, bottom: self.client.1 };
+        }
+        if let Some(sp) = self.state.active_split() {
+            if id == sp.left || id == sp.right {
+                let c = self.content_rect();
+                let gap = self.px(SPLIT_GAP);
+                let usable = (c.right - c.left - gap).max(2);
+                let lw = ((usable as f64) * sp.ratio).round() as i32;
+                if id == sp.left {
+                    return RECT { left: c.left, top: c.top, right: c.left + lw, bottom: c.bottom };
+                }
+                return RECT { left: c.left + lw + gap, top: c.top, right: c.right, bottom: c.bottom };
+            }
+        }
+        self.content_rect()
+    }
+
     /// Repositions all views. `animate_from` slides the visible page from its old x.
     pub fn layout(&mut self, animate: bool) {
-        let content = self.content_rect();
         let radius = self.radius();
         let (w, h) = self.client;
         if let Some(ui) = self.ui.as_mut() {
             ui.set_rect(RECT { left: 0, top: 0, right: w, bottom: h }, 0.0);
         }
-        let active = self.state.active();
+        let visible = self.state.visible_tabs();
+        let rects: std::collections::HashMap<TabId, RECT> =
+            self.views.keys().map(|id| (*id, self.tab_rect(*id))).collect();
         let mut settle = Vec::new();
         for (id, v) in self.views.iter_mut() {
+            let rect = rects[id];
             let old = v.rect;
-            let sliding = animate && Some(*id) == active && (old.left - content.left).abs() > 1;
+            let sliding = animate && visible.contains(id) && (old.left - rect.left).abs() > 1;
             if !sliding {
-                v.set_rect(content, radius);
+                v.set_rect(rect, radius);
                 continue;
             }
             let (old_w, old_h) = (old.right - old.left, old.bottom - old.top);
-            if content.right - content.left < old_w {
+            if rect.right - rect.left < old_w {
                 // Getting narrower (sidebar expanding): slide at the old width so no gap opens on
                 // the right, and resize once the slide ends (a single reflow).
-                v.set_rect(RECT { left: content.left, top: content.top, right: content.left + old_w, bottom: content.top + old_h }, radius);
+                v.set_rect(RECT { left: rect.left, top: rect.top, right: rect.left + old_w, bottom: rect.top + old_h }, radius);
                 settle.push(*id);
             } else {
-                v.set_rect(content, radius);
+                v.set_rect(rect, radius);
             }
             v.slide_from(&self.dcomp, old.left as f32, SIDEBAR_MS);
         }
         if !settle.is_empty() {
             self.after(SIDEBAR_MS as u32 + 10, move |h| {
-                let (content, radius) = (h.content_rect(), h.radius());
+                let radius = h.radius();
                 for id in &settle {
+                    let rect = h.tab_rect(*id);
                     if let Some(v) = h.views.get_mut(id) {
-                        v.set_rect(content, radius);
+                        v.set_rect(rect, radius);
                     }
                 }
                 h.commit();
@@ -432,6 +456,7 @@ impl Host {
             "closed": closed,
             "settings": s.settings,
             "profiles": s.profiles,
+            "splits": s.splits,
         }}));
     }
 
@@ -545,7 +570,7 @@ impl Host {
         self.state.tab(id).is_some_and(|t| {
             self.state.space(t.space).is_some_and(|s| {
                 (s.agent.is_some() || crate::state::is_agent_profile(&s.profile))
-                    && !(t.space == self.state.current_space && s.active == Some(id))
+                    && !(t.space == self.state.current_space && self.state.is_visible(id))
             })
         })
     }
@@ -566,16 +591,18 @@ impl Host {
                 }
             }
             Effect::Show(id) => {
-                let content = self.content_rect();
+                let rect = self.tab_rect(id);
                 let radius = self.radius();
                 if let Some(v) = self.views.get_mut(&id) {
-                    v.set_rect(content, radius);
+                    v.set_rect(rect, radius);
                     v.raise(&self.tabs_layer);
                     v.set_visible(true);
                     v.set_gpu_hidden(&self.tabs_layer, false);
                     tabs::set_background(v, false);
                     v.fade_in(&self.dcomp, FADE_MS);
-                    self.focus(Target::Tab(id));
+                    if self.state.active() == Some(id) {
+                        self.focus(Target::Tab(id));
+                    }
                 }
                 self.sample_theme_color(id);
             }
@@ -588,7 +615,7 @@ impl Host {
                 }
                 // Let the incoming page fade in over this one before hiding it.
                 let hide = move |h: &mut Host| {
-                    if h.state.active() != Some(id) || h.fullscreen.is_some() {
+                    if !h.state.is_visible(id) || (h.fullscreen.is_some() && h.state.active() != Some(id)) {
                         // Cache a thumbnail while the surface is still renderable:
                         // once set_visible(false) lands, CapturePreview goes blank.
                         h.capture_thumb(id);
@@ -694,6 +721,9 @@ impl Host {
             }
             Effect::OpenPdf => self.open_pdf_dialog(),
             Effect::Screenshot(id, mode) => self.screenshot(id, &mode, None),
+            Effect::NewWindow => {
+                self.spawn_window(None, false);
+            }
             Effect::Ui(name) => {
                 if name == "focus-omnibox" && self.state.sidebar_collapsed && !self.state.settings.nav_in_page {
                     self.set_peek(true);
@@ -763,6 +793,88 @@ impl Host {
     /// The tab whose page is currently on screen.
     pub fn visible_tab(&self) -> Option<TabId> {
         self.state.active().filter(|id| self.views.get(id).is_some_and(|v| v.visible))
+    }
+
+    /// Spawns another Mirage window. With `tab` set, carries that tab's profile/space hues.
+    pub fn spawn_window(&self, tab: Option<TabId>, at_cursor: bool) -> Option<std::process::Child> {
+        let exe = std::env::current_exe().ok()?;
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("--new-window");
+        if let Some(id) = tab {
+            if let Some(t) = self.state.tab(id) {
+                if let Some(space) = self.state.space(t.space) {
+                    cmd.arg("--hue").arg(space.hue.to_string());
+                    cmd.arg("--space-name").arg(&space.name);
+                    if let Some(p) = self.state.tab_profile(t) {
+                        if !crate::state::is_agent_profile(&Some(p.clone())) && !p.is_empty() {
+                            cmd.arg("--profile").arg(p);
+                        }
+                    }
+                }
+            }
+        } else if let Some(space) = self.state.space(self.state.current_space) {
+            if !space.is_agent() {
+                cmd.arg("--hue").arg(space.hue.to_string());
+                cmd.arg("--space-name").arg(&space.name);
+                if let Some(p) = &space.profile {
+                    if !crate::state::is_agent_profile(&space.profile) {
+                        cmd.arg("--profile").arg(p);
+                    }
+                }
+            }
+        }
+        unsafe {
+            let mut rc = RECT::default();
+            let _ = GetWindowRect(self.hwnd, &mut rc);
+            cmd.arg("--size").arg(format!("{},{}", rc.right - rc.left, rc.bottom - rc.top));
+            if at_cursor {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                cmd.arg("--pos").arg(format!("{},{}", pt.x, pt.y));
+            }
+        }
+        cmd.spawn().ok()
+    }
+
+    /// Detaches a tab into its own window: spawns a secondary at the cursor and
+    /// removes the tab here without recording it as closed.
+    pub fn tear_off_tab(&mut self, id: TabId, at_cursor: bool) {
+        let Some(t) = self.state.tab(id) else { return };
+        if t.url == "mirage://split" {
+            return;
+        }
+        let url = t.url.clone();
+        let exe = match std::env::current_exe() {
+            Ok(e) => e,
+            Err(_) => return,
+        };
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("--new-window");
+        if let Some(t) = self.state.tab(id) {
+            if let Some(space) = self.state.space(t.space) {
+                cmd.arg("--hue").arg(space.hue.to_string());
+                cmd.arg("--space-name").arg(&space.name);
+                if let Some(p) = self.state.tab_profile(t) {
+                    if !crate::state::is_agent_profile(&Some(p.clone())) && !p.is_empty() {
+                        cmd.arg("--profile").arg(p);
+                    }
+                }
+            }
+        }
+        unsafe {
+            let mut rc = RECT::default();
+            let _ = GetWindowRect(self.hwnd, &mut rc);
+            cmd.arg("--size").arg(format!("{},{}", rc.right - rc.left, rc.bottom - rc.top));
+            if at_cursor {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                cmd.arg("--pos").arg(format!("{},{}", pt.x, pt.y));
+            }
+        }
+        cmd.arg(&url);
+        if cmd.spawn().is_ok() {
+            self.dispatch(Action::DetachTab { id });
+        }
     }
 
     pub fn shutdown(&mut self) {

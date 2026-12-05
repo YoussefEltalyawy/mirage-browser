@@ -37,6 +37,9 @@ const SHORTCUTS: [string, string][] = [
   ["Open & Edit PDF", "Ctrl + O"],
   ["Downloads", "Ctrl + J"],
   ["Spaces overview", "Ctrl + Shift + O"],
+  ["Split View", "Ctrl + \\"],
+  ["Swap split panes", "Ctrl + Shift + \\"],
+  ["New window", "Ctrl + N"],
   ["Settings", "Ctrl + ,"],
 ];
 
@@ -71,8 +74,17 @@ const TITLES: Record<SettingsSection, [string, string]> = {
   agents: ["AI Agents", "Let AI coding agents drive Mirage in their own isolated browser profiles."],
 };
 
-export default function SettingsPage() {
-  const sec = settingsSection;
+export default function SettingsPage(p: { url?: string }) {
+  // Inside a split pane the page follows its own tab's URL rather than the active tab's.
+  const sec = () => {
+    if (p.url) {
+      const m = p.url.match(/^mirage:\/\/settings\/([a-z]+)/);
+      if (m && m[1] === "search") return "general" as const;
+      const SECTIONS = ["general", "profiles", "appearance", "layout", "screenshots", "downloads", "passwords", "agents", "extensions", "shortcuts"];
+      return m && SECTIONS.includes(m[1]) ? (m[1] as ReturnType<typeof settingsSection>) : ("appearance" as const);
+    }
+    return settingsSection();
+  };
   const setSec = setSettingsSection;
   const [query, setQuery] = createSignal("");
   let searchInput: HTMLInputElement | undefined;
