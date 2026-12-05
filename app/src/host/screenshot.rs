@@ -77,10 +77,12 @@ impl Host {
     pub fn pick_screenshot_dir(&mut self) {
         let hwnd = self.hwnd;
         let current = self.effective_screenshot_dir();
-        defer(move |h| {
+        super::run_unborrowed(move || {
             if let Some(chosen) = pick_folder(hwnd, &current) {
-                h.dispatch(Action::UpdateSettings {
-                    patch: json!({ "screenshotDir": chosen.display().to_string() }),
+                defer(move |h| {
+                    h.dispatch(Action::UpdateSettings {
+                        patch: json!({ "screenshotDir": chosen.display().to_string() }),
+                    });
                 });
             }
         });

@@ -181,26 +181,53 @@ impl Host {
             let _ = std::fs::create_dir_all(&dir);
 
             // Destination: ask via IFileSaveDialog, else dedup into the folder.
-            let target: Option<PathBuf> = if self.state.settings.download_ask {
-                // The dialog blocks the UI thread briefly; the deferral keeps
-                // the download waiting. Without a deferral we can't hold it.
-                match (&deferral, pick_save_file(self.hwnd, &suggested, &dir)) {
-                    (Some(_), Some(p)) => Some(p),
-                    _ => {
-                        let _ = op.Cancel();
-                        if let Some(d) = &deferral { let _ = d.Complete(); }
-                        return;
-                    }
-                }
-            } else {
-                let mut taken = downloads::dir_names(&dir);
-                taken.extend(self.downloads.iter().filter(|d| !d.state.terminal()).map(|d| {
-                    Path::new(&d.path).file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned()
-                }));
-                let name = downloads::dedup_name(&taken, &suggested);
-                Some(dir.join(name))
+            if self.state.settings.download_ask {
+                // The save dialog is MODAL: shown with HOST unborrowed (run_unborrowed)
+                // so its message pump can paint and pump deferred work re-entrantly.
+                // The deferral keeps the download waiting; without one we can't hold it.
+                let Some(deferral) = deferral else {
+                    let _ = op.Cancel();
+                    return;
+                };
+                let hwnd = self.hwnd;
+                super::run_unborrowed(move || {
+                    let chosen = pick_save_file(hwnd, &suggested, &dir);
+                    defer(move |h| h.finish_download_starting(tab, space, profile, args, op, url, mime, Some(deferral), chosen));
+                });
+                return;
+            }
+            let mut taken = downloads::dir_names(&dir);
+            taken.extend(self.downloads.iter().filter(|d| !d.state.terminal()).map(|d| {
+                Path::new(&d.path).file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned()
+            }));
+            let name = downloads::dedup_name(&taken, &suggested);
+            let target = Some(dir.join(name));
+            self.finish_download_starting(tab, space, profile, args, op, url, mime, deferral, target);
+        }
+    }
+
+    /// Second half of `download_starting`, shared by the ask (post-dialog) and the
+    /// direct paths: cancel when the user aborted the save dialog, otherwise set the
+    /// result file, complete the deferral, register the entry and wire progress events.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_download_starting(
+        &mut self,
+        tab: TabId,
+        space: crate::state::SpaceId,
+        profile: Option<String>,
+        args: ICoreWebView2DownloadStartingEventArgs,
+        op: ICoreWebView2DownloadOperation,
+        url: String,
+        mime: String,
+        deferral: Option<ICoreWebView2Deferral>,
+        chosen: Option<PathBuf>,
+    ) {
+        unsafe {
+            let Some(path) = chosen else {
+                let _ = op.Cancel();
+                if let Some(d) = &deferral { let _ = d.Complete(); }
+                return;
             };
-            let Some(path) = target else { return };
             let hr = args.SetResultFilePath(&HSTRING::from(path.as_os_str()));
             let _ = hr;
             // Release the download before subscribing: subscribing to the operation's
@@ -423,12 +450,14 @@ impl Host {
             Some("pickDir") => {
                 let hwnd = self.hwnd;
                 let current = download_dir(&self.state.settings);
-                defer(move |h| {
+                super::run_unborrowed(move || {
                     if let Some(chosen) = pick_folder(hwnd, &current) {
-                        h.dispatch(Action::UpdateSettings {
-                            patch: json!({ "downloadDir": chosen.display().to_string() }),
+                        defer(move |h| {
+                            h.dispatch(Action::UpdateSettings {
+                                patch: json!({ "downloadDir": chosen.display().to_string() }),
+                            });
+                            h.emit_downloads();
                         });
-                        h.emit_downloads();
                     }
                 });
             }

@@ -47,6 +47,11 @@ type Job = Box<dyn FnOnce(&mut Host)>;
 thread_local! {
     static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
     static QUEUE: RefCell<VecDeque<Job>> = RefCell::new(VecDeque::new());
+    /// Work that must run with `HOST` completely unborrowed (modal file dialogs:
+    /// their message pump must be able to run deferred jobs and wndproc re-entrantly).
+    static UNBORROWED: RefCell<VecDeque<Box<dyn FnOnce()>>> = RefCell::new(VecDeque::new());
+    /// True while an unborrowed (modal) job runs: a nested drain must not start a second one.
+    static MODAL_ACTIVE: Cell<bool> = const { Cell::new(false) };
     static DRAIN_POSTED: Cell<bool> = const { Cell::new(false) };
 }
 static HWND_MAIN: AtomicIsize = AtomicIsize::new(0);
@@ -63,6 +68,30 @@ pub fn defer(f: impl FnOnce(&mut Host) + 'static) {
         return;
     }
     if !DRAIN_POSTED.with(|p| p.replace(true)) {
+        unsafe {
+            let _ = PostMessageW(Some(main_hwnd()), WM_APP_DRAIN, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Queues work that runs with `HOST` entirely unborrowed — required for native
+/// modal dialogs (IFileOpenDialog/IFileSaveDialog): their nested message loop must
+/// be free to pump deferred host jobs, WM_PAINT and WebView2 callbacks re-entrantly.
+pub fn run_unborrowed(f: impl FnOnce() + 'static) {
+    UNBORROWED.with(|u| u.borrow_mut().push_back(Box::new(f)));
+    kick_drain_if_pending();
+}
+
+/// Posts a single WM_APP_DRAIN when there is work the message loop can consume.
+/// Never re-posts while a modal unborrowed job is active — posted messages preempt
+/// WM_PAINT, and a re-post flood is what starved native file dialogs of painting.
+fn kick_drain_if_pending() {
+    if main_hwnd().0.is_null() {
+        return;
+    }
+    let pending = QUEUE.with(|q| !q.borrow().is_empty())
+        || (!MODAL_ACTIVE.with(|m| m.get()) && UNBORROWED.with(|u| !u.borrow().is_empty()));
+    if pending && !DRAIN_POSTED.with(|p| p.replace(true)) {
         unsafe {
             let _ = PostMessageW(Some(main_hwnd()), WM_APP_DRAIN, WPARAM(0), LPARAM(0));
         }
@@ -89,33 +118,54 @@ pub(crate) fn run_posted(lparam: LPARAM) {
 /// Executes queued jobs. Jobs may queue more jobs; those run in the same drain.
 pub(crate) fn drain() {
     DRAIN_POSTED.with(|p| p.set(false));
-    loop {
-        let Some(job) = QUEUE.with(|q| q.borrow_mut().pop_front()) else { break };
-        let ran = HOST.with(|h| match h.try_borrow_mut() {
-            Ok(mut guard) => {
-                if let Some(host) = guard.as_mut() {
-                    job(host);
+    'outer: loop {
+        loop {
+            let Some(job) = QUEUE.with(|q| q.borrow_mut().pop_front()) else { break };
+            let ran = HOST.with(|h| match h.try_borrow_mut() {
+                Ok(mut guard) => {
+                    if let Some(host) = guard.as_mut() {
+                        job(host);
+                    }
+                    None
                 }
-                None
+                Err(_) => Some(job),
+            });
+            if let Some(job) = ran {
+                // Re-entered while the host is borrowed: push back and STOP. The outer
+                // drain()/with_host() frame picks the job up the instant the borrow
+                // drops — re-posting here flooded the message loop with WM_APP_DRAIN
+                // (posted messages preempt WM_PAINT), which is what left native file
+                // dialogs half-painted and froze the browser.
+                QUEUE.with(|q| q.borrow_mut().push_front(job));
+                return;
             }
-            Err(_) => Some(job),
-        });
-        if let Some(job) = ran {
-            // Re-entered while the host is borrowed: retry from the message loop.
-            QUEUE.with(|q| q.borrow_mut().push_front(job));
-            if !DRAIN_POSTED.with(|p| p.replace(true)) {
-                unsafe {
-                    let _ = PostMessageW(Some(main_hwnd()), WM_APP_DRAIN, WPARAM(0), LPARAM(0));
-                }
-            }
-            break;
         }
+        // Host-borrowed work is done; modal-capable unborrowed work runs one at a
+        // time, never nested, with HOST completely unborrowed.
+        if MODAL_ACTIVE.with(|m| m.get()) {
+            break 'outer;
+        }
+        let host_busy = HOST.with(|h| h.try_borrow_mut().is_err());
+        if host_busy {
+            break 'outer;
+        }
+        let job = UNBORROWED.with(|u| u.borrow_mut().pop_front());
+        let Some(job) = job else { break 'outer };
+        MODAL_ACTIVE.with(|m| m.set(true));
+        job();
+        MODAL_ACTIVE.with(|m| m.set(false));
+        // The modal job usually defers follow-up host work: loop back and drain it.
     }
+    kick_drain_if_pending();
 }
 
 /// Borrow the host from window-procedure code; `None` when re-entered.
 pub(crate) fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> {
-    HOST.with(|h| h.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+    let r = HOST.with(|h| h.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)));
+    // The borrow is dropped: anything deferred by re-entrant messages inside the
+    // wndproc can drain now — exactly once, without the busy-spin.
+    kick_drain_if_pending();
+    r
 }
 
 pub(crate) fn set_main_hwnd(hwnd: HWND) {
@@ -890,3 +940,61 @@ impl Host {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        static LOG: RefCell<Vec<&'static str>> = RefCell::new(Vec::new());
+    }
+
+    /// Re-entrant drain while HOST is borrowed must NOT re-post WM_APP_DRAIN:
+    /// the re-post flood is what starved modal file dialogs of WM_PAINT.
+    #[test]
+    fn drain_does_not_repost_when_host_borrowed() {
+        HOST.with(|h| {
+            let _guard = h.borrow_mut();
+            defer(|_| {});
+            drain();
+            assert!(
+                !DRAIN_POSTED.with(|p| p.get()),
+                "no WM_APP_DRAIN re-post while the host is borrowed (no spin)"
+            );
+            assert_eq!(QUEUE.with(|q| q.borrow().len()), 1, "job preserved for the outer frame");
+        });
+        // Once the borrow drops, the next drain consumes the job normally.
+        drain();
+        assert_eq!(QUEUE.with(|q| q.borrow().len()), 0);
+    }
+
+    /// Unborrowed (modal) work runs with HOST free, and a nested drain never
+    /// starts a second modal job while one is active.
+    #[test]
+    fn unborrowed_runs_without_host_and_never_nested() {
+        run_unborrowed(|| {
+            assert!(
+                HOST.with(|h| h.try_borrow_mut().is_ok()),
+                "modal job runs with HOST completely unborrowed"
+            );
+            LOG.with(|l| l.borrow_mut().push("first-start"));
+            run_unborrowed(|| {
+                LOG.with(|l| l.borrow_mut().push("second"));
+            });
+            // A re-entrant drain (the modal dialog's message pump) must not start it.
+            drain();
+            assert!(
+                !LOG.with(|l| l.borrow().contains(&"second")),
+                "nested drain must not pop a second modal job while MODAL_ACTIVE"
+            );
+            LOG.with(|l| l.borrow_mut().push("first-end"));
+        });
+        drain();
+        assert_eq!(
+            LOG.with(|l| l.borrow().clone()),
+            vec!["first-start", "first-end", "second"],
+            "the queued modal job runs after the active one finishes"
+        );
+    }
+}
+

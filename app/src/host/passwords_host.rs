@@ -297,24 +297,30 @@ impl Host {
             }
             Some("importCsv") => {
                 let hwnd = self.hwnd;
-                defer(move |h| {
+                super::run_unborrowed(move || {
                     if let Some(path) = pick_open_csv(hwnd) {
-                        if let Ok(text) = std::fs::read_to_string(&path) {
-                            let count = h.vault_current().import_csv(&text);
-                            h.emit_passwords();
-                            h.send(json!({ "kind": "pwImported", "count": count }));
-                        }
+                        // Reading the file off-borrow keeps the modal-free path short.
+                        let text = std::fs::read_to_string(&path).ok();
+                        defer(move |h| {
+                            if let Some(text) = text {
+                                let count = h.vault_current().import_csv(&text);
+                                h.emit_passwords();
+                                h.send(json!({ "kind": "pwImported", "count": count }));
+                            }
+                        });
                     }
                 });
             }
             Some("exportCsv") => {
                 let hwnd = self.hwnd;
-                defer(move |h| {
+                let csv = self.vault_current().export_csv();
+                super::run_unborrowed(move || {
                     if let Some(path) = pick_save_csv(hwnd) {
-                        let csv = h.vault_current().export_csv();
-                        if std::fs::write(&path, csv).is_ok() {
-                            h.send(json!({ "kind": "pwExported", "path": path.display().to_string() }));
-                        }
+                        defer(move |h| {
+                            if std::fs::write(&path, csv).is_ok() {
+                                h.send(json!({ "kind": "pwExported", "path": path.display().to_string() }));
+                            }
+                        });
                     }
                 });
             }

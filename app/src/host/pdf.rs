@@ -218,13 +218,35 @@ impl Host {
 
     pub fn open_pdf_dialog(&mut self) {
         let hwnd = self.hwnd;
-        defer(move |h| {
+        super::run_unborrowed(move || {
             if let Some(path) = pick_open_pdf(hwnd) {
-                if let Ok(u) = url::Url::from_file_path(&path) {
-                    h.dispatch(Action::NewTab { url: Some(editor_url(u.as_str())) });
-                }
+                defer(move |h| {
+                    if let Ok(u) = url::Url::from_file_path(&path) {
+                        h.dispatch(Action::NewTab { url: Some(editor_url(u.as_str())) });
+                    }
+                });
             }
         });
+    }
+
+    /// Writes the annotated PDF and reports back to the editor tab and the chrome UI.
+    fn finish_pdf_save(&mut self, tab: TabId, dest: std::path::PathBuf, bytes: Vec<u8>, name: String) {
+        match write_atomic(&dest, &bytes) {
+            Ok(()) => {
+                let path_str = dest.display().to_string();
+                let file_name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| name.to_string());
+                self.send(json!({ "kind": "pdfSaved", "path": path_str, "name": file_name }));
+                if let Some(v) = self.views.get(&tab) {
+                    let reply = json!({ "saved": true, "path": path_str, "name": file_name }).to_string();
+                    unsafe {
+                        let _ = v.core.PostWebMessageAsJson(&HSTRING::from(reply));
+                    }
+                }
+            }
+            Err(e) => {
+                self.send(json!({ "kind": "pdfSaved", "error": e }));
+            }
+        }
     }
 
     pub fn on_pdf_message(&mut self, tab: TabId, json_str: &str) {
@@ -254,26 +276,18 @@ impl Host {
                     .filter(|u| u.scheme() == "file")
                     .and_then(|u| u.to_file_path().ok());
 
-                let target = match direct_path {
-                    Some(p) => Some(p),
-                    None => pick_save_pdf(self.hwnd, name),
-                };
-                let Some(dest) = target else { return };
-                match write_atomic(&dest, &bytes) {
-                    Ok(()) => {
-                        let path_str = dest.display().to_string();
-                        let file_name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| name.to_string());
-                        self.send(json!({ "kind": "pdfSaved", "path": path_str, "name": file_name }));
-                        if let Some(v) = self.views.get(&tab) {
-                            let reply = json!({ "saved": true, "path": path_str, "name": file_name }).to_string();
-                            unsafe {
-                                let _ = v.core.PostWebMessageAsJson(&HSTRING::from(reply));
-                            }
+                if let Some(p) = direct_path {
+                    self.finish_pdf_save(tab, p, bytes, name.to_string());
+                } else {
+                    // The save dialog is modal: it must run with HOST unborrowed or its
+                    // message pump can't paint (re-entrant drain flood).
+                    let hwnd = self.hwnd;
+                    let name = name.to_string();
+                    super::run_unborrowed(move || {
+                        if let Some(dest) = pick_save_pdf(hwnd, &name) {
+                            defer(move |h| h.finish_pdf_save(tab, dest, bytes, name));
                         }
-                    }
-                    Err(e) => {
-                        self.send(json!({ "kind": "pdfSaved", "error": e }));
-                    }
+                    });
                 }
             }
             _ => {}
