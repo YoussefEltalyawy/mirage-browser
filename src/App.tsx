@@ -1,5 +1,5 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
-import { act, on } from "./ipc";
+import { act, on, send } from "./ipc";
 import { shortcut } from "./shortcuts";
 import {
   activeSplit,
@@ -41,6 +41,13 @@ export default function App() {
   const [popupRect, setPopupRect] = createSignal<[number, number, number, number] | null>(null);
 
   const onKey = (e: KeyboardEvent) => {
+    // Fullscreen escape hatch: when the fullscreen tab is gone or we switched away,
+    // the page can't exit fullscreen itself — ask the host to.
+    if (fullscreen() && !regionPicking() && !commandOpen() && !installOpen() && !overviewOpen() && (e.key === "Escape" || e.key === "F11")) {
+      e.preventDefault();
+      send({ kind: "window", op: "exitFullscreen" });
+      return;
+    }
     const a = shortcut(e);
     if (!a) return;
     e.preventDefault();

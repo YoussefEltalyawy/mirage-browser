@@ -271,6 +271,14 @@ pub struct Settings {
     /// Reduce interface motion (transitions/animations become instant).
     #[serde(default)]
     pub reduce_motion: bool,
+    /// Which profile external links from other apps open in:
+    /// "current" (active non-agent Space's profile), "personal", or a user profile id.
+    #[serde(default = "default_external_link_profile")]
+    pub external_link_profile: String,
+}
+
+fn default_external_link_profile() -> String {
+    "current".into()
 }
 
 fn default_true() -> bool {
@@ -298,6 +306,7 @@ impl Default for Settings {
             download_ask: false,
             download_open_panel: true,
             reduce_motion: false,
+            external_link_profile: "current".into(),
         }
     }
 }
@@ -381,6 +390,8 @@ pub enum Action {
     ToggleKeepAwake { id: Option<TabId> },
     /// Open an internal mirage:// page (settings/downloads) as a real tab.
     OpenInternal { url: String },
+    /// A link or file opened from another app: routed to the profile chosen in Settings.
+    OpenExternal { url: String },
     /// "visible" | "full" | "region"
     Screenshot { mode: String },
     /// Hibernation pass (sent by a timer): suspend, then discard, idle background tabs.
@@ -720,6 +731,61 @@ impl State {
                     fx.push(Effect::Hide(prev));
                 }
             }
+        }
+    }
+
+    /// Picks (or creates) the right non-agent Space for a link opened from another
+    /// app, honouring `settings.external_link_profile`:
+    /// "current"/empty/unknown = stay in the current profile (but never in an agent
+    /// Space), "personal" = the Personal profile, anything else = that user profile.
+    fn ensure_external_space(&mut self, fx: &mut Vec<Effect>) {
+        let pref = self.settings.external_link_profile.trim();
+        let desired: Option<Option<String>> = if pref.is_empty() || pref == "current" {
+            None
+        } else if pref == "personal" {
+            Some(None)
+        } else if self.profiles.iter().any(|p| p.id == pref) {
+            Some(Some(pref.to_string()))
+        } else {
+            None
+        };
+        let Some(target) = desired else {
+            // Current profile — but external links never land in an agent Space.
+            if self.space(self.current_space).is_some_and(|s| s.is_agent()) {
+                if let Some(sid) = self.spaces.iter().find(|s| !s.is_agent()).map(|s| s.id) {
+                    self.switch_space(sid, fx);
+                }
+            }
+            return;
+        };
+        let already = self
+            .space(self.current_space)
+            .is_some_and(|s| !s.is_agent() && s.profile.as_deref() == target.as_deref());
+        if already {
+            return;
+        }
+        if let Some(sid) = self
+            .spaces
+            .iter()
+            .find(|s| !s.is_agent() && s.profile.as_deref() == target.as_deref())
+            .map(|s| s.id)
+        {
+            self.switch_space(sid, fx);
+        } else {
+            // The target profile has no Space yet: create one named after it.
+            let id = self.next_id();
+            let name = match &target {
+                None => "Personal".to_string(),
+                Some(pid) => self
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == *pid)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| "Personal".into()),
+            };
+            let hue = HUES[self.spaces.len() % HUES.len()];
+            self.spaces.push(Space { id, name, hue, active: None, profile: target, agent: None });
+            self.switch_space(id, fx);
         }
     }
 
@@ -1164,6 +1230,11 @@ impl State {
 
     fn reduce_inner(&mut self, action: Action, fx: &mut Vec<Effect>) {
         match action {
+            Action::OpenExternal { url } if !url.trim().is_empty() => {
+                self.ensure_external_space(fx);
+                self.open(omnibox::resolve_with(&url, &self.settings.search), fx);
+            }
+            Action::OpenExternal { .. } => {}
             Action::NewTab { url: Some(input) } if !input.trim().is_empty() => {
                 self.open(omnibox::resolve_with(&input, &self.settings.search), fx);
             }
@@ -1535,6 +1606,9 @@ impl State {
                     return;
                 }
                 self.profiles.retain(|p| p.id != id);
+                if self.settings.external_link_profile == id {
+                    self.settings.external_link_profile = "current".into();
+                }
                 // Essentials of the deleted profile are removed (reopenable).
                 let ess: Vec<TabId> = self
                     .tabs
@@ -2845,6 +2919,96 @@ mod tests {
         s.reduce(Action::TogglePin { id: Some(id) });
         s.reduce(Action::DetachTab { id });
         assert!(s.tab(id).is_some());
+    }
+
+    // ---- external links from other apps ----
+
+    fn work_space(s: &mut State) -> (String, SpaceId) {
+        let work = work_id(s);
+        s.reduce(Action::NewSpace { name: Some("Work".into()), profile: Some(work.clone()) });
+        (work, s.spaces.last().unwrap().id)
+    }
+
+    #[test]
+    fn external_link_current_stays_in_active_profile() {
+        let mut s = with_profile("Work");
+        let (work, wspace) = work_space(&mut s);
+        // current_space is now the Work space; default "current" keeps links there.
+        assert_eq!(s.space(s.current_space).unwrap().profile.as_deref(), Some(work.as_str()));
+        s.reduce(Action::OpenExternal { url: "https://ext.example".into() });
+        assert_eq!(s.current_space, wspace);
+        let tab = s.active().unwrap();
+        assert_eq!(s.tab(tab).unwrap().url, "https://ext.example/");
+        assert_eq!(s.tab(tab).unwrap().space, wspace);
+    }
+
+    #[test]
+    fn external_link_current_avoids_agent_space() {
+        let mut s = with(1);
+        let ag = agent_space(&mut s, "bot", Some("agent-bot"));
+        // Move onto the agent space (simulating user peeks at the agent's work).
+        s.current_space = ag;
+        s.reduce(Action::OpenExternal { url: "https://ext.example".into() });
+        assert_ne!(s.current_space, ag, "links never land in agent spaces");
+        assert!(!s.space(s.current_space).unwrap().is_agent());
+    }
+
+    #[test]
+    fn external_link_specific_personal_switches_from_work() {
+        let mut s = with_profile("Work");
+        let (_work, wspace) = work_space(&mut s);
+        assert_eq!(s.current_space, wspace);
+        s.settings.external_link_profile = "personal".into();
+        s.reduce(Action::OpenExternal { url: "https://ext.example".into() });
+        let cur = s.space(s.current_space).unwrap();
+        assert_eq!(cur.profile, None, "landed in a Personal space");
+        assert_eq!(s.tab(s.active().unwrap()).unwrap().space, s.current_space);
+    }
+
+    #[test]
+    fn external_link_specific_named_profile_switches_from_personal() {
+        let mut s = with_profile("Work");
+        let (work, _wspace) = work_space(&mut s);
+        s.reduce(Action::SwitchSpace { id: 1 }); // back to Personal
+        s.settings.external_link_profile = work.clone();
+        s.reduce(Action::OpenExternal { url: "https://ext.example".into() });
+        assert_eq!(s.space(s.current_space).unwrap().profile.as_deref(), Some(work.as_str()));
+    }
+
+    #[test]
+    fn external_link_specific_profile_with_no_spaces_creates_space() {
+        let mut s = with_profile("Work");
+        let work = work_id(&s);
+        // No Work space exists — only the Personal default.
+        assert!(!s.spaces.iter().any(|sp| sp.profile.as_deref() == Some(work.as_str())));
+        let before = s.spaces.len();
+        s.settings.external_link_profile = work.clone();
+        s.reduce(Action::OpenExternal { url: "https://ext.example".into() });
+        assert_eq!(s.spaces.len(), before + 1, "a Work space was created");
+        let cur = s.space(s.current_space).unwrap();
+        assert_eq!(cur.profile.as_deref(), Some(work.as_str()));
+        assert_eq!(cur.name, "Work");
+    }
+
+    #[test]
+    fn deleting_external_link_profile_resets_to_current() {
+        let mut s = with_profile("Work");
+        let work = work_id(&s);
+        s.settings.external_link_profile = work.clone();
+        s.reduce(Action::DeleteProfile { id: work });
+        assert_eq!(s.settings.external_link_profile, "current");
+    }
+
+    #[test]
+    fn external_link_reuses_current_space_when_profile_already_matches() {
+        let mut s = with(1);
+        // Two Personal spaces; the user is on the second one.
+        s.reduce(Action::NewSpace { name: Some("Also personal".into()), profile: Some(String::new()) });
+        let second = s.current_space;
+        assert_ne!(second, 1);
+        s.settings.external_link_profile = "personal".into();
+        s.reduce(Action::OpenExternal { url: "https://ext.example".into() });
+        assert_eq!(s.current_space, second, "stays on the active Personal space");
     }
 
 }

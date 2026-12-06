@@ -79,6 +79,7 @@ export interface Settings {
   downloadAsk: boolean;
   downloadOpenPanel: boolean;
   reduceMotion: boolean;
+  externalLinkProfile: string;
 }
 
 export type DownloadState = "inProgress" | "paused" | "completed" | "canceled" | "failed" | "interrupted";
@@ -301,7 +302,7 @@ const tabs = demo
 const mockState: Snapshot = {
   spaces: [{ id: 1, name: "Personal", hue: 262, active: tabs[4]?.id ?? null }, ...(demo ? [{ id: 2, name: "Work", hue: 200, active: null }] : [])],
   currentSpace: 1, tabs, sidebarCollapsed: false, closed: [],
-  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false },
+  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false, externalLinkProfile: "current" },
 };
 
 function mock(msg: { kind: string; [k: string]: unknown }) {

@@ -11,6 +11,7 @@ use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::input::WM_MOUSELEAVE;
+use crate::state::TabId;
 use super::{drain, run_posted, with_host, Fullscreen, Host, WM_APP_DRAIN, WM_APP_RUN};
 
 const CLASS: PCWSTR = w!("MirageWindow");
@@ -247,12 +248,13 @@ impl Host {
                 "close" => {
                     let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                 }
+                _ if op == "exitFullscreen" => self.exit_fullscreen(),
                 _ => {}
             }
         }
     }
 
-    pub fn enter_fullscreen(&mut self) {
+    pub fn enter_fullscreen(&mut self, tab: Option<TabId>) {
         if self.fullscreen.is_some() {
             return;
         }
@@ -263,7 +265,7 @@ impl Host {
             let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(monitor, &mut mi);
-            self.fullscreen = Some(Fullscreen { placement, style });
+            self.fullscreen = Some(Fullscreen { tab, placement, style });
             // Drop WS_MAXIMIZE too, or WM_NCCALCSIZE keeps insetting the client for a maximized frame.
             SetWindowLongW(self.hwnd, GWL_STYLE, style & !((WS_OVERLAPPEDWINDOW.0 | WS_MAXIMIZE.0) as i32) | WS_POPUP.0 as i32);
             let r = mi.rcMonitor;
@@ -283,12 +285,25 @@ impl Host {
             let _ = SetWindowPos(self.hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
         }
         self.sync_ui_layer_opacity();
-        // Tell the page it left fullscreen (e.g. the user pressed Esc in our UI or switched tabs).
-        if let Some(v) = self.state.active().and_then(|id| self.views.get(&id)) {
+        // Tell the page it left fullscreen (e.g. the user pressed Esc in our UI or switched
+        // tabs) — on the tab that actually entered fullscreen, even if we already switched away.
+        if let Some(v) = fs.tab.or_else(|| self.state.active()).and_then(|id| self.views.get(&id)) {
             unsafe {
                 let _ = v.core.ExecuteScript(windows::core::w!("document.fullscreenElement && document.exitFullscreen()"), None);
             }
         }
+        // A split partner hidden for fullscreen becomes visible again at its normal rect.
+        for id in self.state.visible_tabs() {
+            if self.views.get(&id).is_some_and(|v| !v.visible) {
+                let rect = self.tab_rect(id);
+                let radius = self.radius();
+                if let Some(v) = self.views.get_mut(&id) {
+                    v.set_rect(rect, radius);
+                    v.set_visible(true);
+                }
+            }
+        }
+        self.commit();
         self.on_resize();
     }
 }

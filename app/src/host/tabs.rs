@@ -171,21 +171,13 @@ impl Host {
                     v.set_visible(false);
                 }
             }
-            self.enter_fullscreen();
+            self.enter_fullscreen(Some(id));
         } else if !on {
-            let partner = self.state.active_split().map(|sp| if sp.left == id { sp.right } else { sp.left });
-            self.exit_fullscreen();
-            if let Some(p) = partner {
-                if self.state.is_visible(p) {
-                    let rect = self.tab_rect(p);
-                    let radius = self.radius();
-                    if let Some(v) = self.views.get_mut(&p) {
-                        v.set_rect(rect, radius);
-                        v.set_visible(true);
-                    }
-                }
+            // Only the owning tab ends window fullscreen (partner restoration is
+            // handled centrally in exit_fullscreen).
+            if self.fullscreen.as_ref().is_some_and(|f| f.tab == Some(id)) {
+                self.exit_fullscreen();
             }
-            self.layout(false);
         }
     }
 
@@ -294,6 +286,43 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 }
                 let mut vk = 0u32;
                 args.VirtualKey(&mut vk)?;
+                let bare = !pressed(VK_CONTROL) && !pressed(VK_SHIFT) && !pressed(VK_MENU);
+                // Fullscreen escape hatches. When the fullscreen tab was closed or we
+                // switched away, the page on screen has no fullscreenElement, so neither
+                // WebView2 nor the page would ever leave fullscreen — trap. F11 always
+                // exits; Escape exits only when the page itself is NOT in DOM fullscreen
+                // (when it is, WebView2/page handle Escape normally).
+                if bare && vk == 0x7A {
+                    let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                    args.PhysicalKeyStatus(&mut status)?;
+                    if !status.WasKeyDown.as_bool() {
+                        defer(|h| {
+                            if h.fullscreen.is_some() {
+                                h.exit_fullscreen();
+                            }
+                        });
+                    }
+                } else if bare && vk == 0x1B {
+                    let dom_fs = ctl
+                        .as_ref()
+                        .and_then(|c| c.CoreWebView2().ok())
+                        .and_then(|core| {
+                            let mut on = BOOL(0);
+                            core.ContainsFullScreenElement(&mut on).ok().map(|_| on.as_bool())
+                        })
+                        .unwrap_or(false);
+                    if !dom_fs {
+                        let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                        args.PhysicalKeyStatus(&mut status)?;
+                        if !status.WasKeyDown.as_bool() {
+                            defer(|h| {
+                                if h.fullscreen.is_some() {
+                                    h.exit_fullscreen();
+                                }
+                            });
+                        }
+                    }
+                }
                 let Some(action) = crate::shortcuts::shortcut(vk, pressed(VK_CONTROL), pressed(VK_SHIFT), pressed(VK_MENU)) else {
                     return Ok(());
                 };

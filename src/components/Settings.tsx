@@ -332,7 +332,27 @@ function ProfilesSection() {
     openMenu(e, items);
   };
 
+  const extPref = () => (state.settings.externalLinkProfile || "current").trim() || "current";
+  const extIsCurrent = () => {
+    const p = extPref();
+    return p === "current" || (p !== "personal" && !profiles().some((x) => x.id === p));
+  };
+  const extProfileLabel = () => {
+    const p = extPref();
+    if (p === "personal") return "Personal";
+    return profiles().find((x) => x.id === p)?.name ?? "Personal";
+  };
+  const pickExternalProfile = (e: MouseEvent) => {
+    const cur = extPref();
+    const items: MenuItem[] = [
+      { label: "Personal", checked: cur === "personal", onSelect: () => set({ externalLinkProfile: "personal" }) },
+      ...profiles().map((pr) => ({ label: pr.name, checked: cur === pr.id, onSelect: () => set({ externalLinkProfile: pr.id }) })),
+    ];
+    openMenu(e, items);
+  };
+
   return (
+    <>
     <Group
       title="Profiles"
       note="Each profile has its own logins, cookies, Essentials, saved passwords and extensions."
@@ -415,6 +435,39 @@ function ProfilesSection() {
         </span>
       </Row>
     </Group>
+    <Group title="Links from other apps">
+      <Row
+        label="Open external links in"
+        desc={
+          extIsCurrent()
+            ? "Links from other apps open in whichever profile you're currently using."
+            : "Links from other apps always open in the profile chosen below."
+        }
+      >
+        <Segmented
+          value={extIsCurrent() ? "current" : "specific"}
+          options={[
+            { value: "current", label: "Current profile" },
+            { value: "specific", label: "Specific profile" },
+          ]}
+          onChange={(v) => set({ externalLinkProfile: v === "current" ? "current" : "personal" })}
+        />
+      </Row>
+      <Row
+        label="Default profile"
+        desc={
+          extIsCurrent()
+            ? "Switch to Specific profile above to choose one."
+            : "Mirage switches to a Space in this profile when another app opens a link."
+        }
+        disabled={extIsCurrent()}
+      >
+        <Button disabled={extIsCurrent()} onClick={pickExternalProfile}>
+          {extProfileLabel()} ▾
+        </Button>
+      </Row>
+    </Group>
+    </>
   );
 }
 

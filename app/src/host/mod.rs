@@ -216,6 +216,10 @@ impl Regions {
 }
 
 pub struct Fullscreen {
+    /// The tab whose page requested DOM fullscreen, when known. Any action that
+    /// leaves or removes it exits window fullscreen — otherwise the user would be
+    /// trapped with no chrome UI and no working Escape.
+    pub tab: Option<TabId>,
     pub placement: WINDOWPLACEMENT,
     pub style: i32,
 }
@@ -597,6 +601,14 @@ impl Host {
         );
         let fx = self.state.reduce(action);
         self.dismiss_autofill();
+        // Fullscreen trap guard: switching/closing/opening tabs while in fullscreen
+        // must leave fullscreen first (the incoming page has no fullscreenElement,
+        // so Escape would do nothing and the chrome UI would stay hidden).
+        if let Some(fs_tab) = self.fullscreen.as_ref().and_then(|f| f.tab) {
+            if self.state.active() != Some(fs_tab) || self.state.tab(fs_tab).is_none() {
+                self.exit_fullscreen();
+            }
+        }
         let (ui, rest): (Vec<_>, Vec<_>) = fx.into_iter().partition(|e| matches!(e, Effect::Ui(..)));
         self.apply_all(rest);
         self.emit_state();
