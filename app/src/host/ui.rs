@@ -146,9 +146,15 @@ impl Host {
                     overlays: rects(&msg["overlays"]),
                     modal,
                     keep_peek: msg["keepPeek"].as_bool().unwrap_or(false),
+                    toast: msg["toast"].as_bool().unwrap_or(false),
                 };
+                // Fullscreen hides the chrome layer only while nothing in it needs input.
+                self.sync_ui_layer_opacity();
                 if modal && !was_modal {
                     self.focus(Target::Ui);
+                    self.refresh_hover();
+                } else if !modal && was_modal {
+                    self.refresh_hover();
                 }
             }
             Some("window") => {

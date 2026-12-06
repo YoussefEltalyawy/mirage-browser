@@ -204,6 +204,15 @@ pub struct Regions {
     pub modal: bool,
     /// True when an input/menu inside the peeking sidebar wants peek to stay open.
     pub keep_peek: bool,
+    /// A toast is on screen (its button must stay clickable in fullscreen).
+    pub toast: bool,
+}
+
+impl Regions {
+    /// Anything in the chrome UI that must stay visible/clickable over a fullscreen page.
+    pub fn needs_fullscreen_ui(&self) -> bool {
+        self.modal || !self.overlays.is_empty() || self.toast
+    }
 }
 
 pub struct Fullscreen {
@@ -519,6 +528,19 @@ impl Host {
     pub fn emit_window(&self) {
         let maximized = unsafe { IsZoomed(self.hwnd).as_bool() };
         self.send(json!({ "kind": "window", "maximized": maximized, "fullscreen": self.fullscreen.is_some() }));
+    }
+
+    /// In fullscreen the chrome UI layer is transparent to the eye AND mostly to input —
+    /// except when a modal (region picker, command bar), an overlay (toast button) or a
+    /// toast is up: then the UI must composite over the page.
+    pub fn sync_ui_layer_opacity(&self) {
+        let hidden = self.fullscreen.is_some() && !self.regions.needs_fullscreen_ui();
+        unsafe {
+            if let Ok(v3) = self.ui_layer.cast::<IDCompositionVisual3>() {
+                let _ = v3.SetOpacity2(if hidden { 0.0 } else { 1.0 });
+            }
+        }
+        self.commit();
     }
 
     // ---------- actions & effects ----------

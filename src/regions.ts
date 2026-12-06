@@ -31,6 +31,7 @@ function report() {
     overlays: [...document.querySelectorAll("[data-overlay]")].filter(visible).map(rect).filter((r) => r[2] > 0 && r[3] > 0),
     modal: modal(),
     keepPeek: !!document.querySelector(".menu") || focusedInSidebar,
+    toast: !!document.querySelector(".toast"),
   };
   const json = JSON.stringify(msg);
   if (json !== last) {

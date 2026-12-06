@@ -9,8 +9,6 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::Win32::Graphics::DirectComposition::IDCompositionVisual3;
-use windows::core::Interface;
 
 use super::input::WM_MOUSELEAVE;
 use super::{drain, run_posted, with_host, Fullscreen, Host, WM_APP_DRAIN, WM_APP_RUN};
@@ -270,8 +268,9 @@ impl Host {
             SetWindowLongW(self.hwnd, GWL_STYLE, style & !((WS_OVERLAPPEDWINDOW.0 | WS_MAXIMIZE.0) as i32) | WS_POPUP.0 as i32);
             let r = mi.rcMonitor;
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
-            if let Ok(v3) = self.ui_layer.cast::<IDCompositionVisual3>() { let _ = v3.SetOpacity2(0.0); }
         }
+        self.set_peek(false);
+        self.sync_ui_layer_opacity();
         self.on_resize();
     }
 
@@ -282,8 +281,8 @@ impl Host {
             SetWindowLongW(self.hwnd, GWL_STYLE, fs.style & !(WS_MAXIMIZE.0 as i32));
             let _ = SetWindowPlacement(self.hwnd, &fs.placement);
             let _ = SetWindowPos(self.hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
-            if let Ok(v3) = self.ui_layer.cast::<IDCompositionVisual3>() { let _ = v3.SetOpacity2(1.0); }
         }
+        self.sync_ui_layer_opacity();
         // Tell the page it left fullscreen (e.g. the user pressed Esc in our UI or switched tabs).
         if let Some(v) = self.state.active().and_then(|id| self.views.get(&id)) {
             unsafe {

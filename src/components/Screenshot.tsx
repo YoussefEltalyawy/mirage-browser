@@ -1,6 +1,6 @@
 import { createSignal, onCleanup, Show } from "solid-js";
 import { act, on, send } from "../ipc";
-import { activeTab, regionPicking, setRegionPicking } from "../store";
+import { activeTab, fullscreen, regionPicking, setRegionPicking } from "../store";
 import { hideToast, showToast, toast } from "../toast";
 import { realTabUrl } from "./Omnibox";
 
@@ -19,6 +19,12 @@ export function RegionPicker() {
     setEnd(null);
     act({ type: "focusContent" });
   };
+  const captureVisible = () => {
+    setRegionPicking(false);
+    setStart(null);
+    setEnd(null);
+    act({ type: "screenshot", mode: "visible" });
+  };
   const onKey = (e: KeyboardEvent) => regionPicking() && e.key === "Escape" && cancel();
   window.addEventListener("keydown", onKey);
   onCleanup(() => window.removeEventListener("keydown", onKey));
@@ -27,13 +33,21 @@ export function RegionPicker() {
     <Show when={regionPicking()}>
       <div
         class="region-picker"
+        onContextMenu={(e) => e.preventDefault()}
+        onPointerCancel={cancel}
         onPointerDown={(e) => {
+          if (e.button === 2) {
+            cancel();
+            return;
+          }
+          if (e.button !== 0) return;
           (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
           setStart([e.clientX, e.clientY]);
           setEnd([e.clientX, e.clientY]);
         }}
         onPointerMove={(e) => start() && setEnd([e.clientX, e.clientY])}
         onPointerUp={() => {
+          if (!start()) return;
           const r = rect();
           setRegionPicking(false);
           setStart(null);
@@ -42,10 +56,23 @@ export function RegionPicker() {
           else act({ type: "focusContent" });
         }}
       >
-        <Show when={rect()} fallback={<div class="region-hint">Drag to capture an area · Esc to cancel</div>}>
+        <Show
+          when={rect()}
+          fallback={
+            <div class="region-hint" onPointerDown={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()}>
+              <span>Drag to capture an area</span>
+              <button type="button" class="region-hint-btn" onClick={captureVisible}>
+                {fullscreen() ? "Capture screen" : "Visible page"}
+              </button>
+              <span class="region-hint-esc">Esc</span>
+            </div>
+          }
+        >
           {(r) => (
             <div class="region-box" style={{ left: `${r()[0]}px`, top: `${r()[1]}px`, width: `${r()[2]}px`, height: `${r()[3]}px` }}>
-              <span class="region-size">{Math.round(r()[2] * devicePixelRatio)} × {Math.round(r()[3] * devicePixelRatio)}</span>
+              <span class="region-size" classList={{ inside: r()[1] + r()[3] > window.innerHeight - 32 }}>
+                {Math.round(r()[2] * devicePixelRatio)} × {Math.round(r()[3] * devicePixelRatio)}
+              </span>
             </div>
           )}
         </Show>

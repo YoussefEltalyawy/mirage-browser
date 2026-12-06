@@ -87,7 +87,7 @@ export default function App() {
         class="content"
         classList={{ live: (!!activeTab() && !isInternalTab()) || (activeSplit() != null && splitHasWebview()) }}
       >
-        <Show when={activeSplit()}>
+        <Show when={activeSplit() && !fullscreen()}>
           <SplitView />
         </Show>
         <Show when={!activeSplit() && isSettingsTab()}>
@@ -112,10 +112,10 @@ export default function App() {
       <div class="sidebar-wrap" data-overlay={peeking() ? "" : undefined}>
         <Sidebar />
       </div>
-      <Show when={collapsed() && !peek()}>
+      <Show when={collapsed() && !peek() && !fullscreen()}>
         <div class="drag-top" data-drag />
       </Show>
-      <Show when={hoverLink() && activeTab() && !commandOpen() && !isInternalTab()}>
+      <Show when={hoverLink() && activeTab() && !commandOpen() && !isInternalTab() && !fullscreen()}>
         <div class="link-pill">{hoverLink()}</div>
       </Show>
       <Show when={popupRect()}>

@@ -16,8 +16,36 @@ use windows::Win32::System::Memory::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-use super::{defer, tabs::read_stream, Host};
+use super::{defer, tabs::read_stream, Host, Target};
 use crate::state::{Action, TabId};
+
+/// Converts a window-space region (logical px) to a capture crop rect in the
+/// view's physical pixels. The view rect is subtracted because CapturePreview
+/// captures the whole webview — in fullscreen that IS the window, but normally
+/// the view is offset by the sidebar. Fully border-collapsed picks collapse to 1 px.
+fn region_to_crop(region: [f64; 4], scale: f64, view_rect: RECT) -> WICRect {
+    let [x, y, w, h] = region;
+    let s = scale;
+    let left = ((x * s).round() as i32 - view_rect.left).max(0);
+    let top = ((y * s).round() as i32 - view_rect.top).max(0);
+    let right = (((x + w) * s).round() as i32 - view_rect.left).max(left + 1);
+    let bottom = (((y + h) * s).round() as i32 - view_rect.top).max(top + 1);
+    WICRect { X: left, Y: top, Width: right - left, Height: bottom - top }
+}
+
+/// Keeps a crop inside the captured bitmap: position clamps first (a pick fully
+/// past the right/bottom edge must still yield a valid 1-px strip at the edge),
+/// then the size is clamped to what's left of the bitmap.
+fn clamp_crop(r: WICRect, w: u32, h: u32) -> WICRect {
+    let x = r.X.clamp(0, (w as i32 - 1).max(0));
+    let y = r.Y.clamp(0, (h as i32 - 1).max(0));
+    WICRect {
+        X: x,
+        Y: y,
+        Width: r.Width.clamp(1, (w as i32 - x).max(1)),
+        Height: r.Height.clamp(1, (h as i32 - y).max(1)),
+    }
+}
 
 const MAX_PNG: usize = 256 * 1024 * 1024;
 /// Chromium can't capture taller than this in one image.
@@ -100,16 +128,16 @@ impl Host {
     pub fn screenshot(&mut self, id: TabId, mode: &str, region: Option<[f64; 4]>) {
         let Some(v) = self.views.get(&id) else { return };
         // Region: convert the window-space selection to page-local physical pixels.
-        let crop = region.map(|[x, y, w, h]| {
-            let s = self.scale;
-            WICRect { X: ((x * s) as i32 - v.rect.left).max(0), Y: ((y * s) as i32 - v.rect.top).max(0), Width: (w * s) as i32, Height: (h * s) as i32 }
-        });
+        let crop = region.map(|r| region_to_crop(r, self.scale, v.rect));
         let core = v.core.clone();
         if mode == "full" {
             full_page(core);
         } else {
             visible(core, crop);
         }
+        // The picker had taken UI focus; hand the keyboard back to the page so
+        // Space/arrows/Esc/F keep working in e.g. fullscreen video.
+        self.focus(Target::Tab(id));
     }
 
     fn screenshot_done(&mut self, result: Result<Vec<u8>, String>) {
@@ -317,7 +345,7 @@ mod wic {
         unsafe {
             let (mut w, mut h) = (0u32, 0u32);
             src.GetSize(&mut w, &mut h).map_err(|e| e.to_string())?;
-            let r = WICRect { X: r.X.min(w as i32 - 1), Y: r.Y.min(h as i32 - 1), Width: r.Width.min(w as i32 - r.X).max(1), Height: r.Height.min(h as i32 - r.Y).max(1) };
+            let r = super::clamp_crop(r, w, h);
             let clip = f.CreateBitmapClipper().map_err(|e| e.to_string())?;
             clip.Initialize(&src, &r).map_err(|e| e.to_string())?;
             encode(&f, &clip.cast().map_err(|e| e.to_string())?)
@@ -348,5 +376,68 @@ mod wic {
             src.CopyPixels(std::ptr::null(), w * 4, &mut buf).map_err(|e| e.to_string())?;
             Ok((buf, w, h))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(l: i32, t: i32, r: i32, b: i32) -> RECT {
+        RECT { left: l, top: t, right: r, bottom: b }
+    }
+
+    #[test]
+    fn crop_fullscreen_1x() {
+        // Fullscreen: the view covers the whole window at offset 0.
+        let c = region_to_crop([100.0, 50.0, 200.0, 120.0], 1.0, rect(0, 0, 1920, 1080));
+        assert_eq!((c.X, c.Y, c.Width, c.Height), (100, 50, 200, 120));
+    }
+
+    #[test]
+    fn crop_fullscreen_1_5x_dpi() {
+        let c = region_to_crop([100.0, 50.0, 200.0, 120.0], 1.5, rect(0, 0, 2880, 1620));
+        assert_eq!((c.X, c.Y, c.Width, c.Height), (150, 75, 300, 180));
+    }
+
+    #[test]
+    fn crop_normal_view_offset() {
+        // Framed window: the webview starts after the sidebar (offset 300,40 physical).
+        let c = region_to_crop([400.0, 100.0, 100.0, 80.0], 1.0, rect(300, 40, 1900, 1060));
+        assert_eq!((c.X, c.Y, c.Width, c.Height), (100, 60, 100, 80));
+    }
+
+    #[test]
+    fn crop_drag_overhang_left_top() {
+        // Drag started outside the view (over the sidebar) — the start clamps to 0
+        // and the size shrinks to what remains inside the view.
+        let c = region_to_crop([100.0, 10.0, 400.0, 100.0], 1.0, rect(300, 40, 1900, 1060));
+        assert_eq!((c.X, c.Y, c.Width, c.Height), (0, 0, 200, 70));
+    }
+
+    #[test]
+    fn crop_zero_size_becomes_one_px() {
+        let c = region_to_crop([500.0, 500.0, 0.0, 0.0], 1.0, rect(0, 0, 1920, 1080));
+        assert_eq!((c.Width, c.Height), (1, 1));
+    }
+
+    #[test]
+    fn clamp_in_bounds() {
+        let c = clamp_crop(WICRect { X: 10, Y: 10, Width: 100, Height: 100 }, 200, 200);
+        assert_eq!((c.X, c.Y, c.Width, c.Height), (10, 10, 100, 100));
+    }
+
+    #[test]
+    fn clamp_past_right_bottom() {
+        let c = clamp_crop(WICRect { X: 150, Y: 150, Width: 200, Height: 200 }, 200, 200);
+        assert_eq!((c.X, c.Y, c.Width, c.Height), (150, 150, 50, 50));
+    }
+
+    #[test]
+    fn clamp_x_at_or_past_width() {
+        // Position clamps before size: a pick entirely off the right edge still
+        // yields a valid 1-px strip at the last column instead of a negative width.
+        let c = clamp_crop(WICRect { X: 500, Y: 0, Width: 100, Height: 100 }, 200, 200);
+        assert_eq!((c.X, c.Y, c.Width, c.Height), (199, 0, 1, 100));
     }
 }
