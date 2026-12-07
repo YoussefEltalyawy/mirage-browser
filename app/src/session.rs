@@ -114,12 +114,6 @@ impl Writer {
         Self { tx: Some(tx), path }
     }
 
-    /// A writer that never writes: secondary windows share the session file
-    /// with the primary, which alone owns it.
-    pub fn noop() -> Self {
-        Self { tx: None, path: PathBuf::new() }
-    }
-
     /// Debounced save.
     pub fn save(&self, state: &State) {
         if let (Some(tx), Ok(bytes)) = (&self.tx, serde_json::to_vec(state)) {
