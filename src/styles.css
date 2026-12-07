@@ -2241,6 +2241,17 @@ kbd {
   box-shadow: inset 0 0 0 1.5px hsl(var(--h) 60% 45% / 0.8);
 }
 
+.space-dot.other-window::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--fg-3);
+}
+
 /* Edge glow while an agent controls the current Space: an inner glow that hugs
    the page frame's edges (strongest at the border, gone well before centre)
    plus a dot texture masked to the same rim. Lives inside .content so it is

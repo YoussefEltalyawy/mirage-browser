@@ -29,11 +29,12 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::core::Interface;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectComposition::*;
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ext::Extensions;
 use crate::session::Writer;
-use crate::state::{Action, Effect, Nav, State, TabId, WindowId, ZoomStep, INSET, RADIUS, SPLIT_GAP, TOPBAR};
+use crate::state::{Action, Effect, Nav, Placement, State, TabId, WindowId, ZoomStep, INSET, RADIUS, SPLIT_GAP, TOPBAR};
 use view::View;
 
 pub const WM_APP_DRAIN: u32 = WM_APP + 1;
@@ -527,13 +528,18 @@ impl Host {
 
     /// Repositions the views owned by one window.
     pub fn layout(&mut self, w: WindowId, animate: bool) {
+        let visible = self.state.visible_tabs_in(self.state.space_of(w));
+        for id in &visible {
+            if self.views.get(id).is_some_and(|view| view.win != w) {
+                self.move_view(*id, w);
+            }
+        }
         let radius = self.radius(w);
         let client = self.win(w).expect("window exists").client;
         if let Some(ui) = self.win_mut(w).and_then(|win| win.ui.as_mut()) {
             ui.set_rect(RECT { left: 0, top: 0, right: client.0, bottom: client.1 }, 0.0);
         }
-        let visible = self.state.visible_tabs_in(self.state.space_of(w));
-        let ids: Vec<_> = self.views.keys().copied().filter(|id| self.win_of_tab(*id) == w).collect();
+        let ids: Vec<_> = self.views.iter().filter_map(|(id, view)| (view.win == w).then_some(*id)).collect();
         let rects: std::collections::HashMap<TabId, RECT> = ids.iter().map(|id| (*id, self.tab_rect(w, *id))).collect();
         let mut settle = Vec::new();
         for id in ids {
@@ -570,6 +576,29 @@ impl Host {
             if let Some(popup) = win.popup.as_mut() {
                 popup.clamp(win.scale, win.client);
             }
+        }
+        self.commit();
+    }
+
+    fn move_view(&mut self, tab: TabId, to: WindowId) {
+        let Some(from) = self.views.get(&tab).map(|view| view.win) else { return };
+        if from == to {
+            return;
+        }
+        let Some(from_layer) = self.win(from).map(|win| win.tabs_layer.clone()) else { return };
+        let Some((to_hwnd, to_layer)) = self.win(to).map(|win| (win.hwnd, win.tabs_layer.clone())) else { return };
+        let rect = self.tab_rect(to, tab);
+        let radius = self.radius(to);
+        if let Some(view) = self.views.get_mut(&tab) {
+            unsafe {
+                let _ = view.ctl.SetParentWindow(to_hwnd);
+                let _ = from_layer.RemoveVisual(&view.visual);
+                if !view.is_gpu_hidden() {
+                    let _ = to_layer.AddVisual(&view.visual, false, None);
+                }
+            }
+            view.win = to;
+            view.set_rect(rect, radius);
         }
         self.commit();
     }
@@ -621,6 +650,7 @@ impl Host {
                 "settings": s.settings,
                 "profiles": s.profiles,
                 "splits": s.splits,
+                "otherWindowSpaces": s.spaces_shown_elsewhere(w),
                 "windowId": w,
                 "focused": w == s.focused_window,
             }}));
@@ -801,6 +831,7 @@ impl Host {
             }
             Effect::Show(id) => {
                 let w = self.win_of_tab(id);
+                self.move_view(id, w);
                 let rect = self.tab_rect(w, id);
                 let radius = self.radius(w);
                 let tabs_layer = self.win(w).expect("tab window exists").tabs_layer.clone();
@@ -818,7 +849,6 @@ impl Host {
                 self.sample_theme_color(id);
             }
             Effect::Hide(id) => {
-                let w = self.win_of_tab(id);
                 let bg = self.bg_render(id);
                 if let Some(v) = self.views.get(&id) {
                     if !bg {
@@ -827,14 +857,17 @@ impl Host {
                 }
                 // Let the incoming page fade in over this one before hiding it.
                 let hide = move |h: &mut Host| {
-                    if !h.state.is_visible_anywhere(id)
-                        || h.win(w).is_some_and(|win| win.fullscreen.is_some() && h.state.active_in(h.state.space_of(w)) != Some(id))
+                    let owner = h.views.get(&id).map(|view| view.win);
+                    let fullscreen_hidden = owner.and_then(|w| h.win(w)).is_some_and(|win| {
+                        win.fullscreen.is_some() && h.state.active_in(h.state.space_of(win.id)) != Some(id)
+                    });
+                    if !h.state.is_visible_anywhere(id) || fullscreen_hidden
                     {
                         // Cache a thumbnail while the surface is still renderable:
                         // once set_visible(false) lands, CapturePreview goes blank.
                         h.capture_thumb(id);
                         let bg = h.bg_render(id);
-                        let layer = h.win(w).map(|win| win.tabs_layer.clone());
+                        let layer = owner.and_then(|w| h.win(w).map(|win| win.tabs_layer.clone()));
                         if let (Some(v), Some(layer)) = (h.views.get_mut(&id), layer) {
                             if bg {
                                 v.set_gpu_hidden(&layer, true);
@@ -863,8 +896,7 @@ impl Host {
                         let _ = deferral.Complete();
                     }
                 }
-                let w = self.win_of_tab(id);
-                let tabs_layer = self.win(w).map(|win| win.tabs_layer.clone());
+                let tabs_layer = self.views.get(&id).and_then(|view| self.win(view.win).map(|win| win.tabs_layer.clone()));
                 if let Some(v) = self.views.remove(&id) {
                     if let Some(layer) = tabs_layer {
                         v.close(&layer);
@@ -974,7 +1006,11 @@ impl Host {
                     }
                 }
             }
-            Effect::Focus(id) => self.focus(self.win_of_tab(id), Target::Tab(id)),
+            Effect::Focus(id) => {
+                let w = self.win_of_tab(id);
+                self.move_view(id, w);
+                self.focus(w, Target::Tab(id));
+            }
             Effect::FocusUi => self.focus(self.state.focused_window, Target::Ui),
             Effect::Suspend(id) => {
                 if let Some(v) = self.views.get(&id) {
@@ -1038,15 +1074,21 @@ impl Host {
                 }
             }
             Effect::Screenshot(id, mode) => {
-                let w = self.win_of_tab(id);
+                let w = self.views.get(&id).map(|view| view.win).unwrap_or_else(|| self.win_of_tab(id));
                 self.screenshot(w, id, &mode, None);
             }
-            Effect::NewWindow => {
-                self.spawn_window(None, false);
+            Effect::OpenWindow(w) => self.open_window(w),
+            Effect::FocusWindow(w) => {
+                if let Some(hwnd) = self.win(w).map(|win| win.hwnd) {
+                    unsafe {
+                        if IsIconic(hwnd).as_bool() {
+                            let _ = ShowWindow(hwnd, SW_RESTORE);
+                        }
+                        let _ = SetForegroundWindow(hwnd);
+                    }
+                }
             }
-            Effect::OpenWindow(_) | Effect::FocusWindow(_) => {
-                // Wired in stage 3.
-            }
+            Effect::Quit => self.quit(),
             Effect::Ui(name) => {
                 let w = self.state.focused_window;
                 if name == "focus-omnibox" && self.state.sidebar_collapsed_of(w) && !self.state.settings.nav_in_page {
@@ -1124,94 +1166,45 @@ impl Host {
         self.state.active_in(self.state.space_of(w)).filter(|id| self.views.get(id).is_some_and(|v| v.visible))
     }
 
-    /// Spawns another Mirage window. With `tab` set, carries that tab's profile/space hues.
-    pub fn spawn_window(&self, tab: Option<TabId>, at_cursor: bool) -> Option<std::process::Child> {
-        let exe = std::env::current_exe().ok()?;
-        let mut cmd = std::process::Command::new(exe);
-        cmd.arg("--new-window");
-        if let Some(id) = tab {
-            if let Some(t) = self.state.tab(id) {
-                if let Some(space) = self.state.space(t.space) {
-                    cmd.arg("--hue").arg(space.hue.to_string());
-                    cmd.arg("--space-name").arg(&space.name);
-                    if let Some(p) = self.state.tab_profile(t) {
-                        if !crate::state::is_agent_profile(&Some(p.clone())) && !p.is_empty() {
-                            cmd.arg("--profile").arg(p);
-                        }
-                    }
-                }
-            }
-        } else if let Some(space) = self.state.space(self.state.space_of(self.state.focused_window)) {
-            if !space.is_agent() {
-                cmd.arg("--hue").arg(space.hue.to_string());
-                cmd.arg("--space-name").arg(&space.name);
-                if let Some(p) = &space.profile {
-                    if !crate::state::is_agent_profile(&space.profile) {
-                        cmd.arg("--profile").arg(p);
-                    }
-                }
-            }
-        }
-        unsafe {
-            let mut rc = RECT::default();
-            let _ = GetWindowRect(self.focused().hwnd, &mut rc);
-            cmd.arg("--size").arg(format!("{},{}", rc.right - rc.left, rc.bottom - rc.top));
-            if at_cursor {
-                let mut pt = POINT::default();
-                let _ = GetCursorPos(&mut pt);
-                cmd.arg("--pos").arg(format!("{},{}", pt.x, pt.y));
-            }
-        }
-        cmd.spawn().ok()
-    }
-
-    /// Detaches a tab into its own window: spawns a secondary at the cursor and
-    /// removes the tab here without recording it as closed.
+    /// Moves a tab into a new window, preserving its live WebView.
     pub fn tear_off_tab(&mut self, id: TabId, at_cursor: bool) {
         let Some(t) = self.state.tab(id) else { return };
         if t.url == "mirage://split" {
             return;
         }
-        let url = t.url.clone();
-        let exe = match std::env::current_exe() {
-            Ok(e) => e,
-            Err(_) => return,
-        };
-        let mut cmd = std::process::Command::new(exe);
-        cmd.arg("--new-window");
-        if let Some(t) = self.state.tab(id) {
-            if let Some(space) = self.state.space(t.space) {
-                cmd.arg("--hue").arg(space.hue.to_string());
-                cmd.arg("--space-name").arg(&space.name);
-                if let Some(p) = self.state.tab_profile(t) {
-                    if !crate::state::is_agent_profile(&Some(p.clone())) && !p.is_empty() {
-                        cmd.arg("--profile").arg(p);
-                    }
-                }
-            }
-        }
+        let source = self.win(self.win_of_tab(id)).map(|win| win.hwnd);
+        let Some(source) = source else { return };
+        let mut placement = None;
         unsafe {
             let mut rc = RECT::default();
-            let _ = GetWindowRect(self.win(self.win_of_tab(id)).expect("tab window exists").hwnd, &mut rc);
-            cmd.arg("--size").arg(format!("{},{}", rc.right - rc.left, rc.bottom - rc.top));
+            if GetWindowRect(source, &mut rc).is_err() {
+                return;
+            }
             if at_cursor {
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
-                cmd.arg("--pos").arg(format!("{},{}", pt.x, pt.y));
+                let width = rc.right - rc.left;
+                let height = rc.bottom - rc.top;
+                let monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+                let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                    let work = info.rcWork;
+                    let mut x = pt.x - width / 2;
+                    let mut y = pt.y - 20;
+                    x = x.max(work.left).min((work.right - width).max(work.left));
+                    y = y.max(work.top).min((work.bottom - height).max(work.top));
+                    placement = Some(Placement { x, y, w: width, h: height, maximized: false });
+                }
             }
         }
-        cmd.arg(&url);
-        if cmd.spawn().is_ok() {
-            self.dispatch(Action::DetachTab { id });
-        }
+        self.dispatch(Action::MoveTabToNewWindow { id, placement });
     }
 
     pub fn shutdown(&mut self) {
         self.writer.flush(&self.state);
         let views = std::mem::take(&mut self.views);
-        for (id, v) in views {
-            let w = self.win_of_tab(id);
-            if let Some(win) = self.win(w) {
+        for (_, v) in views {
+            if let Some(win) = self.win(v.win) {
                 v.close(&win.tabs_layer);
             }
         }

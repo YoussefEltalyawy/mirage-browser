@@ -94,28 +94,28 @@ fn instance_key() -> String {
     session::data_dir().display().to_string().replace(['\\', ':'], "/")
 }
 
-fn pump_title(secondary: bool) -> HSTRING {
-    let title = format!("MiragePump-{}", instance_key());
-    if secondary {
-        HSTRING::from(format!("{title}-secondary-{}", std::process::id()))
-    } else {
-        HSTRING::from(title)
-    }
+fn pump_title() -> HSTRING {
+    HSTRING::from(format!("MiragePump-{}", instance_key()))
 }
 
 /// Result of the single-instance mutex check.
 enum Instance {
     /// First process: owns the session file.
     Primary,
-    /// The user opened a link from another app: forward and exit.
+    /// This process forwarded its arguments to the existing instance and exits.
     Forward,
-    /// Explicit `--new-window` (or plain re-launch): a secondary window that
-    /// shares the session read-only and never writes it.
-    Secondary,
 }
 
-/// One primary process per data dir. Link launches forward their URLs to it;
-/// explicit new-window launches become secondary windows.
+fn forward_payload(opts: &LaunchOpts) -> String {
+    let mut args = Vec::new();
+    if opts.new_window || opts.urls.is_empty() {
+        args.push(host::window::OPEN_NEW_WINDOW_TOKEN.to_string());
+    }
+    args.extend(opts.urls.iter().cloned());
+    args.join("\u{1f}")
+}
+
+/// One process per data dir. All later launches are forwarded to its pump.
 fn instance_kind(opts: &LaunchOpts) -> Instance {
     unsafe {
         let key = instance_key();
@@ -125,62 +125,25 @@ fn instance_kind(opts: &LaunchOpts) -> Instance {
             std::mem::forget(mutex);
             return Instance::Primary;
         }
-        if !opts.new_window && !opts.urls.is_empty() {
-            let title = HSTRING::from(format!("MiragePump-{key}"));
+        let title = HSTRING::from(format!("MiragePump-{key}"));
+        let mut pump = None;
+        for _ in 0..100 {
             if let Ok(hwnd) = FindWindowExW(Some(HWND_MESSAGE), None, w!("MiragePump"), &title) {
-                let data = opts.urls.join("\u{1f}");
-                let cds = COPYDATASTRUCT { dwData: host::window::COPYDATA_OPEN, cbData: data.len() as u32, lpData: data.as_ptr() as _ };
-                let _ = SendMessageW(hwnd, WM_COPYDATA, None, Some(LPARAM(&cds as *const _ as isize)));
-                return Instance::Forward;
+                pump = Some(hwnd);
+                break;
             }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        Instance::Secondary
-    }
-}
-
-/// Session state for a secondary window: settings, profiles and essentials
-/// carry over read-only; one fresh space per the launch flags.
-fn secondary_state(base: state::State, opts: &LaunchOpts) -> state::State {
-    use crate::state::*;
-    let cur = base.spaces.iter().find(|s| s.id == base.current_space);
-    // An explicit --profile (valid user profile) wins. Without one: a plain relaunch
-    // (no --space-name either) inherits the current space's profile so a "Work" space
-    // doesn't open on Personal cookies; an explicit --space-name without --profile
-    // deliberately means Personal.
-    let profile = match opts.profile.clone().filter(|p| base.profiles.iter().any(|up| &up.id == p)) {
-        Some(p) => Some(p),
-        None if opts.space_name.is_none() => cur.filter(|s| !s.is_agent()).and_then(|s| s.profile.clone()),
-        None => None,
-    };
-    let space = Space {
-        id: 1,
-        name: opts
-            .space_name
-            .clone()
-            .or_else(|| cur.map(|s| s.name.clone()))
-            .unwrap_or_else(|| "Personal".into()),
-        hue: opts.hue.or_else(|| cur.map(|s| s.hue)).unwrap_or(262),
-        active: None,
-        profile,
-        agent: None,
-    };
-    let tabs: Vec<Tab> = base.tabs.iter().filter(|t| t.essential).cloned().collect();
-    let max_id = tabs.iter().map(|t| t.id).max().unwrap_or(0);
-    let mut next_id = base.next_id.max(max_id + 1);
-    let window_id = next_id;
-    next_id += 1;
-    State {
-        spaces: vec![space],
-        current_space: 1,
-        windows: vec![WindowState { id: window_id, space: 1, sidebar_collapsed: false, placement: None }],
-        focused_window: window_id,
-        tabs,
-        next_id,
-        sidebar_collapsed: false,
-        closed: vec![],
-        settings: base.settings,
-        profiles: base.profiles,
-        splits: vec![],
+        let Some(hwnd) = pump else {
+            fatal("Could not find the running Mirage message pump.");
+            return Instance::Forward;
+        };
+        let data = forward_payload(opts);
+        let cds = COPYDATASTRUCT { dwData: host::window::COPYDATA_OPEN, cbData: data.len() as u32, lpData: data.as_ptr() as _ };
+        if SendMessageW(hwnd, WM_COPYDATA, None, Some(LPARAM(&cds as *const _ as isize))).0 == 0 {
+            fatal("The running Mirage instance did not accept the launch request.");
+        }
+        Instance::Forward
     }
 }
 
@@ -221,6 +184,26 @@ mod tests {
         assert_eq!(o.pos, None);
         assert_eq!(o.hue, None);
     }
+
+    #[test]
+    fn forwarded_new_window_payload_starts_with_token() {
+        let opts = LaunchOpts { new_window: true, urls: vec!["https://example.test".into()], ..Default::default() };
+        assert_eq!(
+            forward_payload(&opts),
+            format!("{}\u{1f}https://example.test", host::window::OPEN_NEW_WINDOW_TOKEN)
+        );
+    }
+
+    #[test]
+    fn forwarded_plain_relaunch_requests_a_new_window() {
+        assert_eq!(forward_payload(&LaunchOpts::default()), host::window::OPEN_NEW_WINDOW_TOKEN);
+    }
+
+    #[test]
+    fn forwarded_url_only_launch_has_no_new_window_token() {
+        let opts = LaunchOpts { urls: vec!["https://example.test".into()], ..Default::default() };
+        assert_eq!(forward_payload(&opts), "https://example.test");
+    }
 }
 
 fn main() {
@@ -231,39 +214,34 @@ fn main() {
         if matches!(kind, Instance::Forward) {
             return;
         }
-        let secondary = matches!(kind, Instance::Secondary);
         // OLE (not just COM) for drag & drop and the clipboard.
         if OleInitialize(None).is_err() {
             fatal("Failed to initialize COM.");
         }
-        let pump_title = pump_title(secondary);
+        let pump_title = pump_title();
         if let Err(e) = host::window::create_pump(&pump_title) {
             return fatal(&format!("Failed to create the message pump: {e}"));
         }
-        let geom = host::window::WindowGeom { pos: opts.pos, size: opts.size };
         let path = session::path();
-        let state = if secondary {
-            host::recover::set_secondary(true);
-            let base = session::load(&path);
-            secondary_state(base, &opts)
-        } else {
-            session::load(&path)
-        };
-        let hwnd = match host::window::create(Some(geom), secondary, state.focused_window) {
+        let state = session::load(&path);
+        let focused = state.focused_window;
+        let placement = state.windows.iter().find(|window| window.id == focused).and_then(|window| window.placement.clone());
+        let hwnd = match host::window::create(placement.clone(), focused) {
             Ok(h) => h,
             Err(e) => return fatal(&format!("Failed to create the window: {e}")),
         };
-        let writer = if secondary { session::Writer::noop() } else { session::Writer::spawn(path) };
+        let writer = session::Writer::spawn(path);
         let mut h = match host::Host::new(hwnd, state, writer) {
             Ok(h) => h,
             Err(e) => return fatal(&format!("Failed to initialize the compositor: {e}")),
         };
-        let w = h.state.focused_window;
-        h.on_resize(w);
-        h.start();
-        if !secondary {
-            agent::start();
+        let other_windows: Vec<_> = h.state.windows.iter().map(|window| window.id).filter(|id| *id != focused).collect();
+        for id in other_windows {
+            h.open_window(id);
         }
+        h.on_resize(focused);
+        h.start();
+        agent::start();
         let initial = opts.urls.join("\u{1f}");
         host::install(h);
         host::recover::start_watchdog();
@@ -271,7 +249,9 @@ fn main() {
             host::defer(move |h| h.open_args(&initial));
         }
         // Shown at once: the Mica frame appears immediately and the chrome paints into it.
-        let _ = ShowWindow(hwnd, SW_SHOW);
+        let command = if placement.as_ref().is_some_and(|placement| placement.maximized) { SW_SHOWMAXIMIZED } else { SW_SHOW };
+        let _ = ShowWindow(hwnd, command);
+        let _ = SetForegroundWindow(hwnd);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).into() {
             let _ = TranslateMessage(&msg);
