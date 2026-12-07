@@ -30,6 +30,9 @@ enum PendingPagePromptKind {
     Permission {
         args: ICoreWebView2PermissionRequestedEventArgs,
         deferral: ICoreWebView2Deferral,
+        profile: String,
+        origin: Option<String>,
+        permission: String,
     },
 }
 
@@ -234,16 +237,40 @@ impl Host {
             return;
         }
         let origin = read_string(|p| unsafe { args.Uri(p) });
+        let profile = self.pw_key_tab(tab);
+        let origin_key = super::site_permissions::origin_key(&origin);
+        let permission_name = permission_name(permission);
+        if let Some(allow) = origin_key
+            .as_deref()
+            .and_then(|origin| self.site_permissions.get(&profile, origin, permission_name))
+        {
+            unsafe {
+                let state = if allow {
+                    COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                } else {
+                    COREWEBVIEW2_PERMISSION_STATE_DENY
+                };
+                let _ = args.SetState(state);
+                let _ = deferral.Complete();
+            }
+            return;
+        }
         let mut user_initiated = windows::core::BOOL(0);
         let _ = unsafe { args.IsUserInitiated(&mut user_initiated) };
         self.insert_page_prompt(
             tab,
-            PendingPagePromptKind::Permission { args, deferral },
+            PendingPagePromptKind::Permission {
+                args,
+                deferral,
+                profile,
+                origin: origin_key,
+                permission: permission_name.to_owned(),
+            },
             json!({
                 "kind": "permissionPrompt",
                 "tab": tab,
                 "origin": host_of(&origin),
-                "permission": permission_name(permission),
+                "permission": permission_name,
                 "userInitiated": user_initiated.as_bool(),
             }),
         );
@@ -337,10 +364,20 @@ impl Host {
         }) else {
             return;
         };
-        let (args, deferral) = match prompt.kind {
-            PendingPagePromptKind::Permission { args, deferral } => (args, deferral),
+        let (args, deferral, profile, origin, permission) = match prompt.kind {
+            PendingPagePromptKind::Permission {
+                args,
+                deferral,
+                profile,
+                origin,
+                permission,
+            } => (args, deferral, profile, origin, permission),
             _ => unreachable!(),
         };
+        if let Some(origin) = origin {
+            self.site_permissions.set(&profile, &origin, &permission, allow);
+            self.site_permissions.save();
+        }
         unsafe {
             let state = if allow {
                 COREWEBVIEW2_PERMISSION_STATE_ALLOW
@@ -370,7 +407,7 @@ impl Host {
                     let _ = deferral.Complete();
                 }
                 PendingPagePromptKind::ExternalUri { .. } => {}
-                PendingPagePromptKind::Permission { args, deferral } => {
+                PendingPagePromptKind::Permission { args, deferral, .. } => {
                     let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
                     let _ = deferral.Complete();
                 }

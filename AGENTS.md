@@ -97,6 +97,7 @@ repo under `docs/`.
     `src/components/PagePrompts.tsx`; permission choices are saved in the
     WebView2 profile. External URI schemes call `ShellExecuteW` only after the
     user chooses Open.
+  - Mirage persists site permission decisions in `<data>/site-permissions.json` because WebView2 may re-raise `PermissionRequested` with `State=DEFAULT` despite `SetSavesInProfile(true)`.
   - `mirage://cert-proceed` is honored only for a tab with a tracked certificate
     failure. Its host-and-port exception is held in memory for the current
     process only and is never persisted.

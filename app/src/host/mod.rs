@@ -12,6 +12,7 @@ pub mod input;
 pub mod passwords_host;
 pub mod pdf;
 pub mod prompts;
+pub mod site_permissions;
 pub mod screenshot;
 pub mod tabs;
 pub mod ui;
@@ -243,6 +244,7 @@ pub struct Host {
     pub tab_errors: HashMap<TabId, (String, COREWEBVIEW2_WEB_ERROR_STATUS)>,
     pub page_prompts: HashMap<u64, prompts::PendingPagePrompt>,
     pub next_page_prompt_id: u64,
+    pub site_permissions: site_permissions::SitePermissions,
     /// Certificate exceptions granted by the user, scoped to this process.
     pub cert_allow: HashSet<String>,
     /// Tab -> ms timestamp of the last DownloadStarting: a navigation that
@@ -329,6 +331,7 @@ impl Host {
                 tab_errors: HashMap::new(),
                 page_prompts: HashMap::new(),
                 next_page_prompt_id: 0,
+                site_permissions: site_permissions::SitePermissions::load(),
                 cert_allow: HashSet::new(),
                 download_nav: HashMap::new(),
                 pdf_nav: HashMap::new(),
@@ -634,6 +637,8 @@ impl Host {
         let path = crate::passwords::vault_path_for(id);
         let _ = std::fs::remove_file(path);
         self.vaults.remove(id);
+        self.site_permissions.clear_profile(id);
+        self.site_permissions.save();
         // Extensions: drop the profile's membership; delete files when unused.
         let mut removed_files = false;
         for e in self.ext.list.iter_mut() {
