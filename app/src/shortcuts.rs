@@ -13,6 +13,9 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Action> {
     if vk == 0x52 && ctrl && !shift && !alt {
         return Some(Action::Reload);
     }
+    if vk == 0x72 && !ctrl && !alt {
+        return Some(if shift { Action::FindPrev } else { Action::FindNext });
+    }
     if !ctrl || alt {
         return None;
     }
@@ -22,6 +25,13 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Action> {
         (0x54, false) => Action::NewTab { url: None },
         (0x54, true) => Action::ReopenClosed,
         (0x4B, false) => Action::CommandBar,
+        (0x46, false) => Action::Find,
+        (0x47, false) => Action::FindNext,
+        (0x47, true) => Action::FindPrev,
+        (0x50, false) => Action::Print,
+        (0xBB, _) | (0x6B, false) => Action::ZoomIn,
+        (0xBD, false) | (0x6D, false) => Action::ZoomOut,
+        (0x30, false) | (0x60, false) => Action::ZoomReset,
         (0x4C, false) => Action::FocusOmnibox,
         (0x57, false) => Action::CloseTab { id: None },
         (0x53, false) => Action::ToggleSidebar,
@@ -53,5 +63,26 @@ mod tests {
         assert!(matches!(shortcut(0x32, true, true, false), Some(Action::SwitchSpaceIndex { index: 1 })));
         assert!(shortcut(0x54, true, false, true).is_none());
         assert!(shortcut(0x54, false, false, false).is_none());
+    }
+
+    #[test]
+    fn find_and_print_chords() {
+        assert!(matches!(shortcut(0x46, true, false, false), Some(Action::Find)));
+        assert!(matches!(shortcut(0x47, true, false, false), Some(Action::FindNext)));
+        assert!(matches!(shortcut(0x47, true, true, false), Some(Action::FindPrev)));
+        assert!(matches!(shortcut(0x72, false, false, false), Some(Action::FindNext)));
+        assert!(matches!(shortcut(0x72, false, true, false), Some(Action::FindPrev)));
+        assert!(matches!(shortcut(0x50, true, false, false), Some(Action::Print)));
+    }
+
+    #[test]
+    fn zoom_chords() {
+        assert!(matches!(shortcut(0xBB, true, false, false), Some(Action::ZoomIn)));
+        assert!(matches!(shortcut(0xBB, true, true, false), Some(Action::ZoomIn)));
+        assert!(matches!(shortcut(0x6B, true, false, false), Some(Action::ZoomIn)));
+        assert!(matches!(shortcut(0xBD, true, false, false), Some(Action::ZoomOut)));
+        assert!(matches!(shortcut(0x6D, true, false, false), Some(Action::ZoomOut)));
+        assert!(matches!(shortcut(0x30, true, false, false), Some(Action::ZoomReset)));
+        assert!(matches!(shortcut(0x60, true, false, false), Some(Action::ZoomReset)));
     }
 }

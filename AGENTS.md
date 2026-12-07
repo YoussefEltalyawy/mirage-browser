@@ -112,6 +112,16 @@ repo under `docs/`.
   - Navigation-to-download: do NOT subscribe to download operation events before `deferral.Complete()` (the op wedges IN_PROGRESS); a 500 ms poll + byte-completion fold covers fast downloads.
   - `Page.handleJavaScriptDialog`, `Browser.setDownloadBehavior`,
     `Page.setDownloadBehavior` are emulated in Rust (WV2 rejects them).
+  - Runtime 131.0.2903.86 lacks `ICoreWebView2_28::Find`; Mirage always
+    intercepts Ctrl+F and falls back to `ExecuteScript` with the CSS Custom
+    Highlight API, walking visible text nodes including open shadow roots.
+    Find stops on tab switches/navigation.
+  - Mirage owns page zoom: WebView2 zoom controls are disabled, Ctrl+=/−/0 and
+    Ctrl+wheel use the discrete zoom ladder, and the transient ZoomPill reports
+    the current factor. Ctrl+P opens the Windows system print dialog; page
+    `window.print()` remains on WebView2's path.
+  - The `edge:` scheme is not an omnibox scheme; Edge main-frame and
+    new-window navigations are canceled.
 - **CLI (`agent/`):** `mirage-browser.mjs` (Node 22+, zero deps) + spawnable
   `mirage-browser.exe` launcher + `.cmd`/bash shims. `sdk/` is the vendored
   ego SDK (`vendor-sdk.mjs` rebuilds it and re-applies the

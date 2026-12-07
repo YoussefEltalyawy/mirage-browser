@@ -32,6 +32,8 @@ import { AutofillPopover, PasswordPrompt, usePasswordEvents } from "./components
 import { RegionPicker, ToastHost, useBrowserActions } from "./components/Screenshot";
 import { AgentGlow, AgentPrompts, AgentSurface, useAgentEvents, useAgentToasts } from "./components/AgentUi";
 import SpacesOverview, { useOverviewKeys, useThumbEvents } from "./components/SpacesOverview";
+import FindBar from "./components/FindBar";
+import ZoomPill from "./components/ZoomPill";
 import { Kbd } from "./components/ui";
 import { IconMirage } from "./components/icons";
 import { DownloadsPage, useDownloadEvents } from "./components/Downloads";
@@ -40,6 +42,18 @@ import PagePrompts, { pagePromptsOpen, usePagePromptEvents } from "./components/
 export default function App() {
   const collapsed = () => state.sidebarCollapsed;
   const [popupRect, setPopupRect] = createSignal<[number, number, number, number] | null>(null);
+  const [findOpen, setFindOpen] = createSignal(false);
+  let findTarget = "";
+
+  createEffect(() => {
+    const tab = activeTab();
+    const target = tab ? `${tab.id}:${tab.url}:${tab.loading}` : "";
+    if (findTarget && target !== findTarget) setFindOpen(false);
+    findTarget = target;
+  });
+  onCleanup(on("ui-action", (m) => {
+    if (m.name === "find" && activeTab() && !isInternalTab()) setFindOpen(true);
+  }));
 
   const onKey = (e: KeyboardEvent) => {
     // Fullscreen escape hatch: when the fullscreen tab is gone or we switched away,
@@ -116,6 +130,10 @@ export default function App() {
         </Show>
         <AgentGlow />
         <AgentSurface />
+        <Show when={findOpen() && activeTab() && !activeTab()!.loading && !isInternalTab()}>
+          <FindBar tab={activeTab()!.id} onClose={() => setFindOpen(false)} />
+        </Show>
+        <ZoomPill />
       </main>
       <TopBar />
       <div class="sidebar-wrap" data-overlay={peeking() ? "" : undefined}>

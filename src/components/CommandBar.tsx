@@ -55,6 +55,7 @@ function commands(): Item[] {
              c("dup", "Duplicate tab", { type: "duplicate", id: t.id }),
              c("close", "Close tab", { type: "closeTab", id: t.id }, "Ctrl+W"),
              c("reload", "Reload", { type: "reload" }, "Ctrl+R"),
+             c("print", "Print…", { type: "print" }, "Ctrl+P"),
              c("mute", t.muted ? "Unmute tab" : "Mute tab", { type: "toggleMute", id: t.id }),
              { key: "copy", title: "Copy URL", kind: "command" as const, run: () => void navigator.clipboard.writeText(t.url).finally(() => { setCommandOpen(false); act({ type: "focusContent" }); }) }]
         : []),

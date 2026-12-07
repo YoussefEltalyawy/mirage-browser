@@ -1647,6 +1647,64 @@
 .ov-card:hover .ov-card-menu { opacity: 1; }
 .ov-card-menu:hover { color: var(--m-text); background: color-mix(in srgb, var(--m-bg, #111) 88%, transparent); }
 
+/* ------------------------------------------------------------------ Find bar */
+
+.find-bar {
+  position: absolute;
+  z-index: 80;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  width: min(390px, calc(100% - 24px));
+  padding: 6px 7px;
+  border-radius: 11px;
+  background: var(--m-popover);
+  color: var(--m-text);
+  box-shadow: var(--m-popover-shadow);
+  animation: m-pop-in 140ms var(--m-ease);
+}
+.find-bar > svg { flex: none; margin: 0 4px; color: var(--m-text-3); }
+.find-bar input {
+  min-width: 0;
+  height: 28px;
+  flex: 1;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--m-text);
+  font: inherit;
+  font-size: 12.5px;
+}
+.find-bar input::placeholder { color: var(--m-text-3); }
+.find-bar-count {
+  min-width: 34px;
+  color: var(--m-text-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.zoom-pill {
+  position: absolute;
+  z-index: 80;
+  top: 58px;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 10px;
+  border-radius: 10px;
+  background: var(--m-popover);
+  color: var(--m-text);
+  box-shadow: var(--m-popover-shadow);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  animation: m-pop-in 140ms var(--m-ease);
+}
+.zoom-pill .m-btn { min-height: 26px; padding: 4px 8px; }
+
 /* inline profile-name input inside the space menu */
 .menu-input-row { padding: 4px 8px 6px; }
 .menu-profile-input {

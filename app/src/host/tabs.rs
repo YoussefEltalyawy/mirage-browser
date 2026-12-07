@@ -17,6 +17,120 @@ use crate::state::{Action, TabId};
 const MAX_FAVICON: usize = 64 * 1024;
 const STORE_HOST: &str = "chromewebstore.google.com";
 const THEME_COLOR_SCRIPT: &str = include_str!("theme_color.js");
+const FIND_FALLBACK_SCRIPT: &str = r#"(() => {
+  if (typeof window.__mirageFind !== "function") {
+    Object.defineProperty(window, "__mirageFind", {
+      enumerable: false,
+      configurable: true,
+      value: (() => {
+        let matches = [];
+        let index = -1;
+        const clear = () => {
+          window.CSS?.highlights?.delete("mirage-find");
+          window.CSS?.highlights?.delete("mirage-find-active");
+        };
+        const installStyle = () => {
+          if (document.getElementById("__mirage-find-style")) return;
+          const style = document.createElement("style");
+          style.id = "__mirage-find-style";
+          style.textContent = "::highlight(mirage-find){background:#fde047;color:inherit}::highlight(mirage-find-active){background:#fb923c}";
+          (document.head || document.documentElement).append(style);
+        };
+        const paint = () => {
+          clear();
+          installStyle();
+          if (!matches.length) return;
+          const highlights = window.CSS?.highlights;
+          const Highlight = window.Highlight;
+          if (!highlights || !Highlight) return;
+          highlights.set("mirage-find", new Highlight(...matches.map(match => match.range)));
+          if (index >= 0) highlights.set("mirage-find-active", new Highlight(matches[index].range));
+        };
+        const collect = query => {
+          matches = [];
+          if (!query || !document.body) return;
+          const needle = query.toLowerCase();
+          const scan = root => {
+            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+            let node;
+            while ((node = walker.nextNode())) {
+              const parent = node.parentElement;
+              if (!parent || !parent.checkVisibility() || parent.closest("script,style,noscript,input,textarea")) continue;
+              const text = node.nodeValue || "";
+              const lower = text.toLowerCase();
+              let from = 0;
+              while (matches.length < 1000) {
+                const at = lower.indexOf(needle, from);
+                if (at < 0) break;
+                const range = document.createRange();
+                range.setStart(node, at);
+                range.setEnd(node, at + needle.length);
+                matches.push({ range, element: parent });
+                from = at + Math.max(1, needle.length);
+              }
+            }
+            for (const element of root.querySelectorAll("*")) {
+              if (element.shadowRoot) scan(element.shadowRoot);
+            }
+          };
+          scan(document.body);
+        };
+        return (op, text) => {
+          if (op === "stop") {
+            matches = [];
+            index = -1;
+            clear();
+            return { count: 0, index: -1 };
+          }
+          if (op === "start") {
+            clear();
+            collect(String(text || ""));
+            index = matches.length ? matches.findIndex(match => match.range.getBoundingClientRect().top >= 0) : -1;
+            if (index < 0 && matches.length) index = 0;
+            paint();
+            return { count: matches.length, index };
+          }
+          if (matches.length) {
+            index = op === "prev"
+              ? (index <= 0 ? matches.length - 1 : index - 1)
+              : (index + 1) % matches.length;
+            paint();
+            matches[index].element.scrollIntoView({ block: "center" });
+          }
+          return { count: matches.length, index };
+        };
+      })()
+    });
+  }
+  return window.__mirageFind(__MIRAGE_OP__, __MIRAGE_TEXT__);
+})()"#;
+
+#[derive(serde::Deserialize)]
+struct FindFallbackState {
+    count: i32,
+    index: i32,
+}
+
+fn execute_find_fallback(core: &ICoreWebView2, id: TabId, op: &str, text: &str) {
+    let op = serde_json::to_string(op).unwrap_or_else(|_| "\"stop\"".into());
+    let text = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
+    let script = FIND_FALLBACK_SCRIPT
+        .replace("__MIRAGE_OP__", &op)
+        .replace("__MIRAGE_TEXT__", &text);
+    unsafe {
+        let _ = core.ExecuteScript(
+            &HSTRING::from(script),
+            &ExecuteScriptCompletedHandler::create(Box::new(move |hr, json| {
+                if hr.is_ok() {
+                    if let Ok(result) = serde_json::from_str::<FindFallbackState>(&json) {
+                        defer(move |h| h.emit_find_state(id, result.count, result.index));
+                    }
+                }
+                Ok(())
+            })),
+        );
+    }
+}
 
 fn take(p: PWSTR) -> String {
     webview2_com::take_pwstr(p)
@@ -28,6 +142,58 @@ fn pressed(vk: VIRTUAL_KEY) -> bool {
 
 fn host_of(url: &str) -> Option<String> {
     url::Url::parse(url).ok()?.host_str().map(str::to_owned)
+}
+
+fn is_edge_url(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("edge"))
+}
+
+fn find_values(find: &ICoreWebView2Find) -> (i32, i32) {
+    let (mut count, mut index) = (0, -1);
+    unsafe {
+        let _ = find.MatchCount(&mut count);
+        let _ = find.ActiveMatchIndex(&mut index);
+    }
+    (count, index)
+}
+
+fn attach_find(core: &ICoreWebView2, id: TabId) -> Option<ICoreWebView2Find> {
+    let find = unsafe { core.cast::<ICoreWebView2_28>().ok()?.Find().ok()? };
+    let count_handler = FindMatchCountChangedEventHandler::create(Box::new(move |sender, _| {
+        if let Some(find) = sender {
+            let (count, index) = find_values(&find);
+            defer(move |h| h.emit_find_state(id, count, index));
+        }
+        Ok(())
+    }));
+    let index_handler = FindActiveMatchIndexChangedEventHandler::create(Box::new(move |sender, _| {
+        if let Some(find) = sender {
+            let (count, index) = find_values(&find);
+            defer(move |h| h.emit_find_state(id, count, index));
+        }
+        Ok(())
+    }));
+    let mut count_token = 0i64;
+    if unsafe { find.add_MatchCountChanged(&count_handler, &mut count_token) }.is_err() {
+        return None;
+    }
+    let mut index_token = 0i64;
+    if unsafe { find.add_ActiveMatchIndexChanged(&index_handler, &mut index_token) }.is_err() {
+        unsafe {
+            let _ = find.remove_MatchCountChanged(count_token);
+        }
+        return None;
+    }
+    Some(find)
+}
+
+fn find_options_supported(env: &ICoreWebView2Environment) -> bool {
+    unsafe {
+        env.cast::<ICoreWebView2Environment15>()
+            .ok()
+            .and_then(|env| env.CreateFindOptions().ok())
+            .is_some()
+    }
 }
 
 impl Host {
@@ -83,6 +249,11 @@ impl Host {
         };
         if let Err(e) = configure(&v, id) {
             eprintln!("[mirage] tab {id} configure failed: {e}");
+        }
+        if self.env.as_ref().is_some_and(find_options_supported) {
+            if let Some(find) = attach_find(&v.core, id) {
+                self.finds.insert(id, find);
+            }
         }
         // Agent-profile tabs: emulate JS dialogs and downloads over CDP.
         let agent_tab = self
@@ -157,6 +328,79 @@ impl Host {
             crate::agent::cdp::tab_changed(self, id);
             self.emit_tab(id);
             self.writer.save(&self.state);
+        }
+    }
+
+    pub fn on_find_message(&mut self, msg: &serde_json::Value) {
+        let Some(id) = self.visible_tab() else { return };
+        let op = msg["op"].as_str().unwrap_or_default();
+        let text = msg["text"].as_str().unwrap_or_default();
+        if !matches!(op, "start" | "next" | "prev" | "stop") {
+            return;
+        }
+        let Some(find) = self.finds.get(&id).cloned() else {
+            if let Some(view) = self.views.get(&id) {
+                execute_find_fallback(&view.core, id, op, text);
+            }
+            return;
+        };
+        match op {
+            "start" => {
+                if text.is_empty() {
+                    unsafe {
+                        let _ = find.Stop();
+                    }
+                    self.emit_find_state(id, 0, -1);
+                    return;
+                }
+                let Some(options) = self
+                    .env
+                    .as_ref()
+                    .and_then(|env| env.cast::<ICoreWebView2Environment15>().ok())
+                    .and_then(|env| unsafe { env.CreateFindOptions().ok() })
+                else {
+                    return;
+                };
+                let term = HSTRING::from(text);
+                let handler = FindStartCompletedHandler::create(Box::new(|_| Ok(())));
+                unsafe {
+                    if options.SetFindTerm(&term).is_err()
+                        || options.SetShouldHighlightAllMatches(true).is_err()
+                        || options.SetSuppressDefaultFindDialog(true).is_err()
+                    {
+                        return;
+                    }
+                    let _ = find.Start(&options, &handler);
+                }
+            }
+            "next" => unsafe {
+                let _ = find.FindNext();
+            },
+            "prev" => unsafe {
+                let _ = find.FindPrevious();
+            },
+            "stop" => self.stop_find(id),
+            _ => {}
+        }
+    }
+
+    pub fn stop_find(&mut self, id: TabId) {
+        if let Some(find) = self.finds.get(&id) {
+            unsafe {
+                let _ = find.Stop();
+            }
+            self.emit_find_state(id, 0, -1);
+        } else if let Some(view) = self.views.get(&id) {
+            execute_find_fallback(&view.core, id, "stop", "");
+            self.emit_find_state(id, 0, -1);
+        } else {
+            self.emit_find_state(id, 0, -1);
+        }
+    }
+
+    fn emit_find_state(&self, id: TabId, count: i32, index: i32) {
+        if self.visible_tab() == Some(id) {
+            self.send(serde_json::json!({ "kind": "findState", "tab": id, "count": count, "index": index }));
         }
     }
 
@@ -241,6 +485,7 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
         let core = &v.core;
         let settings = core.Settings()?;
         settings.SetIsStatusBarEnabled(false)?; // hovered links are shown by our UI instead
+        settings.SetIsZoomControlEnabled(false)?;
         settings.SetAreHostObjectsAllowed(false)?;
         settings.SetIsWebMessageEnabled(false)?; // enabled per-navigation for the extension store only
         settings.SetAreDevToolsEnabled(true)?;
@@ -390,7 +635,10 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 }
                 let mut vk = 0u32;
                 args.VirtualKey(&mut vk)?;
-                let bare = !pressed(VK_CONTROL) && !pressed(VK_SHIFT) && !pressed(VK_MENU);
+                let ctrl = pressed(VK_CONTROL);
+                let shift = pressed(VK_SHIFT);
+                let alt = pressed(VK_MENU);
+                let bare = !ctrl && !shift && !alt;
                 // Fullscreen escape hatches. When the fullscreen tab was closed or we
                 // switched away, the page on screen has no fullscreenElement, so neither
                 // WebView2 nor the page would ever leave fullscreen — trap. F11 always
@@ -427,7 +675,7 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                         }
                     }
                 }
-                let Some(action) = crate::shortcuts::shortcut(vk, pressed(VK_CONTROL), pressed(VK_SHIFT), pressed(VK_MENU)) else {
+                let Some(action) = crate::shortcuts::shortcut(vk, ctrl, shift, alt) else {
                     return Ok(());
                 };
                 // Inside the PDF editor, Ctrl+S saves the annotated PDF rather than toggling the sidebar.
@@ -491,6 +739,10 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                     args.SetCancel(true)?;
                     return Ok(());
                 }
+                if is_edge_url(&uri) {
+                    args.SetCancel(true)?;
+                    return Ok(());
+                }
                 if super::pdf::should_open_in_editor(&uri) {
                     args.SetCancel(true)?;
                     let editor = super::pdf::editor_url(&uri);
@@ -509,7 +761,10 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 // message is strictly origin-checked via args.Source() in WebMessageReceived.
                 let web_origin = uri.starts_with("https://") || uri.starts_with("http://");
                 wv.Settings()?.SetIsWebMessageEnabled(web_origin)?;
-                defer(move |h| h.update_tab(id, |t| !t.loading && { t.loading = true; true }));
+                defer(move |h| {
+                    h.stop_find(id);
+                    h.update_tab(id, |t| !t.loading && { t.loading = true; true });
+                });
                 Ok(())
             })),
             &mut token,
@@ -890,6 +1145,10 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 let mut p = PWSTR::null();
                 args.Uri(&mut p)?;
                 let uri = take(p);
+                if is_edge_url(&uri) {
+                    args.SetHandled(true)?;
+                    return Ok(());
+                }
                 let mut user = BOOL(0);
                 args.IsUserInitiated(&mut user)?;
                 let from_extension = args
@@ -959,4 +1218,17 @@ pub fn read_stream(stream: &IStream, max: usize) -> Vec<u8> {
         out.extend_from_slice(&chunk[..read as usize]);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_edge_url;
+
+    #[test]
+    fn edge_scheme_detection_is_case_insensitive() {
+        assert!(is_edge_url("edge://settings"));
+        assert!(is_edge_url("EDGE://settings"));
+        assert!(!is_edge_url("https://edge.example"));
+        assert!(!is_edge_url("notedge://settings"));
+    }
 }

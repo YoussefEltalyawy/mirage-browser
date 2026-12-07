@@ -354,6 +354,13 @@ pub enum Action {
     Forward,
     Reload,
     Stop,
+    Find,
+    FindNext,
+    FindPrev,
+    Print,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
     TogglePin { id: Option<TabId> },
     ToggleEssential { id: Option<TabId> },
     ForceCloseTab { id: TabId },
@@ -452,6 +459,13 @@ pub enum Nav {
     Stop,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoomStep {
+    In,
+    Out,
+    Reset,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Effect {
     Create(TabId, Url),
@@ -465,9 +479,11 @@ pub enum Effect {
     Suspend(TabId),
     Relayout,
     Mute(TabId, bool),
+    Zoom(TabId, ZoomStep),
     /// Theme setting changed (window frame + page colour scheme).
     Theme,
     OpenPdf,
+    Print,
     Screenshot(TabId, String),
     /// UI-only action, forwarded to the chrome webview (focusing it first).
     Ui(&'static str),
@@ -1473,6 +1489,13 @@ impl State {
             Action::FocusOmnibox => {
                 fx.push(Effect::Ui("focus-omnibox"));
             }
+            Action::Find => fx.push(Effect::Ui("find")),
+            Action::FindNext => fx.push(Effect::Ui("find-next")),
+            Action::FindPrev => fx.push(Effect::Ui("find-prev")),
+            Action::Print => fx.push(Effect::Print),
+            Action::ZoomIn => self.push_zoom(ZoomStep::In, fx),
+            Action::ZoomOut => self.push_zoom(ZoomStep::Out, fx),
+            Action::ZoomReset => self.push_zoom(ZoomStep::Reset, fx),
             Action::UpdateSettings { patch } => {
                 let before = self.settings.clone();
                 let mut value = serde_json::to_value(&self.settings).unwrap_or_default();
@@ -1935,6 +1958,12 @@ impl State {
         }
     }
 
+    fn push_zoom(&self, step: ZoomStep, fx: &mut Vec<Effect>) {
+        if let Some(id) = self.active().filter(|id| self.tab(*id).is_some_and(|tab| !is_internal_url(&tab.url))) {
+            fx.push(Effect::Zoom(id, step));
+        }
+    }
+
     /// Opens a tab in `space` without switching `current_space`. When the space is
     /// the visible one the new tab is shown; otherwise its webview is created hidden.
     fn agent_open(&mut self, space: SpaceId, url: url::Url, fx: &mut Vec<Effect>) {
@@ -2322,6 +2351,27 @@ mod tests {
         assert_eq!(s.reduce(Action::FocusContent), vec![Effect::Focus(3)]);
         assert_eq!(s.reduce(Action::ToggleSidebar), vec![Effect::Relayout]);
         assert_eq!(s.content_left(), INSET);
+    }
+
+    #[test]
+    fn find_and_print_actions_reduce_to_effects() {
+        let mut s = with(2);
+        assert_eq!(s.reduce(Action::Find), vec![Effect::Ui("find")]);
+        assert_eq!(s.reduce(Action::FindNext), vec![Effect::Ui("find-next")]);
+        assert_eq!(s.reduce(Action::FindPrev), vec![Effect::Ui("find-prev")]);
+        assert_eq!(s.reduce(Action::Print), vec![Effect::Print]);
+    }
+
+    #[test]
+    fn zoom_actions_target_the_active_web_tab_only() {
+        let mut s = with(2);
+        let active = s.active().unwrap();
+        assert_eq!(s.reduce(Action::ZoomIn), vec![Effect::Zoom(active, ZoomStep::In)]);
+        assert_eq!(s.reduce(Action::ZoomOut), vec![Effect::Zoom(active, ZoomStep::Out)]);
+        assert_eq!(s.reduce(Action::ZoomReset), vec![Effect::Zoom(active, ZoomStep::Reset)]);
+
+        s.tab_mut(active).unwrap().url = "mirage://settings".into();
+        assert!(s.reduce(Action::ZoomIn).is_empty());
     }
 
     #[test]

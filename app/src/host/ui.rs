@@ -137,6 +137,7 @@ impl Host {
                 Ok(action) => self.dispatch(action),
                 Err(e) => eprintln!("[mirage] bad action from UI: {e}"),
             },
+            Some("find") => self.on_find_message(&msg),
             Some("regions") => {
                 let rects = |v: &Value| -> Vec<[f64; 4]> { serde_json::from_value(v.clone()).unwrap_or_default() };
                 let modal = msg["modal"].as_bool().unwrap_or(false);
