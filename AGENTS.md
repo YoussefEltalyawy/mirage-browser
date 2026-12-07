@@ -69,9 +69,10 @@ repo under `docs/`.
   dispatch flag — client JSON can never carry `approved`.
 - **Profiles/Spaces:** `Space.profile` (None = personal) + `Space.agent`
   (AgentSpace: agent name, ownership, reason, status) in the pure reducer.
-  Agent tabs get `wire_agent_webview` (agent-profile spaces only): native JS
-  dialogs disabled + emulated, downloads routed. Agent tabs in non-visible
-  Spaces stay rendering (`bg_render`/hibernation exemptions).
+  Script dialogs are disabled and handled centrally for every tab; agent-profile
+  dialogs continue through CDP, while page prompts use Mirage UI. Downloads are
+  routed through the agent path. Agent tabs in non-visible Spaces stay rendering
+  (`bg_render`/hibernation exemptions).
 - **CDP/Target emulation (`agent/cdp.rs`):** per-webview flat CDP scoped to the
   selected Space. Page targets = space tabs with REAL WebView2 devtools
   targetIds (`Target.getTargetInfo`, fallback `Page.getFrameTree` frame id).
@@ -86,9 +87,20 @@ repo under `docs/`.
     `agent/mirage-browser.mjs` (`discoverFrames`).
   - Flatten `setAutoAttach` delivers `worker`/`service_worker`/`shared_worker`
     targets too — cdp.rs records ALL child target types, not just `iframe`.
-  - `GetDeferral()` for `ScriptDialogOpening`/`DownloadStarting` MUST be taken
-    synchronously inside the COM event callback; deferred it fails and the
-    operation proceeds with default behavior.
+  - `GetDeferral()` for `ScriptDialogOpening`, `BasicAuthenticationRequested`,
+    `PermissionRequested`, `ServerCertificateErrorDetected`, and
+    `DownloadStarting` MUST be taken synchronously inside the COM event
+    callback; deferred it fails and the operation proceeds with default
+    behavior. `LaunchingExternalUriScheme` must be canceled synchronously before
+    its Mirage prompt is deferred.
+  - Non-agent script dialogs, HTTP authentication, and site permissions use
+    `src/components/PagePrompts.tsx`; permission choices are saved in the
+    WebView2 profile. External URI schemes call `ShellExecuteW` only after the
+    user chooses Open.
+  - Mirage persists site permission decisions in `<data>/site-permissions.json` because WebView2 may re-raise `PermissionRequested` with `State=DEFAULT` despite `SetSavesInProfile(true)`.
+  - `mirage://cert-proceed` is honored only for a tab with a tracked certificate
+    failure. Its host-and-port exception is held in memory for the current
+    process only and is never persisted.
   - WV2 emits its own `Page.downloadWillBegin`/`downloadProgress` CDP events
     with unrelated UUID guids — they are NOT forwarded (EVENT_NAMES excludes
     them); synthetic events use the guid that names the

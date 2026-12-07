@@ -11,6 +11,8 @@ pub mod errorpage;
 pub mod input;
 pub mod passwords_host;
 pub mod pdf;
+pub mod prompts;
+pub mod site_permissions;
 pub mod screenshot;
 pub mod tabs;
 pub mod ui;
@@ -18,7 +20,7 @@ pub mod view;
 pub mod window;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use serde_json::{json, Value};
@@ -201,7 +203,7 @@ pub struct Regions {
     pub max: Option<[f64; 4]>,
     /// UI drawn over the page (menus, peeking sidebar, dialogs) that must receive input.
     pub overlays: Vec<[f64; 4]>,
-    /// A modal overlay (command bar, settings) covers the page: all input goes to the UI.
+    /// A modal overlay (command bar, settings, page prompts) covers the page: all input goes to the UI.
     pub modal: bool,
     /// True when an input/menu inside the peeking sidebar wants peek to stay open.
     pub keep_peek: bool,
@@ -238,8 +240,13 @@ pub struct Host {
     pub views: HashMap<TabId, View>,
     /// True while the download safety-net poll is scheduled.
     pub download_poll_armed: bool,
-    /// Tab -> failed URL while the Mirage error page is showing.
-    pub tab_errors: HashMap<TabId, String>,
+    /// Tab -> failed URL and status while the Mirage error page is showing.
+    pub tab_errors: HashMap<TabId, (String, COREWEBVIEW2_WEB_ERROR_STATUS)>,
+    pub page_prompts: HashMap<u64, prompts::PendingPagePrompt>,
+    pub next_page_prompt_id: u64,
+    pub site_permissions: site_permissions::SitePermissions,
+    /// Certificate exceptions granted by the user, scoped to this process.
+    pub cert_allow: HashSet<String>,
     /// Tab -> ms timestamp of the last DownloadStarting: a navigation that
     /// becomes a download also fails NavigationCompleted, which must not
     /// error-page the tab.
@@ -321,10 +328,14 @@ impl Host {
                 ui: None,
                 ui_ready: false,
                 views: HashMap::new(),
-            tab_errors: HashMap::new(),
-            download_nav: HashMap::new(),
-            pdf_nav: HashMap::new(),
-            download_poll_armed: false,
+                tab_errors: HashMap::new(),
+                page_prompts: HashMap::new(),
+                next_page_prompt_id: 0,
+                site_permissions: site_permissions::SitePermissions::load(),
+                cert_allow: HashSet::new(),
+                download_nav: HashMap::new(),
+                pdf_nav: HashMap::new(),
+                download_poll_armed: false,
                 creating: HashMap::new(),
                 adopt: HashMap::new(),
                 pdf_fetches: HashMap::new(),
@@ -626,6 +637,8 @@ impl Host {
         let path = crate::passwords::vault_path_for(id);
         let _ = std::fs::remove_file(path);
         self.vaults.remove(id);
+        self.site_permissions.clear_profile(id);
+        self.site_permissions.save();
         // Extensions: drop the profile's membership; delete files when unused.
         let mut removed_files = false;
         for e in self.ext.list.iter_mut() {
@@ -718,6 +731,8 @@ impl Host {
                 }
             }
             Effect::Close(id) => {
+                self.dismiss_page_prompts_for_tab(id);
+                self.tab_errors.remove(&id);
                 self.creating.remove(&id);
                 if let Some((_, deferral)) = self.adopt.remove(&id) {
                     unsafe {
@@ -748,7 +763,7 @@ impl Host {
             }
             Effect::Nav(id, nav) => {
                 if nav == Nav::Back {
-                    if let Some(failed) = self.tab_errors.get(&id).cloned() {
+                    if let Some((failed, _)) = self.tab_errors.get(&id).cloned() {
                         if let Some(v) = self.views.get(&id) {
                             let core = v.core.clone();
                             unsafe {
@@ -807,7 +822,7 @@ impl Host {
                 // On an error page Reload must retry the failed URL: the
                 // webview itself sits on about:blank.
                 if nav == Nav::Reload {
-                    if let Some(failed) = self.tab_errors.get(&id).cloned() {
+                    if let Some((failed, _)) = self.tab_errors.get(&id).cloned() {
                         if let Some(v) = self.views.get(&id) {
                             unsafe {
                                 let _ = v.core.Navigate(&windows::core::HSTRING::from(failed));

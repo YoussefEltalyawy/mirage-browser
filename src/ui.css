@@ -1323,6 +1323,84 @@
 }
 .agent-prompt .btn:hover { background: var(--m-fill-hover); }
 
+.page-prompts {
+  position: fixed;
+  top: 62px;
+  left: 0;
+  right: 0;
+  z-index: 95;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  pointer-events: none;
+}
+
+.page-prompt-card {
+  width: min(420px, calc(100vw - 32px));
+  max-height: calc(100vh - 86px);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--m-line);
+  border-radius: 14px;
+  background: var(--m-popover);
+  box-shadow: var(--m-popover-shadow);
+  color: var(--m-text);
+  pointer-events: auto;
+  animation: m-pop-in 140ms var(--m-ease);
+}
+
+.page-prompt-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--m-text);
+}
+
+.page-prompt-subtitle {
+  font-size: 12px;
+  color: var(--m-text-2);
+  overflow-wrap: anywhere;
+}
+
+.page-prompt-message {
+  max-height: min(35vh, 260px);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--m-text-2);
+  font-size: 13px;
+  line-height: 1.5;
+  user-select: text;
+}
+
+.page-prompt-uri {
+  overflow: hidden;
+  color: var(--m-text-3);
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.page-prompt-fields {
+  display: grid;
+  gap: 8px;
+}
+
+.page-prompt-fields .m-input {
+  width: 100%;
+}
+
+.page-prompt-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
 
 /* ============================================================================
    Space-colour accent. Tokens live on .app because --hue is set inline there;
