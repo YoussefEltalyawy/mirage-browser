@@ -8,6 +8,28 @@ use crate::omnibox;
 
 pub type TabId = u64;
 pub type SpaceId = u64;
+pub type WindowId = u64;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Placement {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub maximized: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowState {
+    pub id: WindowId,
+    pub space: SpaceId,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    #[serde(default)]
+    pub placement: Option<Placement>,
+}
 
 /// Keep in sync with `--inset`, `--sidebar-w` and `--radius` in src/styles.css.
 pub const INSET: f64 = 8.0;
@@ -216,6 +238,10 @@ pub struct Split {
 pub struct State {
     pub spaces: Vec<Space>,
     pub current_space: SpaceId,
+    #[serde(default)]
+    pub windows: Vec<WindowState>,
+    #[serde(default)]
+    pub focused_window: WindowId,
     /// Global order. The sidebar shows a space's pinned tabs first, then its Today tabs.
     pub tabs: Vec<Tab>,
     pub next_id: u64,
@@ -316,6 +342,8 @@ impl Default for State {
         Self {
             spaces: vec![Space { id: 1, name: "Personal".into(), hue: HUES[0], active: None, profile: None, agent: None }],
             current_space: 1,
+            windows: vec![WindowState { id: 1, space: 1, sidebar_collapsed: false, placement: None }],
+            focused_window: 1,
             tabs: Vec::new(),
             next_id: 2,
             sidebar_collapsed: false,
@@ -431,6 +459,21 @@ pub enum Action {
     SetSplitRatio { ratio: f64 },
     /// Ctrl+N: open a new window.
     NewWindow,
+    OpenWindow {
+        #[serde(default)]
+        placement: Option<Placement>,
+    },
+    MoveTabToNewWindow {
+        id: TabId,
+        #[serde(default)]
+        placement: Option<Placement>,
+    },
+    CloseWindow { id: WindowId },
+    SetWindowPlacement {
+        id: WindowId,
+        #[serde(default)]
+        placement: Option<Placement>,
+    },
     /// Move a tab into its own new window (no closed-list record).
     DetachTab { id: TabId },
     // ---- user profiles ----
@@ -477,6 +520,8 @@ pub enum Effect {
     DeleteProfileData(String),
     /// Spawn a new browser window (secondary process).
     NewWindow,
+    OpenWindow(WindowId),
+    FocusWindow(WindowId),
 }
 
 pub fn now_ms() -> u64 {
@@ -494,6 +539,15 @@ impl State {
         if !spaces.contains(&self.current_space) {
             self.current_space = first;
         }
+        let mut window_spaces = Vec::new();
+        self.windows.retain(|window| {
+            if !spaces.contains(&window.space) || window_spaces.contains(&window.space) {
+                false
+            } else {
+                window_spaces.push(window.space);
+                true
+            }
+        });
         for t in &mut self.tabs {
             t.life = Life::Discarded;
             t.loading = false;
@@ -507,8 +561,31 @@ impl State {
                 t.space = first;
             }
         }
-        let max_id = self.tabs.iter().map(|t| t.id).chain(spaces.iter().copied()).max().unwrap_or(0);
+        let max_id = self
+            .tabs
+            .iter()
+            .map(|t| t.id)
+            .chain(spaces.iter().copied())
+            .chain(self.windows.iter().map(|window| window.id))
+            .max()
+            .unwrap_or(0);
         self.next_id = self.next_id.max(max_id + 1);
+        if self.windows.is_empty() {
+            let id = self.next_id();
+            self.windows.push(WindowState {
+                id,
+                space: self.current_space,
+                sidebar_collapsed: self.sidebar_collapsed,
+                placement: None,
+            });
+            self.focused_window = id;
+        }
+        if !self.windows.iter().any(|window| window.id == self.focused_window) {
+            self.focused_window = self.windows[0].id;
+        }
+        let focused = self.windows.iter().find(|window| window.id == self.focused_window).expect("focused window exists");
+        self.current_space = focused.space;
+        self.sidebar_collapsed = focused.sidebar_collapsed;
         let excess = self.closed.len().saturating_sub(MAX_CLOSED);
         self.closed.drain(..excess);
         let tabs = &self.tabs;
@@ -603,9 +680,63 @@ impl State {
         }
     }
 
+    pub fn sync_focused(&mut self) {
+        if let Some(window) = self.windows.iter_mut().find(|window| window.id == self.focused_window) {
+            window.space = self.current_space;
+            window.sidebar_collapsed = self.sidebar_collapsed;
+        }
+    }
+
+    pub fn focus_window(&mut self, id: WindowId) -> bool {
+        if !self.windows.iter().any(|window| window.id == id) {
+            return false;
+        }
+        self.sync_focused();
+        let Some((space, sidebar_collapsed)) = self
+            .windows
+            .iter()
+            .find(|window| window.id == id)
+            .map(|window| (window.space, window.sidebar_collapsed))
+        else {
+            return false;
+        };
+        self.focused_window = id;
+        self.current_space = space;
+        self.sidebar_collapsed = sidebar_collapsed;
+        true
+    }
+
+    pub fn window_of_space(&self, space: SpaceId) -> Option<WindowId> {
+        self.windows
+            .iter()
+            .find(|window| {
+                if window.id == self.focused_window {
+                    self.current_space == space
+                } else {
+                    window.space == space
+                }
+            })
+            .map(|window| window.id)
+    }
+
+    pub fn window_of_tab(&self, tab: TabId) -> Option<WindowId> {
+        if self.visible_tabs_in(self.current_space).contains(&tab) {
+            return Some(self.focused_window);
+        }
+        self.windows
+            .iter()
+            .find(|window| window.id != self.focused_window && self.visible_tabs_in(window.space).contains(&tab))
+            .map(|window| window.id)
+    }
+
+    /// The active tab in `space`.
+    pub fn active_in(&self, space: SpaceId) -> Option<TabId> {
+        self.space(space)?.active
+    }
+
     /// The active tab of the current space.
     pub fn active(&self) -> Option<TabId> {
-        self.spaces.iter().find(|s| s.id == self.current_space)?.active
+        self.active_in(self.current_space)
     }
 
     fn set_active(&mut self, space: SpaceId, id: Option<TabId>) {
@@ -619,22 +750,50 @@ impl State {
         self.splits.iter().find(|s| s.left == id || s.right == id)
     }
 
+    /// The split containing the active tab in `space`, if any.
+    pub fn active_split_in(&self, space: SpaceId) -> Option<&Split> {
+        let split = self.active_in(space).and_then(|active| self.split_of(active))?;
+        let belongs_to_space = |id| self.tab(id).is_some_and(|tab| tab.essential || tab.space == space);
+        (belongs_to_space(split.left) && belongs_to_space(split.right)).then_some(split)
+    }
+
     /// The split containing the active tab, if any.
     pub fn active_split(&self) -> Option<&Split> {
-        self.active().and_then(|a| self.split_of(a))
+        self.active_split_in(self.current_space)
+    }
+
+    pub fn visible_tabs_in(&self, space: SpaceId) -> Vec<TabId> {
+        match self.active_split_in(space) {
+            Some(s) => vec![s.left, s.right],
+            None => self.active_in(space).into_iter().collect(),
+        }
     }
 
     /// Tabs visible right now: both panes of the active split, or just the active tab.
     pub fn visible_tabs(&self) -> Vec<TabId> {
-        match self.active_split() {
-            Some(s) => vec![s.left, s.right],
-            None => self.active().into_iter().collect(),
+        self.visible_tabs_in(self.current_space)
+    }
+
+    pub fn visible_tabs_all(&self) -> Vec<TabId> {
+        let mut tabs = Vec::new();
+        for window in &self.windows {
+            let space = if window.id == self.focused_window { self.current_space } else { window.space };
+            for id in self.visible_tabs_in(space) {
+                if !tabs.contains(&id) {
+                    tabs.push(id);
+                }
+            }
         }
+        tabs
     }
 
     /// Whether the tab is on screen right now.
     pub fn is_visible(&self, id: TabId) -> bool {
         self.visible_tabs().contains(&id)
+    }
+
+    pub fn is_visible_anywhere(&self, id: TabId) -> bool {
+        self.visible_tabs_all().contains(&id)
     }
 
     /// Removes every split referencing any of `ids`. Returns true if the active split dissolved.
@@ -886,6 +1045,19 @@ impl State {
                 }
             }
         }
+        if let Some(window) = self.window_of_tab(id) {
+            if window != self.focused_window {
+                fx.push(Effect::FocusWindow(window));
+                return;
+            }
+        }
+        if let Some(window) = self.window_of_space(target_space) {
+            if window != self.focused_window {
+                self.set_active(target_space, Some(id));
+                fx.push(Effect::FocusWindow(window));
+                return;
+            }
+        }
         if target_space == self.current_space && self.active() == Some(id) && self.active_live().is_some() {
             // Already active: only a no-op when every visible pane is actually live.
             // After a session restore all tabs are discarded, and the split partner
@@ -1109,6 +1281,12 @@ impl State {
         if id == self.current_space || !self.spaces.iter().any(|s| s.id == id) {
             return;
         }
+        if let Some(window) = self.window_of_space(id) {
+            if window != self.focused_window {
+                fx.push(Effect::FocusWindow(window));
+                return;
+            }
+        }
         let prev = self.active();
         let next = self.spaces.iter().find(|s| s.id == id).and_then(|s| s.active);
         if prev == next && self.active_live().is_some() && self.active_split().is_none() {
@@ -1222,9 +1400,10 @@ impl State {
         let mut fx = Vec::new();
         match action {
             Action::NewTab { url: None } | Action::CommandBar => fx.push(Effect::Ui("command-bar")),
-            Action::Sweep { now, suspend_after, discard_after } => return self.sweep(now, suspend_after, discard_after),
+            Action::Sweep { now, suspend_after, discard_after } => fx = self.sweep(now, suspend_after, discard_after),
             _ => self.reduce_inner(action, &mut fx),
         }
+        self.sync_focused();
         fx
     }
 
@@ -1817,6 +1996,14 @@ impl State {
                 }
             }
             Action::NewWindow => fx.push(Effect::NewWindow),
+            Action::OpenWindow { placement } => self.open_window(placement, fx),
+            Action::MoveTabToNewWindow { id, placement } => self.move_tab_to_new_window(id, placement, fx),
+            Action::CloseWindow { id } => self.close_window(id, fx),
+            Action::SetWindowPlacement { id, placement } => {
+                if let Some(window) = self.windows.iter_mut().find(|window| window.id == id) {
+                    window.placement = placement;
+                }
+            }
             Action::DetachTab { id } => {
                 let pinned_or_essential = self.tab(id).is_some_and(|t| t.pinned || t.essential);
                 if pinned_or_essential || !self.tabs.iter().any(|t| t.id == id) {
@@ -2010,11 +2197,136 @@ impl State {
         }
     }
 
+    fn open_window(&mut self, placement: Option<Placement>, fx: &mut Vec<Effect>) {
+        let space_id = self.next_id();
+        let name = format!("Space {}", self.spaces.len() + 1);
+        let hue = HUES[self.spaces.len() % HUES.len()];
+        let profile = self.space(self.current_space).filter(|space| !space.is_agent()).and_then(|space| space.profile.clone());
+        self.spaces.push(Space {
+            id: space_id,
+            name,
+            hue,
+            active: None,
+            profile,
+            agent: None,
+        });
+        let window_id = self.next_id();
+        self.windows.push(WindowState {
+            id: window_id,
+            space: space_id,
+            sidebar_collapsed: self.sidebar_collapsed,
+            placement,
+        });
+        self.focus_window(window_id);
+        fx.push(Effect::OpenWindow(window_id));
+    }
+
+    fn move_tab_to_new_window(&mut self, id: TabId, placement: Option<Placement>, fx: &mut Vec<Effect>) {
+        let Some(tab) = self.tab(id).cloned() else { return };
+        if tab.pinned || tab.essential || internal_root(&tab.url) == "mirage://split" {
+            return;
+        }
+        let Some(source) = self.space(tab.space).cloned() else { return };
+        let source_window = self.window_of_space(source.id);
+        let sidebar_collapsed = match source_window {
+            Some(window) if window == self.focused_window => self.sidebar_collapsed,
+            Some(window) => self.windows.iter().find(|state| state.id == window).map(|state| state.sidebar_collapsed).unwrap_or(false),
+            None => self.sidebar_collapsed,
+        };
+        let was_active = source.active == Some(id);
+        let partner = self.split_of(id).map(|split| if split.left == id { split.right } else { split.left }).filter(|tab| self.tab(*tab).is_some());
+        let fallback = self.neighbor(id);
+        let split_changed = self.remove_splits_for(&[id]);
+        if was_active {
+            self.set_active(source.id, partner.or(fallback));
+        }
+
+        let space_id = self.next_id();
+        let window_id = self.next_id();
+        let name = source.name.clone();
+        let hue = source.hue;
+        let profile = source.profile.clone();
+        if let Some(tab) = self.tab_mut(id) {
+            tab.space = space_id;
+        }
+        self.spaces.push(Space {
+            id: space_id,
+            name,
+            hue,
+            active: Some(id),
+            profile,
+            agent: None,
+        });
+        self.windows.push(WindowState {
+            id: window_id,
+            space: space_id,
+            sidebar_collapsed,
+            placement,
+        });
+        self.focus_window(window_id);
+        if split_changed || was_active {
+            fx.push(Effect::Relayout);
+        }
+        fx.push(Effect::OpenWindow(window_id));
+    }
+
+    fn close_window(&mut self, id: WindowId, fx: &mut Vec<Effect>) {
+        if self.windows.len() <= 1 {
+            return;
+        }
+        self.sync_focused();
+        let Some(index) = self.windows.iter().position(|window| window.id == id) else { return };
+        let was_focused = id == self.focused_window;
+        let space = if was_focused { self.current_space } else { self.windows[index].space };
+        let visible = self.visible_tabs_in(space);
+        self.windows.remove(index);
+        for tab in visible {
+            if !self.is_visible_anywhere(tab)
+                && self.tab(tab).is_some_and(|tab| tab.life != Life::Discarded && !is_internal_url(&tab.url))
+            {
+                fx.push(Effect::Hide(tab));
+            }
+        }
+        if was_focused {
+            let next = self.windows[0].id;
+            self.focus_window(next);
+            fx.push(Effect::FocusWindow(next));
+        }
+    }
+
     /// Removes a space and its non-essential tabs (shared by user delete and agent close).
     fn delete_space(&mut self, id: SpaceId, fx: &mut Vec<Effect>) {
-        if id == self.current_space {
-            let other = self.spaces.iter().find(|s| s.id != id).expect("another space").id;
-            self.switch_space(other, fx);
+        if self.spaces.len() <= 1 || !self.spaces.iter().any(|space| space.id == id) {
+            return;
+        }
+        let owner = self.window_of_space(id);
+        let mut replacement = owner.and_then(|_| {
+            self.spaces
+                .iter()
+                .filter(|space| space.id != id)
+                .find(|space| self.window_of_space(space.id).is_none())
+                .map(|space| space.id)
+        });
+        if owner.is_some() && replacement.is_none() {
+            let space_id = self.next_id();
+            let name = format!("Space {}", self.spaces.len());
+            let hue = HUES[(self.spaces.len() - 1) % HUES.len()];
+            self.spaces.push(Space {
+                id: space_id,
+                name,
+                hue,
+                active: None,
+                profile: None,
+                agent: None,
+            });
+            replacement = Some(space_id);
+        }
+        if let (Some(owner_id), Some(space)) = (owner, replacement) {
+            if owner_id == self.focused_window {
+                self.switch_space(space, fx);
+            } else if let Some(window) = self.windows.iter_mut().find(|window| window.id == owner_id) {
+                window.space = space;
+            }
         }
         let ids: Vec<TabId> = self.tabs.iter().filter(|t| !t.essential && t.space == id).map(|t| t.id).collect();
         self.remove_tabs(&ids, fx);
@@ -2026,7 +2338,7 @@ impl State {
     /// Also caps how many background webviews may stay alive.
     fn sweep(&mut self, now: u64, suspend_after: u64, discard_after: u64) -> Vec<Effect> {
         let mut fx = Vec::new();
-        let visible = self.visible_tabs();
+        let visible = self.visible_tabs_all();
         let mut alive: Vec<(u64, TabId)> = Vec::new();
         // Agent task spaces — and Spaces still on an agent profile after
         // finish/complete — stay live: agents drive them while the user looks
@@ -2094,6 +2406,21 @@ mod tests {
 
     fn order(s: &State) -> Vec<TabId> {
         s.space_list(s.current_space)
+    }
+
+    fn add_space(s: &mut State, id: SpaceId, name: &str, active: Option<TabId>) {
+        s.spaces.push(Space {
+            id,
+            name: name.into(),
+            hue: HUES[s.spaces.len() % HUES.len()],
+            active,
+            profile: None,
+            agent: None,
+        });
+    }
+
+    fn add_window(s: &mut State, id: WindowId, space: SpaceId, sidebar_collapsed: bool) {
+        s.windows.push(WindowState { id, space, sidebar_collapsed, placement: None });
     }
 
     #[test]
@@ -3009,6 +3336,248 @@ mod tests {
         s.settings.external_link_profile = "personal".into();
         s.reduce(Action::OpenExternal { url: "https://ext.example".into() });
         assert_eq!(s.current_space, second, "stays on the active Personal space");
+    }
+
+    #[test]
+    fn default_state_has_one_window() {
+        let s = State::default();
+        assert_eq!(s.windows.len(), 1);
+        assert_eq!(s.windows[0].space, s.current_space);
+        assert_eq!(s.focused_window, s.windows[0].id);
+    }
+
+    #[test]
+    fn old_session_without_windows_migrates_to_one_window() {
+        let mut value = serde_json::to_value(State::default()).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("windows");
+        object.remove("focusedWindow");
+        let s = serde_json::from_value::<State>(value).unwrap().restored();
+        assert_eq!(s.windows.len(), 1);
+        assert_eq!(s.windows[0].space, s.current_space);
+        assert_eq!(s.windows[0].sidebar_collapsed, s.sidebar_collapsed);
+        assert_eq!(s.focused_window, s.windows[0].id);
+    }
+
+    #[test]
+    fn restored_drops_dangling_and_duplicate_windows_and_repairs_focus() {
+        let mut s = State::default();
+        add_space(&mut s, 10, "Work", None);
+        s.windows = vec![
+            WindowState { id: 30, space: 1, sidebar_collapsed: true, placement: None },
+            WindowState { id: 31, space: 99, sidebar_collapsed: false, placement: None },
+            WindowState { id: 32, space: 1, sidebar_collapsed: false, placement: None },
+            WindowState { id: 33, space: 10, sidebar_collapsed: false, placement: None },
+        ];
+        s.current_space = 10;
+        s.focused_window = 999;
+        let s = s.restored();
+        assert_eq!(s.windows.iter().map(|window| window.id).collect::<Vec<_>>(), vec![30, 33]);
+        assert_eq!(s.focused_window, 30);
+        assert_eq!(s.current_space, 1);
+        assert!(s.sidebar_collapsed);
+    }
+
+    #[test]
+    fn open_window_creates_space_focuses_it_and_keeps_previous_tabs_visible() {
+        let mut s = with(1);
+        s.space_mut(s.current_space).unwrap().profile = Some("work".into());
+        s.sidebar_collapsed = true;
+        let old_space = s.current_space;
+        let old_visible = s.visible_tabs_all();
+        let placement = Placement { x: 10, y: 20, w: 900, h: 700, maximized: false };
+        let effects = s.reduce(Action::OpenWindow { placement: Some(placement.clone()) });
+        let window = s.windows.last().unwrap();
+        let new_space = s.space(window.space).unwrap();
+        assert_eq!(effects, vec![Effect::OpenWindow(window.id)]);
+        assert_eq!(s.windows.len(), 2);
+        assert_eq!(s.windows[0].space, old_space);
+        assert_eq!(new_space.name, "Space 2");
+        assert_eq!(new_space.hue, HUES[1]);
+        assert_eq!(new_space.profile.as_deref(), Some("work"));
+        assert_eq!(window.placement, Some(placement));
+        assert!(window.sidebar_collapsed);
+        assert_eq!(s.current_space, window.space);
+        assert_eq!(s.focused_window, window.id);
+        assert_eq!(s.visible_tabs_all(), old_visible);
+        assert!(!effects.iter().any(|effect| matches!(effect, Effect::Hide(_))));
+    }
+
+    #[test]
+    fn switching_to_a_space_in_another_window_only_focuses_that_window() {
+        let mut s = State::default();
+        add_space(&mut s, 10, "Other", None);
+        add_window(&mut s, 20, 10, false);
+        let effects = s.reduce(Action::SwitchSpace { id: 10 });
+        assert_eq!(effects, vec![Effect::FocusWindow(20)]);
+        assert_eq!(s.current_space, 1);
+        assert_eq!(s.focused_window, 1);
+        assert_eq!(s.windows[1].space, 10);
+    }
+
+    #[test]
+    fn activating_an_essential_visible_in_another_window_focuses_that_window() {
+        let mut s = with(1);
+        let essential = s.active().unwrap();
+        s.tab_mut(essential).unwrap().essential = true;
+        s.space_mut(1).unwrap().active = None;
+        add_space(&mut s, 10, "Other", Some(essential));
+        add_window(&mut s, 20, 10, false);
+        let effects = s.reduce(Action::Activate { id: essential });
+        assert_eq!(effects, vec![Effect::FocusWindow(20)]);
+        assert_eq!(s.focused_window, 1);
+        assert_eq!(s.current_space, 1);
+    }
+
+    #[test]
+    fn focus_window_round_trips_space_and_sidebar_state() {
+        let mut s = State::default();
+        add_space(&mut s, 10, "Other", None);
+        s.windows[0].id = 100;
+        s.focused_window = 100;
+        add_window(&mut s, 101, 10, true);
+        assert!(s.focus_window(101));
+        assert_eq!((s.current_space, s.sidebar_collapsed), (10, true));
+        s.sidebar_collapsed = false;
+        assert!(s.focus_window(100));
+        assert_eq!((s.current_space, s.sidebar_collapsed), (1, false));
+        assert!(s.focus_window(101));
+        assert_eq!((s.current_space, s.sidebar_collapsed), (10, false));
+        let before = (s.current_space, s.sidebar_collapsed, s.focused_window);
+        assert!(!s.focus_window(999));
+        assert_eq!((s.current_space, s.sidebar_collapsed, s.focused_window), before);
+    }
+
+    #[test]
+    fn move_tab_to_new_window_keeps_the_webview_and_falls_back_from_split() {
+        let mut s = with(2);
+        let source = s.space(1).unwrap().clone();
+        s.splits.push(Split { left: 2, right: 3, ratio: 0.5 });
+        let effects = s.reduce(Action::MoveTabToNewWindow { id: 3, placement: None });
+        let new_space = s.tab(3).unwrap().space;
+        assert_ne!(new_space, 1);
+        assert_eq!(s.space(1).unwrap().active, Some(2));
+        assert_eq!(s.space(new_space).unwrap().active, Some(3));
+        assert_eq!(s.space(new_space).unwrap().name, source.name);
+        assert_eq!(s.space(new_space).unwrap().hue, source.hue);
+        assert_eq!(s.space(new_space).unwrap().profile, source.profile);
+        assert!(s.splits.is_empty());
+        assert_eq!(s.tabs.len(), 2);
+        assert!(s.closed.is_empty());
+        assert_eq!(s.tab(3).unwrap().life, Life::Live);
+        assert!(!effects.iter().any(|effect| matches!(effect, Effect::Close(3))));
+        assert!(matches!(effects.last(), Some(Effect::OpenWindow(_))));
+    }
+
+    #[test]
+    fn move_tab_to_new_window_falls_back_to_neighbor_without_a_split() {
+        let mut s = with(2);
+        let effects = s.reduce(Action::MoveTabToNewWindow { id: 3, placement: None });
+        assert_eq!(s.space(1).unwrap().active, Some(2));
+        assert!(!effects.iter().any(|effect| matches!(effect, Effect::Close(3))));
+        assert!(matches!(effects.last(), Some(Effect::OpenWindow(_))));
+    }
+
+    #[test]
+    fn move_tab_to_new_window_refuses_pinned_essential_and_split_picker_tabs() {
+        for guard in 0..4 {
+            let mut s = with(1);
+            match guard {
+                0 => s.tab_mut(2).unwrap().pinned = true,
+                1 => s.tab_mut(2).unwrap().essential = true,
+                2 => s.tab_mut(2).unwrap().url = "mirage://split".into(),
+                _ => {}
+            }
+            let id = if guard == 3 { 999 } else { 2 };
+            let effects = s.reduce(Action::MoveTabToNewWindow { id, placement: None });
+            assert!(effects.is_empty());
+            assert_eq!(s.windows.len(), 1);
+            assert_eq!(s.tab(2).unwrap().space, 1);
+        }
+    }
+
+    #[test]
+    fn close_window_refuses_last_window_and_hides_only_tabs_not_visible_elsewhere() {
+        let mut last = State::default();
+        assert!(last.reduce(Action::CloseWindow { id: 999 }).is_empty());
+        assert!(last.reduce(Action::CloseWindow { id: 1 }).is_empty());
+        assert_eq!(last.windows.len(), 1);
+
+        let mut s = with(3);
+        s.tab_mut(2).unwrap().essential = true;
+        s.space_mut(1).unwrap().active = Some(2);
+        s.tab_mut(4).unwrap().space = 10;
+        add_space(&mut s, 10, "Other", Some(4));
+        add_window(&mut s, 20, 10, false);
+        s.splits.push(Split { left: 2, right: 4, ratio: 0.5 });
+        let spaces = s.spaces.iter().map(|space| space.id).collect::<Vec<_>>();
+        let effects = s.reduce(Action::CloseWindow { id: 20 });
+        assert_eq!(effects, vec![Effect::Hide(4)]);
+        assert_eq!(s.spaces.iter().map(|space| space.id).collect::<Vec<_>>(), spaces);
+        assert!(s.tab(2).is_some());
+        assert!(s.tab(4).is_some());
+        assert_eq!(s.windows.len(), 1);
+
+        let mut focused = State::default();
+        add_space(&mut focused, 10, "Other", None);
+        add_window(&mut focused, 20, 10, true);
+        assert_eq!(focused.reduce(Action::CloseWindow { id: 1 }), vec![Effect::FocusWindow(20)]);
+        assert_eq!(focused.focused_window, 20);
+        assert_eq!((focused.current_space, focused.sidebar_collapsed), (10, true));
+    }
+
+    #[test]
+    fn deleting_space_in_an_unfocused_window_assigns_an_unshown_replacement() {
+        let mut s = State::default();
+        add_space(&mut s, 10, "Work", None);
+        add_space(&mut s, 11, "Unused", None);
+        add_window(&mut s, 20, 10, false);
+        let effects = s.reduce(Action::DeleteSpace { id: 10 });
+        assert!(effects.is_empty());
+        assert_eq!(s.windows[0].space, 1);
+        assert_eq!(s.windows[1].space, 11);
+        assert_eq!(s.spaces.iter().map(|space| space.id).collect::<Vec<_>>(), vec![1, 11]);
+        assert_eq!(s.windows.iter().map(|window| window.space).collect::<Vec<_>>(), vec![1, 11]);
+    }
+
+    #[test]
+    fn deleting_focused_space_creates_a_replacement_when_all_spaces_are_open() {
+        let mut s = State::default();
+        add_space(&mut s, 10, "Work", None);
+        add_space(&mut s, 11, "Other", None);
+        add_window(&mut s, 20, 10, false);
+        add_window(&mut s, 21, 11, false);
+        s.reduce(Action::DeleteSpace { id: 1 });
+        let replacement = s.current_space;
+        assert_eq!(s.focused_window, 1);
+        assert_eq!(s.space(replacement).unwrap().name, "Space 3");
+        assert_eq!(s.space(replacement).unwrap().profile, None);
+        assert_eq!(s.windows.iter().map(|window| window.space).collect::<Vec<_>>(), vec![replacement, 10, 11]);
+        let mut shown = s.windows.iter().map(|window| window.space).collect::<Vec<_>>();
+        shown.sort_unstable();
+        shown.dedup();
+        assert_eq!(shown.len(), s.windows.len());
+    }
+
+    #[test]
+    fn sweep_keeps_tabs_visible_in_unfocused_windows_live() {
+        let mut s = with(2);
+        s.tab_mut(2).unwrap().essential = true;
+        add_space(&mut s, 10, "Other", Some(2));
+        add_window(&mut s, 20, 10, false);
+        s.tab_mut(2).unwrap().last_active = 0;
+        let effects = s.reduce(Action::Sweep { now: 1000, suspend_after: 1, discard_after: 2 });
+        assert!(s.visible_tabs_all().contains(&2));
+        assert!(!effects.iter().any(|effect| matches!(effect, Effect::Suspend(2) | Effect::Close(2))));
+        assert_eq!(s.tab(2).unwrap().life, Life::Live);
+    }
+
+    #[test]
+    fn set_window_placement_updates_state_without_effects() {
+        let mut s = State::default();
+        let placement = Placement { x: 4, y: 5, w: 800, h: 600, maximized: true };
+        assert!(s.reduce(Action::SetWindowPlacement { id: 1, placement: Some(placement.clone()) }).is_empty());
+        assert_eq!(s.windows[0].placement, Some(placement));
     }
 
 }

@@ -169,7 +169,7 @@ impl Host {
             }
             self.input.capture = Some(target);
             if let Target::Tab(id) = target {
-                if self.state.active() != Some(id) && self.state.is_visible(id) {
+                if self.state.active() != Some(id) && self.state.is_visible_anywhere(id) {
                     self.dispatch(Action::Activate { id });
                 }
             }

@@ -92,7 +92,7 @@ impl Host {
         } else {
             self.ensure_profile_extensions(id);
         }
-        let visible = self.state.is_visible(id);
+        let visible = self.state.is_visible_anywhere(id);
         v.set_rect(self.tab_rect(id), self.radius());
         if !visible && self.bg_render(id) {
             // Off-screen agent tab: keep the WebView2 visible so the page keeps
@@ -160,7 +160,7 @@ impl Host {
     }
 
     pub fn set_fullscreen_from(&mut self, id: TabId, on: bool) {
-        if on && self.state.is_visible(id) {
+        if on && self.state.is_visible_anywhere(id) {
             if self.state.active() != Some(id) {
                 self.dispatch(Action::Activate { id });
             }
@@ -688,7 +688,7 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                     wv.StatusBarText(&mut p)?;
                     let text = take(p);
                     defer(move |h| {
-                        if h.state.is_visible(id) {
+                        if h.state.is_visible_anywhere(id) {
                             h.send(serde_json::json!({ "kind": "link", "url": text }));
                         }
                     });
