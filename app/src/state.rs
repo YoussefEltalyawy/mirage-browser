@@ -354,6 +354,10 @@ pub enum Action {
     Forward,
     Reload,
     Stop,
+    Find,
+    FindNext,
+    FindPrev,
+    Print,
     TogglePin { id: Option<TabId> },
     ToggleEssential { id: Option<TabId> },
     ForceCloseTab { id: TabId },
@@ -468,6 +472,7 @@ pub enum Effect {
     /// Theme setting changed (window frame + page colour scheme).
     Theme,
     OpenPdf,
+    Print,
     Screenshot(TabId, String),
     /// UI-only action, forwarded to the chrome webview (focusing it first).
     Ui(&'static str),
@@ -1473,6 +1478,10 @@ impl State {
             Action::FocusOmnibox => {
                 fx.push(Effect::Ui("focus-omnibox"));
             }
+            Action::Find => fx.push(Effect::Ui("find")),
+            Action::FindNext => fx.push(Effect::Ui("find-next")),
+            Action::FindPrev => fx.push(Effect::Ui("find-prev")),
+            Action::Print => fx.push(Effect::Print),
             Action::UpdateSettings { patch } => {
                 let before = self.settings.clone();
                 let mut value = serde_json::to_value(&self.settings).unwrap_or_default();
@@ -2322,6 +2331,15 @@ mod tests {
         assert_eq!(s.reduce(Action::FocusContent), vec![Effect::Focus(3)]);
         assert_eq!(s.reduce(Action::ToggleSidebar), vec![Effect::Relayout]);
         assert_eq!(s.content_left(), INSET);
+    }
+
+    #[test]
+    fn find_and_print_actions_reduce_to_effects() {
+        let mut s = with(2);
+        assert_eq!(s.reduce(Action::Find), vec![Effect::Ui("find")]);
+        assert_eq!(s.reduce(Action::FindNext), vec![Effect::Ui("find-next")]);
+        assert_eq!(s.reduce(Action::FindPrev), vec![Effect::Ui("find-prev")]);
+        assert_eq!(s.reduce(Action::Print), vec![Effect::Print]);
     }
 
     #[test]

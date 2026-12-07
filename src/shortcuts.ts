@@ -7,6 +7,9 @@ import type { Action } from "./ipc";
 export function shortcut(e: KeyboardEvent): Action | null {
   if (e.metaKey) return null;
   if (e.key === "F5") return { type: "reload" };
+  if (e.key === "F3" && !e.ctrlKey && !e.altKey && !e.repeat) {
+    return { type: e.shiftKey ? "findPrev" : "findNext" };
+  }
   if (e.altKey && !e.ctrlKey) {
     if (e.key === "ArrowLeft") return { type: "back" };
     if (e.key === "ArrowRight") return { type: "forward" };
@@ -15,6 +18,9 @@ export function shortcut(e: KeyboardEvent): Action | null {
   if (!e.ctrlKey || e.altKey) return null;
   if (e.code === "Tab") return { type: e.shiftKey ? "prevTab" : "nextTab" };
   if (e.repeat) return null;
+  if (e.code === "KeyF" && !e.shiftKey) return { type: "find" };
+  if (e.code === "KeyG") return { type: e.shiftKey ? "findPrev" : "findNext" };
+  if (e.code === "KeyP" && !e.shiftKey) return { type: "print" };
   const digit = /^Digit([1-9])$/.exec(e.code);
   if (e.shiftKey) {
     if (digit) return { type: "switchSpaceIndex", index: Number(digit[1]) - 1 };

@@ -170,6 +170,10 @@ export type Action =
   | { type: "forward" }
   | { type: "reload" }
   | { type: "stop" }
+  | { type: "find" }
+  | { type: "findNext" }
+  | { type: "findPrev" }
+  | { type: "print" }
   | { type: "togglePin"; id?: number | null }
   | { type: "toggleEssential"; id?: number | null }
   | { type: "forceCloseTab"; id: number }
@@ -218,7 +222,8 @@ export type Action =
 export interface HostMessages {
   state: { state: Snapshot };
   tab: { tab: Tab };
-  "ui-action": { name: "command-bar" | "focus-omnibox" | "copy-url" | "screenshot-region" | "toggle-settings" | "spaces-overview" | "downloads-page" | "downloads-panel" };
+  "ui-action": { name: "command-bar" | "focus-omnibox" | "copy-url" | "screenshot-region" | "toggle-settings" | "spaces-overview" | "downloads-page" | "downloads-panel" | "find" | "find-next" | "find-prev" };
+  findState: { tab: number; count: number; index: number };
   downloads: { list: DownloadEntry[]; dir: string };
   screenshot: { path?: string | null; copied?: boolean; thumb?: string; error?: string };
   screenshotInfo: { defaultDir: string };
@@ -325,6 +330,9 @@ function mock(msg: { kind: string; [k: string]: unknown }) {
       break;
     case "commandBar": return dispatch({ kind: "ui-action", name: "command-bar" } as never);
     case "focusOmnibox": return dispatch({ kind: "ui-action", name: "focus-omnibox" } as never);
+    case "find": return dispatch({ kind: "ui-action", name: "find" } as never);
+    case "findNext": return dispatch({ kind: "ui-action", name: "find-next" } as never);
+    case "findPrev": return dispatch({ kind: "ui-action", name: "find-prev" } as never);
     case "activate": space().active = a.id; break;
     case "closeTab": mockState.tabs = mockState.tabs.filter((t) => t.id !== (a.id ?? space().active)); break;
     case "forceCloseTab": mockState.tabs = mockState.tabs.filter((t) => t.id !== a.id); break;

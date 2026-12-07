@@ -6,6 +6,7 @@ use webview2_com::*;
 use windows::core::{Interface, BOOL, HSTRING, PWSTR};
 use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT};
+use std::{cell::Cell, rc::Rc};
 
 use super::view::{self, View};
 use super::{defer, Host, Target};
@@ -25,6 +26,58 @@ fn pressed(vk: VIRTUAL_KEY) -> bool {
 
 fn host_of(url: &str) -> Option<String> {
     url::Url::parse(url).ok()?.host_str().map(str::to_owned)
+}
+
+fn is_edge_url(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("edge"))
+}
+
+fn find_values(find: &ICoreWebView2Find) -> (i32, i32) {
+    let (mut count, mut index) = (0, -1);
+    unsafe {
+        let _ = find.MatchCount(&mut count);
+        let _ = find.ActiveMatchIndex(&mut index);
+    }
+    (count, index)
+}
+
+fn attach_find(core: &ICoreWebView2, id: TabId) -> Option<ICoreWebView2Find> {
+    let find = unsafe { core.cast::<ICoreWebView2_28>().ok()?.Find().ok()? };
+    let count_handler = FindMatchCountChangedEventHandler::create(Box::new(move |sender, _| {
+        if let Some(find) = sender {
+            let (count, index) = find_values(&find);
+            defer(move |h| h.emit_find_state(id, count, index));
+        }
+        Ok(())
+    }));
+    let index_handler = FindActiveMatchIndexChangedEventHandler::create(Box::new(move |sender, _| {
+        if let Some(find) = sender {
+            let (count, index) = find_values(&find);
+            defer(move |h| h.emit_find_state(id, count, index));
+        }
+        Ok(())
+    }));
+    let mut count_token = 0i64;
+    if unsafe { find.add_MatchCountChanged(&count_handler, &mut count_token) }.is_err() {
+        return None;
+    }
+    let mut index_token = 0i64;
+    if unsafe { find.add_ActiveMatchIndexChanged(&index_handler, &mut index_token) }.is_err() {
+        unsafe {
+            let _ = find.remove_MatchCountChanged(count_token);
+        }
+        return None;
+    }
+    Some(find)
+}
+
+fn find_options_supported(env: &ICoreWebView2Environment) -> bool {
+    unsafe {
+        env.cast::<ICoreWebView2Environment15>()
+            .ok()
+            .and_then(|env| env.CreateFindOptions().ok())
+            .is_some()
+    }
 }
 
 impl Host {
@@ -78,8 +131,15 @@ impl Host {
             Ok(v) => v,
             Err(e) => return eprintln!("[mirage] tab {id} setup failed: {e}"),
         };
-        if let Err(e) = configure(&v, id) {
+        let find_supported = Rc::new(Cell::new(false));
+        if let Err(e) = configure(&v, id, find_supported.clone()) {
             eprintln!("[mirage] tab {id} configure failed: {e}");
+        }
+        if self.env.as_ref().is_some_and(find_options_supported) {
+            if let Some(find) = attach_find(&v.core, id) {
+                self.finds.insert(id, find);
+                find_supported.set(true);
+            }
         }
         // Agent-profile tabs: emulate JS dialogs and downloads over CDP.
         let agent_tab = self
@@ -159,6 +219,65 @@ impl Host {
         }
     }
 
+    pub fn on_find_message(&mut self, msg: &serde_json::Value) {
+        let Some(id) = self.visible_tab() else { return };
+        let Some(find) = self.finds.get(&id).cloned() else { return };
+        match msg["op"].as_str() {
+            Some("start") => {
+                let text = msg["text"].as_str().unwrap_or_default();
+                if text.is_empty() {
+                    unsafe {
+                        let _ = find.Stop();
+                    }
+                    self.emit_find_state(id, 0, -1);
+                    return;
+                }
+                let Some(options) = self
+                    .env
+                    .as_ref()
+                    .and_then(|env| env.cast::<ICoreWebView2Environment15>().ok())
+                    .and_then(|env| unsafe { env.CreateFindOptions().ok() })
+                else {
+                    return;
+                };
+                let term = HSTRING::from(text);
+                let handler = FindStartCompletedHandler::create(Box::new(|_| Ok(())));
+                unsafe {
+                    if options.SetFindTerm(&term).is_err()
+                        || options.SetShouldHighlightAllMatches(true).is_err()
+                        || options.SetSuppressDefaultFindDialog(true).is_err()
+                    {
+                        return;
+                    }
+                    let _ = find.Start(&options, &handler);
+                }
+            }
+            Some("next") => unsafe {
+                let _ = find.FindNext();
+            },
+            Some("prev") => unsafe {
+                let _ = find.FindPrevious();
+            },
+            Some("stop") => self.stop_find(id),
+            _ => {}
+        }
+    }
+
+    pub fn stop_find(&mut self, id: TabId) {
+        if let Some(find) = self.finds.get(&id) {
+            unsafe {
+                let _ = find.Stop();
+            }
+        }
+        self.emit_find_state(id, 0, -1);
+    }
+
+    fn emit_find_state(&self, id: TabId, count: i32, index: i32) {
+        if self.visible_tab() == Some(id) {
+            self.send(serde_json::json!({ "kind": "findState", "tab": id, "count": count, "index": index }));
+        }
+    }
+
     pub fn set_fullscreen_from(&mut self, id: TabId, on: bool) {
         if on && self.state.is_visible(id) {
             if self.state.active() != Some(id) {
@@ -235,7 +354,7 @@ pub fn try_suspend(v: &View) {
 }
 
 /// Settings and event handlers for a tab. Handlers only extract data and `defer`.
-fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
+fn configure(v: &View, id: TabId, find_supported: Rc<Cell<bool>>) -> windows::core::Result<()> {
     unsafe {
         let core = &v.core;
         let settings = core.Settings()?;
@@ -275,6 +394,7 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
             )?;
         }
 
+        let find_supported_for_keys = find_supported.clone();
         let mut token = 0i64;
         v.ctl.add_AcceleratorKeyPressed(
             &AcceleratorKeyPressedEventHandler::create(Box::new(move |ctl, args| {
@@ -286,7 +406,10 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 }
                 let mut vk = 0u32;
                 args.VirtualKey(&mut vk)?;
-                let bare = !pressed(VK_CONTROL) && !pressed(VK_SHIFT) && !pressed(VK_MENU);
+                let ctrl = pressed(VK_CONTROL);
+                let shift = pressed(VK_SHIFT);
+                let alt = pressed(VK_MENU);
+                let bare = !ctrl && !shift && !alt;
                 // Fullscreen escape hatches. When the fullscreen tab was closed or we
                 // switched away, the page on screen has no fullscreenElement, so neither
                 // WebView2 nor the page would ever leave fullscreen — trap. F11 always
@@ -323,7 +446,14 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                         }
                     }
                 }
-                let Some(action) = crate::shortcuts::shortcut(vk, pressed(VK_CONTROL), pressed(VK_SHIFT), pressed(VK_MENU)) else {
+                if vk == 0x46 && ctrl && !shift && !alt && !find_supported_for_keys.get() {
+                    return Ok(());
+                }
+                if crate::shortcuts::is_blocked_edge_chord(vk, ctrl, shift, alt) {
+                    args.SetHandled(true)?;
+                    return Ok(());
+                }
+                let Some(action) = crate::shortcuts::shortcut(vk, ctrl, shift, alt) else {
                     return Ok(());
                 };
                 // Inside the PDF editor, Ctrl+S saves the annotated PDF rather than toggling the sidebar.
@@ -357,6 +487,10 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                     args.SetCancel(true)?;
                     return Ok(());
                 }
+                if is_edge_url(&uri) {
+                    args.SetCancel(true)?;
+                    return Ok(());
+                }
                 if super::pdf::should_open_in_editor(&uri) {
                     args.SetCancel(true)?;
                     let editor = super::pdf::editor_url(&uri);
@@ -372,7 +506,10 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 // message is strictly origin-checked via args.Source() in WebMessageReceived.
                 let web_origin = uri.starts_with("https://") || uri.starts_with("http://");
                 wv.Settings()?.SetIsWebMessageEnabled(web_origin)?;
-                defer(move |h| h.update_tab(id, |t| !t.loading && { t.loading = true; true }));
+                defer(move |h| {
+                    h.stop_find(id);
+                    h.update_tab(id, |t| !t.loading && { t.loading = true; true });
+                });
                 Ok(())
             })),
             &mut token,
@@ -758,6 +895,10 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 let mut p = PWSTR::null();
                 args.Uri(&mut p)?;
                 let uri = take(p);
+                if is_edge_url(&uri) {
+                    args.SetHandled(true)?;
+                    return Ok(());
+                }
                 let mut user = BOOL(0);
                 args.IsUserInitiated(&mut user)?;
                 let from_extension = args
@@ -827,4 +968,17 @@ pub fn read_stream(stream: &IStream, max: usize) -> Vec<u8> {
         out.extend_from_slice(&chunk[..read as usize]);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_edge_url;
+
+    #[test]
+    fn edge_scheme_detection_is_case_insensitive() {
+        assert!(is_edge_url("edge://settings"));
+        assert!(is_edge_url("EDGE://settings"));
+        assert!(!is_edge_url("https://edge.example"));
+        assert!(!is_edge_url("notedge://settings"));
+    }
 }

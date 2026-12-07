@@ -235,6 +235,7 @@ pub struct Host {
     pub ui: Option<View>,
     pub ui_ready: bool,
     pub views: HashMap<TabId, View>,
+    pub finds: HashMap<TabId, ICoreWebView2Find>,
     /// True while the download safety-net poll is scheduled.
     pub download_poll_armed: bool,
     /// Tab -> failed URL while the Mirage error page is showing.
@@ -323,6 +324,7 @@ impl Host {
                 ui: None,
                 ui_ready: false,
                 views: HashMap::new(),
+                finds: HashMap::new(),
             tab_errors: HashMap::new(),
             download_nav: HashMap::new(),
             pdf_nav: HashMap::new(),
@@ -587,10 +589,15 @@ impl Host {
 
     pub fn dispatch(&mut self, action: Action) {
         let profile_before = self.state.current_profile();
+        let visible_before = self.visible_tab();
         let persist = !matches!(
             action,
             Action::FocusOmnibox
                 | Action::FocusContent
+                | Action::Find
+                | Action::FindNext
+                | Action::FindPrev
+                | Action::Print
                 | Action::CommandBar
                 | Action::NewTab { url: None }
                 | Action::Back
@@ -600,6 +607,9 @@ impl Host {
                 | Action::Sweep { .. }
         );
         let fx = self.state.reduce(action);
+        if let Some(id) = visible_before.filter(|id| self.visible_tab() != Some(*id)) {
+            self.stop_find(id);
+        }
         self.dismiss_autofill();
         // Fullscreen trap guard: switching/closing/opening tabs while in fullscreen
         // must leave fullscreen first (the incoming page has no fullscreenElement,
@@ -722,6 +732,8 @@ impl Host {
             }
             Effect::Close(id) => {
                 self.creating.remove(&id);
+                self.stop_find(id);
+                self.finds.remove(&id);
                 if let Some((_, deferral)) = self.adopt.remove(&id) {
                     unsafe {
                         let _ = deferral.Complete();
@@ -804,6 +816,17 @@ impl Host {
                 self.delete_profile_data(&id);
             }
             Effect::OpenPdf => self.open_pdf_dialog(),
+            Effect::Print => {
+                if let Some(id) = self.visible_tab() {
+                    if let Some(v) = self.views.get(&id) {
+                        unsafe {
+                            if let Ok(core16) = v.core.cast::<ICoreWebView2_16>() {
+                                let _ = core16.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM);
+                            }
+                        }
+                    }
+                }
+            }
             Effect::Screenshot(id, mode) => self.screenshot(id, &mode, None),
             Effect::NewWindow => {
                 self.spawn_window(None, false);
@@ -1031,4 +1054,3 @@ mod tests {
         );
     }
 }
-
