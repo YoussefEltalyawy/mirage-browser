@@ -127,15 +127,53 @@ impl Host {
                     "suggest": suggest_new,
                 }));
             }
+            Some("identifier") => {
+                let username: String = msg["username"]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(256)
+                    .collect();
+                if username.is_empty() {
+                    return;
+                }
+                let Some((origin, host)) = crate::passwords::normalize_site(source) else { return };
+                let Some((scheme, _)) = origin.split_once("://") else { return };
+                self.pw_identifiers.insert(
+                    tab,
+                    (scheme.to_string(), host, username, crate::state::now_ms()),
+                );
+            }
             Some("submit") => {
                 self.dismiss_autofill();
                 if !self.state.settings.save_passwords {
                     return;
                 }
-                let username = msg["username"].as_str().unwrap_or("");
+                let mut username = msg["username"].as_str().unwrap_or("").trim().to_string();
                 let password = msg["password"].as_str().unwrap_or("");
+                if username.is_empty() {
+                    if let Some((origin, page_host)) = crate::passwords::normalize_site(source) {
+                        if let Some((page_scheme, _)) = origin.split_once("://") {
+                            if let Some((id_scheme, id_host, id_username, timestamp)) = self.pw_identifiers.get(&tab) {
+                                let age_ms = crate::state::now_ms().saturating_sub(*timestamp);
+                                if crate::passwords::identifier_matches_for_scheme(
+                                    id_scheme,
+                                    id_host,
+                                    page_scheme,
+                                    &page_host,
+                                    age_ms,
+                                ) {
+                                    username = id_username.clone();
+                                }
+                            }
+                        }
+                    }
+                }
                 let key = self.pw_key_tab(tab);
-                if let Some(prompt) = self.vault(&key).check_submission(source, username, password) {
+                let prompt = self.vault(&key).check_submission(source, &username, password);
+                if let Some(prompt) = prompt {
+                    self.pw_identifiers.remove(&tab);
                     self.send(json!({
                         "kind": "pwPrompt",
                         "open": true,

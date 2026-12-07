@@ -48,6 +48,7 @@ Fast, minimal, Arc-inspired browser for Windows. A native Rust host (Win32 + Dir
 ## Password Manager (`app/src/passwords.rs`, `app/src/host/passwords_host.rs`)
 - Vault encrypted at rest with Windows DPAPI (`CryptProtectData` + app entropy `Mirage.PasswordVault.v1`) at `<data>/passwords.dat`; password generator uses Windows CNG (`BCryptGenRandom`).
 - Pages never receive saved passwords proactively: `autofill.js` only reports input rects and form submissions (verified by `args.Source()`), Mirage's chrome UI (`mirage.ui`) renders the floating Autofill Popover and Save/Update prompt, and `ExecuteScript` fills only on user click after re-verifying the live tab URL (`https:` credentials never fill `http:`).
+- Two-step logins use per-tab identifier memory for up to 10 minutes on the same scheme and same host or parent/child hosts; WebView2 general autofill and the `::-ms-reveal`/`::-ms-clear` controls are disabled.
 
 
 ## AI agents (`app/src/agent/`, `agent/`, `app/src/agents.rs`)

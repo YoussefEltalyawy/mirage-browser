@@ -78,6 +78,26 @@ pub fn normalize_site(input: &str) -> Option<(String, String)> {
     Some((origin, clean_host))
 }
 
+pub fn identifier_matches(id_host: &str, page_host: &str, age_ms: u64) -> bool {
+    if age_ms > 10 * 60 * 1000 || id_host.is_empty() || page_host.is_empty() {
+        return false;
+    }
+    let is_subdomain = |child: &str, parent: &str| {
+        child.strip_suffix(parent).is_some_and(|prefix| prefix.len() > 1 && prefix.ends_with('.'))
+    };
+    id_host == page_host || is_subdomain(id_host, page_host) || is_subdomain(page_host, id_host)
+}
+
+pub fn identifier_matches_for_scheme(
+    id_scheme: &str,
+    id_host: &str,
+    page_scheme: &str,
+    page_host: &str,
+    age_ms: u64,
+) -> bool {
+    id_scheme == page_scheme && identifier_matches(id_host, page_host, age_ms)
+}
+
 /// Security check for autofilling: `http://` never receives `https://` credentials; `www.` is treated
 /// equivalently to bare apex on the same scheme/port.
 pub fn matches_url(cred: &Credential, page_url: &str) -> bool {
@@ -486,6 +506,34 @@ fn parse_csv(text: &str) -> Vec<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identifier_matches_same_parent_child_and_expiry() {
+        assert!(identifier_matches("example.com", "example.com", 0));
+        assert!(identifier_matches("example.com", "login.example.com", 0));
+        assert!(identifier_matches("login.example.com", "example.com", 0));
+        assert!(!identifier_matches("evil-example.com", "example.com", 0));
+        assert!(!identifier_matches("example.com", "example.com", 10 * 60 * 1000 + 1));
+        assert!(identifier_matches("example.com", "example.com", 10 * 60 * 1000));
+    }
+
+    #[test]
+    fn identifier_matches_require_the_same_scheme() {
+        assert!(identifier_matches_for_scheme(
+            "https",
+            "example.com",
+            "https",
+            "login.example.com",
+            0
+        ));
+        assert!(!identifier_matches_for_scheme(
+            "http",
+            "example.com",
+            "https",
+            "example.com",
+            0
+        ));
+    }
 
     #[test]
     fn dpapi_vault_roundtrip_and_matching() {

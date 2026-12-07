@@ -235,6 +235,8 @@ pub struct Host {
     pub ui: Option<View>,
     pub ui_ready: bool,
     pub views: HashMap<TabId, View>,
+    /// Tab -> (page scheme, normalized host, username, ms timestamp) for two-step sign-in pages.
+    pub pw_identifiers: HashMap<TabId, (String, String, String, u64)>,
     /// True while the download safety-net poll is scheduled.
     pub download_poll_armed: bool,
     /// Tab -> failed URL while the Mirage error page is showing.
@@ -323,6 +325,7 @@ impl Host {
                 ui: None,
                 ui_ready: false,
                 views: HashMap::new(),
+                pw_identifiers: HashMap::new(),
             tab_errors: HashMap::new(),
             download_nav: HashMap::new(),
             pdf_nav: HashMap::new(),
@@ -722,6 +725,7 @@ impl Host {
             }
             Effect::Close(id) => {
                 self.creating.remove(&id);
+                self.pw_identifiers.remove(&id);
                 if let Some((_, deferral)) = self.adopt.remove(&id) {
                     unsafe {
                         let _ = deferral.Complete();
@@ -1031,4 +1035,3 @@ mod tests {
         );
     }
 }
-

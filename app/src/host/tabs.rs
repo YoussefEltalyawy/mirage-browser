@@ -246,9 +246,9 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
         // Mirage renders its own error pages (no Edge branding).
         let _ = settings.SetIsBuiltInErrorPageEnabled(false);
         if let Ok(s4) = settings.cast::<ICoreWebView2Settings4>() {
-            // Mirage provides its own DPAPI-encrypted password manager & autofill UI.
+            // Mirage provides its own password manager UI instead of WebView2's built-in autofill.
             let _ = s4.SetIsPasswordAutosaveEnabled(false);
-            let _ = s4.SetIsGeneralAutofillEnabled(true);
+            let _ = s4.SetIsGeneralAutofillEnabled(false);
         }
         core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(crate::ext::STORE_SCRIPT), None)?;
         core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(super::passwords_host::AUTOFILL_SCRIPT), None)?;
