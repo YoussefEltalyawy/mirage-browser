@@ -1,5 +1,8 @@
 //! Tab webviews: creation, settings and WebView2 event wiring.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use base64::Engine;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
@@ -346,6 +349,8 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
             &mut token,
         )?;
 
+        let latest_nav = Rc::new(Cell::new(0u64));
+        let starting_nav = Rc::clone(&latest_nav);
         core.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |wv, args| {
                 let (Some(wv), Some(args)) = (wv, args) else { return Ok(()) };
@@ -368,6 +373,9 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                     });
                     return Ok(());
                 }
+                let mut nav_id = 0u64;
+                args.NavigationId(&mut nav_id)?;
+                starting_nav.set(nav_id);
                 // Enable web messaging on http(s) pages for login form detection; every incoming
                 // message is strictly origin-checked via args.Source() in WebMessageReceived.
                 let web_origin = uri.starts_with("https://") || uri.starts_with("http://");
@@ -464,9 +472,15 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
             &mut token,
         )?;
 
+        let completed_nav = Rc::clone(&latest_nav);
         core.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |wv, args| {
                 let (Some(wv), Some(args)) = (wv, args) else { return Ok(()) };
+                let mut nav_id = 0u64;
+                args.NavigationId(&mut nav_id)?;
+                if nav_id != completed_nav.get() {
+                    return Ok(());
+                }
                 let mut success = BOOL(0);
                 args.IsSuccess(&mut success)?;
                 let mut status = COREWEBVIEW2_WEB_ERROR_STATUS(0);
@@ -481,10 +495,9 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                     defer(move |h| {
                         // NavigateToString (the error page) completes successfully on
                         // about:blank; the failed URL must survive that. Only a real
-                        // page load clears it (and any pending auto-retry).
+                        // page load clears it.
                         if !ok_src.is_empty() && ok_src != "about:blank" {
                             h.tab_errors.remove(&id);
-                            h.nav_retry.remove(&id);
                         }
                         h.update_tab(id, |t| t.loading && { t.loading = false; true });
                         h.after(450, move |h| h.sample_theme_color(id));
@@ -493,7 +506,12 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                     });
                     return Ok(());
                 }
-                if let Some((title, msg)) = super::errorpage::describe(status) {
+                let mut http_status = 0i32;
+                if let Ok(args2) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+                    let _ = args2.HttpStatusCode(&mut http_status);
+                }
+                let error = if http_status > 0 { None } else { super::errorpage::describe(status) };
+                if let Some((title, msg)) = error {
                     // Main-frame failure: keep the failed URL in the tab and show
                     // Mirage's own error page instead of Edge's. Delayed slightly:
                     // a navigation that turns into a download also fails here, and
@@ -504,8 +522,12 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                     if wv.Source(&mut p).is_ok() {
                         src = take(p);
                     }
+                    let latest_nav = Rc::clone(&completed_nav);
                     defer(move |h| {
                         h.after(200, move |h| {
+                            if nav_id != latest_nav.get() {
+                                return;
+                            }
                             let recent = |map: &std::collections::HashMap<TabId, u64>| {
                                 map.get(&id).is_some_and(|ts| crate::state::now_ms().saturating_sub(*ts) < 3000)
                             };
@@ -520,25 +542,6 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                             } else {
                                 src.clone()
                             };
-                            // Transient glitches (invalid response, aborted/reset/closed
-                            // connection) get exactly one silent retry within 10s.
-                            if matches!(status.0, 9 | 5 | 6 | 20) && !failed.is_empty() {
-                                let now = crate::state::now_ms();
-                                let already = h
-                                    .nav_retry
-                                    .get(&id)
-                                    .is_some_and(|(u, ts)| *u == failed && now.saturating_sub(*ts) < 10_000);
-                                if !already {
-                                    h.nav_retry.insert(id, (failed.clone(), now));
-                                    let url2 = failed.clone();
-                                    h.after(600, move |h| {
-                                        if let Some(v) = h.views.get(&id) {
-                                            let _ = v.core.Navigate(&HSTRING::from(url2.as_str()));
-                                        }
-                                    });
-                                    return;
-                                }
-                            }
                             let setting = h.state.settings.theme.clone();
                             let theme = if setting == "dark" { "dark" } else if setting == "light" { "light" } else { "system" };
                             h.tab_errors.insert(id, failed.clone());

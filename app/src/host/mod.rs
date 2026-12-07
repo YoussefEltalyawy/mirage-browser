@@ -22,6 +22,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use serde_json::{json, Value};
+use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::core::Interface;
 use windows::Win32::Foundation::*;
@@ -246,9 +247,6 @@ pub struct Host {
     /// Tab -> ms timestamp of a deliberately cancelled PDF navigation
     /// (redirected into the viewer); its failure must not error-page.
     pub pdf_nav: HashMap<TabId, u64>,
-    /// Tab -> (failed URL, ms) of the silent auto-retry already attempted
-    /// for transient network failures; a second failure renders the error page.
-    pub nav_retry: HashMap<TabId, (String, u64)>,
     /// Tabs whose controller is being created (Create effect issued, not finished).
     pub creating: HashMap<TabId, String>,
     /// New-window requests waiting for their tab's controller (window.open / tabs.create).
@@ -326,7 +324,6 @@ impl Host {
             tab_errors: HashMap::new(),
             download_nav: HashMap::new(),
             pdf_nav: HashMap::new(),
-            nav_retry: HashMap::new(),
             download_poll_armed: false,
                 creating: HashMap::new(),
                 adopt: HashMap::new(),
@@ -750,6 +747,63 @@ impl Host {
                 }
             }
             Effect::Nav(id, nav) => {
+                if nav == Nav::Back {
+                    if let Some(failed) = self.tab_errors.get(&id).cloned() {
+                        if let Some(v) = self.views.get(&id) {
+                            let core = v.core.clone();
+                            unsafe {
+                                let _ = core.CallDevToolsProtocolMethod(
+                                    &windows::core::HSTRING::from("Page.getNavigationHistory"),
+                                    &windows::core::HSTRING::from("{}"),
+                                    &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, result| {
+                                        if hr.is_err() {
+                                            return Ok(());
+                                        }
+                                        let Ok(history) = serde_json::from_str::<Value>(&result) else {
+                                            return Ok(());
+                                        };
+                                        let Some(current_index) = history["currentIndex"]
+                                            .as_u64()
+                                            .and_then(|index| usize::try_from(index).ok())
+                                        else {
+                                            return Ok(());
+                                        };
+                                        let Some(entries) = history["entries"].as_array() else {
+                                            return Ok(());
+                                        };
+                                        let entry_id = entries
+                                            .iter()
+                                            .take(current_index)
+                                            .rev()
+                                            .find_map(|entry| {
+                                                let url = entry["url"].as_str()?;
+                                                if url == failed || url == "about:blank" || url.starts_with("data:") {
+                                                    return None;
+                                                }
+                                                entry["id"].as_i64()
+                                            });
+                                        let Some(entry_id) = entry_id else {
+                                            return Ok(());
+                                        };
+                                        defer(move |h| {
+                                            let Some(v) = h.views.get(&id) else {
+                                                return;
+                                            };
+                                            let params = json!({ "entryId": entry_id }).to_string();
+                                            let _ = v.core.CallDevToolsProtocolMethod(
+                                                &windows::core::HSTRING::from("Page.navigateToHistoryEntry"),
+                                                &windows::core::HSTRING::from(params),
+                                                &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(()))),
+                                            );
+                                        });
+                                        Ok(())
+                                    })),
+                                );
+                            }
+                        }
+                        return;
+                    }
+                }
                 // On an error page Reload must retry the failed URL: the
                 // webview itself sits on about:blank.
                 if nav == Nav::Reload {
@@ -1031,4 +1085,3 @@ mod tests {
         );
     }
 }
-

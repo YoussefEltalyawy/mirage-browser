@@ -3,28 +3,44 @@
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 
+// Match numeric status values through the WebView2 bindings, not bare numbers.
+const UNKNOWN: i32 = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN.0;
+const CERTIFICATE_COMMON_NAME_IS_INCORRECT: i32 = COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT.0;
+const CERTIFICATE_EXPIRED: i32 = COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED.0;
+const CLIENT_CERTIFICATE_CONTAINS_ERRORS: i32 = COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS.0;
+const CERTIFICATE_REVOKED: i32 = COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED.0;
+const CERTIFICATE_IS_INVALID: i32 = COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID.0;
+const SERVER_UNREACHABLE: i32 = COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE.0;
+const TIMEOUT: i32 = COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT.0;
+const ERROR_HTTP_INVALID_SERVER_RESPONSE: i32 = COREWEBVIEW2_WEB_ERROR_STATUS_ERROR_HTTP_INVALID_SERVER_RESPONSE.0;
+const CONNECTION_ABORTED: i32 = COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED.0;
+const CONNECTION_RESET: i32 = COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET.0;
+const DISCONNECTED: i32 = COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED.0;
+const CANNOT_CONNECT: i32 = COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT.0;
+const HOST_NAME_NOT_RESOLVED: i32 = COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED.0;
+const OPERATION_CANCELED: i32 = COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED.0;
+const REDIRECT_FAILED: i32 = COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED.0;
+const UNEXPECTED_ERROR: i32 = COREWEBVIEW2_WEB_ERROR_STATUS_UNEXPECTED_ERROR.0;
+const VALID_AUTHENTICATION_CREDENTIALS_REQUIRED: i32 = COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED.0;
+const VALID_PROXY_AUTHENTICATION_REQUIRED: i32 = COREWEBVIEW2_WEB_ERROR_STATUS_VALID_PROXY_AUTHENTICATION_REQUIRED.0;
+
 /// Human-readable (title, message) for a WebView2 navigation error, or None when
 /// the failure shouldn't surface an error page (aborted navigations etc.).
 pub fn describe(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> Option<(&'static str, &'static str)> {
-    // Match on the numeric value: webview2-com 0.39 is missing the newer
-    // constants, and a missing constant in a match arm silently becomes a
-    // catch-all binding. Values are stable COM ABI.
     let (title, msg) = match status.0 {
-        11 => return None, // OPERATION_CANCELED
-        8 => ("You're offline", "Mirage can't reach the internet. Check your connection and try again."),
-        10 => ("This site can't be reached", "The server's address couldn't be found. Check the address for typos."),
-        7 | 18 | 21 => ("Can't connect to this site", "The site refused the connection. It may be down or the address may be wrong."),
-        6 | 20 => ("Can't connect to this site", "The connection was reset."),
-        5 => ("Can't connect to this site", "The connection was interrupted."),
-        13 => ("Connection timed out", "The site took too long to respond."),
-        1 | 2 | 3 | 4 | 17 => (
+        CONNECTION_ABORTED | OPERATION_CANCELED => return None,
+        DISCONNECTED => ("You're offline", "Mirage can't reach the internet. Check your connection and try again."),
+        HOST_NAME_NOT_RESOLVED => ("This site can't be reached", "The server's address couldn't be found. Check the address for typos."),
+        CANNOT_CONNECT | SERVER_UNREACHABLE => ("Can't connect to this site", "The site refused the connection. It may be down or the address may be wrong."),
+        CONNECTION_RESET => ("Can't connect to this site", "The connection was reset."),
+        TIMEOUT => ("Connection timed out", "The site took too long to respond."),
+        CERTIFICATE_COMMON_NAME_IS_INCORRECT | CERTIFICATE_EXPIRED | CLIENT_CERTIFICATE_CONTAINS_ERRORS | CERTIFICATE_REVOKED | CERTIFICATE_IS_INVALID => (
             "Your connection isn't private",
             "The site's security certificate can't be trusted, so Mirage didn't open the page.",
         ),
-        9 => ("Invalid response", "The server sent something Mirage couldn't understand."),
-        12 => ("Redirect failed", "The site couldn't complete the redirect."),
-        19 => ("Dangerous site blocked", "This site has been reported for malware or phishing."),
-        0 => ("Can't reach this page", "The site didn't respond. It may be down, or the address may be wrong."),
+        ERROR_HTTP_INVALID_SERVER_RESPONSE => ("Invalid response", "The server sent something Mirage couldn't understand."),
+        REDIRECT_FAILED => ("Redirect failed", "The site couldn't complete the redirect."),
+        UNKNOWN => ("Can't reach this page", "The site didn't respond. It may be down, or the address may be wrong."),
         _ => ("This page can't be displayed", "Something went wrong while loading this page."),
     };
     Some((title, msg))
@@ -32,28 +48,25 @@ pub fn describe(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> Option<(&'static str, 
 
 fn status_code(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> String {
     let name = match status.0 {
-        0 => "UNKNOWN",
-        1 => "CERTIFICATE_COMMON_NAME_IS_INCORRECT",
-        2 => "CERTIFICATE_EXPIRED",
-        3 => "CERTIFICATE_IS_INVALID",
-        4 => "CERTIFICATE_REVOKED",
-        5 => "CONNECTION_ABORTED",
-        6 => "CONNECTION_RESET",
-        7 => "CANNOT_CONNECT",
-        8 => "DISCONNECTED",
-        9 => "HTTP_INVALID_SERVER_RESPONSE",
-        10 => "HOST_NAME_NOT_RESOLVED",
-        11 => "OPERATION_CANCELED",
-        12 => "REDIRECT_FAILED",
-        13 => "TIMEOUT",
-        14 => "UNEXPECTED_ERROR",
-        15 => "VALID_AUTHENTICATION_CREDENTIALS_REQUIRED",
-        16 => "VALID_PROXY_AUTHENTICATION_REQUIRED",
-        17 => "TLS_CLIENT_AUTH_CERT_NEEDED",
-        18 => "PROXY_CONNECTION_REFUSED",
-        19 => "MALWARE_PHISHING_SITE",
-        20 => "CONNECTION_CLOSED",
-        21 => "SERVER_UNREACHABLE",
+        UNKNOWN => "UNKNOWN",
+        CERTIFICATE_COMMON_NAME_IS_INCORRECT => "CERTIFICATE_COMMON_NAME_IS_INCORRECT",
+        CERTIFICATE_EXPIRED => "CERTIFICATE_EXPIRED",
+        CLIENT_CERTIFICATE_CONTAINS_ERRORS => "CLIENT_CERTIFICATE_CONTAINS_ERRORS",
+        CERTIFICATE_REVOKED => "CERTIFICATE_REVOKED",
+        CERTIFICATE_IS_INVALID => "CERTIFICATE_IS_INVALID",
+        SERVER_UNREACHABLE => "SERVER_UNREACHABLE",
+        TIMEOUT => "TIMEOUT",
+        ERROR_HTTP_INVALID_SERVER_RESPONSE => "ERROR_HTTP_INVALID_SERVER_RESPONSE",
+        CONNECTION_ABORTED => "CONNECTION_ABORTED",
+        CONNECTION_RESET => "CONNECTION_RESET",
+        DISCONNECTED => "DISCONNECTED",
+        CANNOT_CONNECT => "CANNOT_CONNECT",
+        HOST_NAME_NOT_RESOLVED => "HOST_NAME_NOT_RESOLVED",
+        OPERATION_CANCELED => "OPERATION_CANCELED",
+        REDIRECT_FAILED => "REDIRECT_FAILED",
+        UNEXPECTED_ERROR => "UNEXPECTED_ERROR",
+        VALID_AUTHENTICATION_CREDENTIALS_REQUIRED => "VALID_AUTHENTICATION_CREDENTIALS_REQUIRED",
+        VALID_PROXY_AUTHENTICATION_REQUIRED => "VALID_PROXY_AUTHENTICATION_REQUIRED",
         n => return format!("ERROR_{n}"),
     };
     format!("ERR_{name}")
@@ -197,4 +210,45 @@ document.getElementById("copy").addEventListener("click", function () {{
         details_json = details_json,
         hue = hue,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webview2_status_values() {
+        assert_eq!(UNKNOWN, 0);
+        assert_eq!(CERTIFICATE_COMMON_NAME_IS_INCORRECT, 1);
+        assert_eq!(CERTIFICATE_EXPIRED, 2);
+        assert_eq!(CLIENT_CERTIFICATE_CONTAINS_ERRORS, 3);
+        assert_eq!(CERTIFICATE_REVOKED, 4);
+        assert_eq!(CERTIFICATE_IS_INVALID, 5);
+        assert_eq!(SERVER_UNREACHABLE, 6);
+        assert_eq!(TIMEOUT, 7);
+        assert_eq!(ERROR_HTTP_INVALID_SERVER_RESPONSE, 8);
+        assert_eq!(CONNECTION_ABORTED, 9);
+        assert_eq!(CONNECTION_RESET, 10);
+        assert_eq!(DISCONNECTED, 11);
+        assert_eq!(CANNOT_CONNECT, 12);
+        assert_eq!(HOST_NAME_NOT_RESOLVED, 13);
+        assert_eq!(OPERATION_CANCELED, 14);
+        assert_eq!(REDIRECT_FAILED, 15);
+        assert_eq!(UNEXPECTED_ERROR, 16);
+        assert_eq!(VALID_AUTHENTICATION_CREDENTIALS_REQUIRED, 17);
+        assert_eq!(VALID_PROXY_AUTHENTICATION_REQUIRED, 18);
+    }
+
+    #[test]
+    fn navigation_errors() {
+        let status = |n| COREWEBVIEW2_WEB_ERROR_STATUS(n);
+        assert!(describe(status(CONNECTION_ABORTED)).is_none());
+        assert!(describe(status(OPERATION_CANCELED)).is_none());
+        assert_eq!(describe(status(DISCONNECTED)).unwrap().0, "You're offline");
+        assert_eq!(describe(status(ERROR_HTTP_INVALID_SERVER_RESPONSE)).unwrap().0, "Invalid response");
+        assert_eq!(describe(status(HOST_NAME_NOT_RESOLVED)).unwrap().0, "This site can't be reached");
+        assert_eq!(describe(status(CONNECTION_RESET)).unwrap().1, "The connection was reset.");
+        assert_eq!(describe(status(CERTIFICATE_IS_INVALID)).unwrap().0, "Your connection isn't private");
+        assert_eq!(status_code(status(9)), "ERR_CONNECTION_ABORTED");
+    }
 }
