@@ -90,6 +90,19 @@ fn opts() -> LaunchOpts {
     parse_args(&std::env::args().skip(1).collect::<Vec<_>>())
 }
 
+fn instance_key() -> String {
+    session::data_dir().display().to_string().replace(['\\', ':'], "/")
+}
+
+fn pump_title(secondary: bool) -> HSTRING {
+    let title = format!("MiragePump-{}", instance_key());
+    if secondary {
+        HSTRING::from(format!("{title}-secondary-{}", std::process::id()))
+    } else {
+        HSTRING::from(title)
+    }
+}
+
 /// Result of the single-instance mutex check.
 enum Instance {
     /// First process: owns the session file.
@@ -105,7 +118,7 @@ enum Instance {
 /// explicit new-window launches become secondary windows.
 fn instance_kind(opts: &LaunchOpts) -> Instance {
     unsafe {
-        let key = session::data_dir().display().to_string().replace(['\\', ':'], "/");
+        let key = instance_key();
         let name = HSTRING::from(format!("Local\\Mirage-{key}"));
         let mutex = CreateMutexW(None, true, &name);
         if GetLastError() != ERROR_ALREADY_EXISTS {
@@ -113,7 +126,8 @@ fn instance_kind(opts: &LaunchOpts) -> Instance {
             return Instance::Primary;
         }
         if !opts.new_window && !opts.urls.is_empty() {
-            if let Ok(hwnd) = FindWindowW(w!("MirageWindow"), None) {
+            let title = HSTRING::from(format!("MiragePump-{key}"));
+            if let Ok(hwnd) = FindWindowExW(Some(HWND_MESSAGE), None, w!("MiragePump"), &title) {
                 let data = opts.urls.join("\u{1f}");
                 let cds = COPYDATASTRUCT { dwData: host::window::COPYDATA_OPEN, cbData: data.len() as u32, lpData: data.as_ptr() as _ };
                 let _ = SendMessageW(hwnd, WM_COPYDATA, None, Some(LPARAM(&cds as *const _ as isize)));
@@ -222,24 +236,30 @@ fn main() {
         if OleInitialize(None).is_err() {
             fatal("Failed to initialize COM.");
         }
+        let pump_title = pump_title(secondary);
+        if let Err(e) = host::window::create_pump(&pump_title) {
+            return fatal(&format!("Failed to create the message pump: {e}"));
+        }
         let geom = host::window::WindowGeom { pos: opts.pos, size: opts.size };
-        let hwnd = match host::window::create(Some(geom), secondary) {
+        let path = session::path();
+        let state = if secondary {
+            host::recover::set_secondary(true);
+            let base = session::load(&path);
+            secondary_state(base, &opts)
+        } else {
+            session::load(&path)
+        };
+        let hwnd = match host::window::create(Some(geom), secondary, state.focused_window) {
             Ok(h) => h,
             Err(e) => return fatal(&format!("Failed to create the window: {e}")),
         };
-        let path = session::path();
-        let (state, writer) = if secondary {
-            host::recover::set_secondary(true);
-            let base = session::load(&path);
-            (secondary_state(base, &opts), session::Writer::noop())
-        } else {
-            (session::load(&path), session::Writer::spawn(path))
-        };
+        let writer = if secondary { session::Writer::noop() } else { session::Writer::spawn(path) };
         let mut h = match host::Host::new(hwnd, state, writer) {
             Ok(h) => h,
             Err(e) => return fatal(&format!("Failed to initialize the compositor: {e}")),
         };
-        h.on_resize();
+        let w = h.state.focused_window;
+        h.on_resize(w);
         h.start();
         if !secondary {
             agent::start();

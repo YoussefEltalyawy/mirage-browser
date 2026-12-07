@@ -199,7 +199,7 @@ fn dispatch(h: &mut Host, conn: u64, req: Value, approved: bool) {
         };
         h.agent.prompts.insert(prompt_id, Prompt { conn, req: req.clone() });
         let agent = h.agent.conns.get(&conn).map(|c| c.agent.clone()).unwrap_or_default();
-        h.send(json!({
+        h.broadcast(json!({
             "kind": "agentPrompt",
             "id": prompt_id,
             "agent": agent,
@@ -587,7 +587,12 @@ fn highlight(h: &mut Host, _conn: u64, task: Option<SpaceId>, args: &[Value]) ->
     }
     // Same surface as live pointer moves, tagged to the space's active tab.
     let tab = h.state.space(space).and_then(|s| s.active);
-    h.send(json!({"kind": "agentCursor", "space": space, "tab": tab, "x": x, "y": y}));
+    let msg = json!({"kind": "agentCursor", "space": space, "tab": tab, "x": x, "y": y});
+    if let Some(tab) = tab {
+        h.send_for_tab(tab, msg);
+    } else {
+        h.broadcast(msg);
+    }
     Ok(json!(format!("{} mouse highlight shown.", space)))
 }
 

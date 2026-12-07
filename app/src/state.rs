@@ -687,6 +687,22 @@ impl State {
         }
     }
 
+    pub fn space_of(&self, id: WindowId) -> SpaceId {
+        if id == self.focused_window {
+            self.current_space
+        } else {
+            self.windows.iter().find(|window| window.id == id).map_or(self.current_space, |window| window.space)
+        }
+    }
+
+    pub fn sidebar_collapsed_of(&self, id: WindowId) -> bool {
+        if id == self.focused_window {
+            self.sidebar_collapsed
+        } else {
+            self.windows.iter().find(|window| window.id == id).is_some_and(|window| window.sidebar_collapsed)
+        }
+    }
+
     pub fn focus_window(&mut self, id: WindowId) -> bool {
         if !self.windows.iter().any(|window| window.id == id) {
             return false;
@@ -875,7 +891,11 @@ impl State {
     }
 
     pub fn content_left(&self) -> f64 {
-        if self.sidebar_collapsed {
+        self.content_left_for(self.focused_window)
+    }
+
+    pub fn content_left_for(&self, window: WindowId) -> f64 {
+        if self.sidebar_collapsed_of(window) {
             if self.is_adaptive() { 0.0 } else { INSET }
         } else {
             SIDEBAR_WIDTH
@@ -3344,6 +3364,23 @@ mod tests {
         assert_eq!(s.windows.len(), 1);
         assert_eq!(s.windows[0].space, s.current_space);
         assert_eq!(s.focused_window, s.windows[0].id);
+    }
+
+    #[test]
+    fn window_layout_state_helpers_use_focused_live_values() {
+        let mut s = State::default();
+        add_space(&mut s, 10, "Other", None);
+        s.windows[0].id = 100;
+        s.focused_window = 100;
+        s.current_space = 1;
+        s.sidebar_collapsed = true;
+        add_window(&mut s, 101, 10, false);
+        assert_eq!(s.space_of(100), 1);
+        assert!(s.sidebar_collapsed_of(100));
+        assert_eq!(s.space_of(101), 10);
+        assert!(!s.sidebar_collapsed_of(101));
+        assert_eq!(s.content_left_for(100), INSET);
+        assert_eq!(s.content_left_for(101), SIDEBAR_WIDTH);
     }
 
     #[test]
