@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
 import { act, on, passwordOp, type Action, type Tab } from "../ipc";
-import { activeTab, commandOpen, currentSpace, dark, openSettings, setCommandOpen, setOverviewOpen, setSettingsOpen, state } from "../store";
+import { activeTab, commandOpen, currentProfileKey, currentSpace, dark, openSettings, setCommandOpen, setOverviewOpen, setSettingsOpen, state } from "../store";
 import { IconGlobe, IconPlus, IconSearch } from "./icons";
 
 interface Item {
@@ -110,8 +110,16 @@ export default function CommandBar() {
     if (!commandOpen()) return [];
     const q = query().trim();
     const ql = q.toLowerCase();
+    const cur = currentProfileKey();
+    const inAgent = !!currentSpace()?.agent;
+    const spaceOk = (id: number) => {
+      const s = state.spaces.find((x) => x.id === id);
+      return !!s && (s.profile ?? null) === cur && (inAgent || !s.agent);
+    };
+    const inProfile = (t: Tab) => (t.essential ? (t.essentialProfile ?? null) === cur : spaceOk(t.space));
     const badge = (t: Tab) => (t.essential ? "Essential" : t.space === state.currentSpace ? undefined : state.spaces.find((s) => s.id === t.space)?.name);
-    const tabs = state.tabs.filter((t) => t.id !== currentSpace()?.active);
+    const tabs = state.tabs.filter((t) => t.id !== currentSpace()?.active && inProfile(t));
+    const closed = state.closed.map((c, i) => ({ c, i })).filter(({ c }) => spaceOk(c.space));
     if (!q) {
       const recent = [...tabs].sort((a, b) => b.lastActive - a.lastActive).slice(0, 6);
       return [
@@ -119,7 +127,7 @@ export default function CommandBar() {
           key: `t${t.id}`, kind: "tab", title: t.title || host(t.url), subtitle: badge(t) ?? host(t.url),
           icon: <TabIcon tab={t} />, run: run({ type: "activate", id: t.id }),
         })),
-        ...state.closed.slice(0, 3).map((c, i): Item => ({
+        ...closed.slice(0, 3).map(({ c, i }): Item => ({
           key: `c${i}`, kind: "closed", title: c.title || host(c.url), subtitle: "Recently closed",
           icon: <IconGlobe />, run: i === 0 ? run({ type: "reopenClosed" }) : run({ type: "newTab", url: c.url }),
         })),
@@ -145,9 +153,9 @@ export default function CommandBar() {
       const s = score(c.title, ql);
       if (s > 0) ranked.push([s, { ...c, icon: <IconPlus /> }]);
     }
-    state.closed.forEach((c, i) => {
+    closed.forEach(({ c, i }) => {
       const s = Math.max(score(c.title, ql), score(host(c.url), ql)) - 30;
-      if (s > 0) ranked.push([s, { key: `c${i}`, kind: "closed", title: c.title || host(c.url), subtitle: "Recently closed", icon: <IconGlobe />, run: run({ type: "newTab", url: c.url }) }]);
+      if (s > 0) ranked.push([s, { key: `c${i}`, kind: "closed", title: c.title || host(c.url), subtitle: "Recently closed", icon: <IconGlobe />, run: i === 0 ? run({ type: "reopenClosed" }) : run({ type: "newTab", url: c.url }) }]);
     });
     ranked.sort((a, b) => b[0] - a[0]);
     const top = ranked.slice(0, 7).map(([, it]) => it);
