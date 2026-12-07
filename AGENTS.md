@@ -95,6 +95,7 @@ repo under `docs/`.
     `SetResultFilePath` file (`<downloadDir>/<guid>`, allowAndName semantics).
   - A navigation that turns into a download (or a .pdf navigation we cancel to open the viewer) FAILS `NavigationCompleted` (status 9 / 14) and `DownloadStarting` fires AFTER it; the error page is delayed 200 ms and skipped when `download_nav`/`pdf_nav` saw that tab in the last 3 s.
   - `COREWEBVIEW2_WEB_ERROR_STATUS` must use the crate constants: 9 = `CONNECTION_ABORTED` / net::ERR_ABORTED and 14 = `OPERATION_CANCELED` never show an error page; failures with `HttpStatusCode > 0` keep the server's page. Stale `NavigationCompleted` events are dropped by `NavigationId`.
+  - Before Back, a failed navigation followed by Mirage's `NavigateToString` error page yields `Page.getNavigationHistory` `[..., A, failedURL, data:text/html error page]` (the visible error page reports `about:blank`); Back moves `currentIndex` to A. Forward retries the failed URL and can recreate the error page.
   - Navigation-to-download: do NOT subscribe to download operation events before `deferral.Complete()` (the op wedges IN_PROGRESS); a 500 ms poll + byte-completion fold covers fast downloads.
   - `Page.handleJavaScriptDialog`, `Browser.setDownloadBehavior`,
     `Page.setDownloadBehavior` are emulated in Rust (WV2 rejects them).
