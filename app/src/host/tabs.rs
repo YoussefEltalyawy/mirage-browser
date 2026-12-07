@@ -90,9 +90,7 @@ impl Host {
             .tab(id)
             .and_then(|t| self.state.space(t.space))
             .is_some_and(|s| s.is_agent());
-        if agent_tab {
-            crate::agent::cdp::wire_agent_webview(&v.core, id);
-        } else {
+        if !agent_tab {
             self.ensure_profile_extensions(id);
         }
         let visible = self.state.is_visible(id);
@@ -246,6 +244,7 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
         settings.SetAreHostObjectsAllowed(false)?;
         settings.SetIsWebMessageEnabled(false)?; // enabled per-navigation for the extension store only
         settings.SetAreDevToolsEnabled(true)?;
+        settings.SetAreDefaultScriptDialogsEnabled(false)?;
         // Mirage renders its own error pages (no Edge branding).
         let _ = settings.SetIsBuiltInErrorPageEnabled(false);
         if let Ok(s4) = settings.cast::<ICoreWebView2Settings4>() {
@@ -256,6 +255,108 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
         core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(crate::ext::STORE_SCRIPT), None)?;
         core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(super::passwords_host::AUTOFILL_SCRIPT), None)?;
         super::pdf::attach(core, id)?;
+
+        let mut script_dialog_token = 0i64;
+        core.add_ScriptDialogOpening(
+            &ScriptDialogOpeningEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let deferral = args.GetDeferral().ok();
+                defer(move |h| {
+                    if h.is_agent_profile_tab(id) {
+                        crate::agent::cdp::script_dialog_opened(h, id, args, deferral);
+                    } else {
+                        h.prompt_script_dialog(id, args, deferral);
+                    }
+                });
+                Ok(())
+            })),
+            &mut script_dialog_token,
+        )?;
+
+        if let Ok(core10) = core.cast::<ICoreWebView2_10>() {
+            let mut auth_token = 0i64;
+            core10.add_BasicAuthenticationRequested(
+                &BasicAuthenticationRequestedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let Some(deferral) = args.GetDeferral().ok() else {
+                        let _ = args.SetCancel(true);
+                        return Ok(());
+                    };
+                    defer(move |h| h.prompt_basic_auth(id, args, deferral));
+                    Ok(())
+                })),
+                &mut auth_token,
+            )?;
+        }
+
+        let mut permission_token = 0i64;
+        core.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let deferral = args.GetDeferral().ok();
+                let mut permission = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+                let _ = args.PermissionKind(&mut permission);
+                if permission == COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY {
+                    if let Some(deferral) = deferral {
+                        let _ = deferral.Complete();
+                    }
+                    return Ok(());
+                }
+                if let Some(deferral) = deferral {
+                    defer(move |h| h.prompt_permission(id, args, deferral, permission));
+                } else {
+                    let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                }
+                Ok(())
+            })),
+            &mut permission_token,
+        )?;
+
+        if let Ok(core14) = core.cast::<ICoreWebView2_14>() {
+            let mut cert_token = 0i64;
+            core14.add_ServerCertificateErrorDetected(
+                &ServerCertificateErrorDetectedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let deferral = args.GetDeferral().ok();
+                    let mut p = PWSTR::null();
+                    let _ = args.RequestUri(&mut p);
+                    let request_uri = take(p);
+                    defer(move |h| {
+                        if let Some(deferral) = deferral {
+                            let allowed = super::prompts::certificate_host_port(&request_uri)
+                                .is_some_and(|host| h.cert_allow.contains(&host));
+                            if allowed {
+                                let _ = args.SetAction(
+                                    COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW,
+                                );
+                            }
+                            let _ = deferral.Complete();
+                        }
+                    });
+                    Ok(())
+                })),
+                &mut cert_token,
+            )?;
+        }
+
+        if let Ok(core18) = core.cast::<ICoreWebView2_18>() {
+            let mut external_token = 0i64;
+            core18.add_LaunchingExternalUriScheme(
+                &LaunchingExternalUriSchemeEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let _ = args.SetCancel(true);
+                    let mut uri = PWSTR::null();
+                    let _ = args.Uri(&mut uri);
+                    let uri = take(uri);
+                    let mut origin = PWSTR::null();
+                    let _ = args.InitiatingOrigin(&mut origin);
+                    let origin = take(origin);
+                    defer(move |h| h.prompt_external_uri(id, uri, origin));
+                    Ok(())
+                })),
+                &mut external_token,
+            )?;
+        }
 
         // Download manager: every tab webview. Agent-profile tabs with an
         // active setDownloadBehavior are re-routed to the CDP emulation path
@@ -357,6 +458,34 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 let mut p = PWSTR::null();
                 args.Uri(&mut p)?;
                 let uri = take(p);
+                defer(move |h| h.dismiss_page_prompts_for_tab(id));
+                if uri == "mirage://cert-proceed" {
+                    args.SetCancel(true)?;
+                    defer(move |h| {
+                        if h.state.tab(id).is_none() {
+                            return;
+                        }
+                        let Some((failed_url, status)) = h.tab_errors.get(&id).cloned() else {
+                            return;
+                        };
+                        if !super::errorpage::is_certificate_error(status) {
+                            return;
+                        }
+                        let Some(host) = super::prompts::certificate_host_port(&failed_url) else {
+                            return;
+                        };
+                        h.cert_allow.insert(host);
+                        if let Some(v) = h.views.get(&id) {
+                            let _ = v.core.Navigate(&HSTRING::from(failed_url));
+                        }
+                    });
+                    return Ok(());
+                }
+                if uri.starts_with("http://") || uri.starts_with("https://") {
+                    defer(move |h| {
+                        h.tab_errors.remove(&id);
+                    });
+                }
                 if super::ui::is_app_url(&uri) {
                     // Tabs must never load the chrome UI (it has privileged messaging).
                     args.SetCancel(true)?;
@@ -544,7 +673,7 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                             };
                             let setting = h.state.settings.theme.clone();
                             let theme = if setting == "dark" { "dark" } else if setting == "light" { "light" } else { "system" };
-                            h.tab_errors.insert(id, failed.clone());
+                            h.tab_errors.insert(id, (failed.clone(), status));
                             if let Some(v) = h.views.get(&id) {
                                 let hue = h
                                     .state

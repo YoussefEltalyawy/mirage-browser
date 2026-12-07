@@ -124,6 +124,7 @@ impl Host {
                 self.emit_screenshot_info();
                 self.emit_agents();
                 self.emit_downloads();
+                self.replay_page_prompts();
                 // Restore the visible tab(s) only after the chrome has painted; activating
                 // the active tab recreates a split's partner through the reducer diff.
                 if let Some(id) = self.state.active() {
@@ -166,6 +167,35 @@ impl Host {
             Some("agentPromptResult") => {
                 if let (Some(id), Some(allow)) = (msg["id"].as_u64(), msg["allow"].as_bool()) {
                     crate::agent::approval_result(self, id, allow);
+                }
+            }
+            Some("pageDialogResult") => {
+                if let Some(id) = msg["id"].as_u64() {
+                    self.page_dialog_result(
+                        id,
+                        msg["accept"].as_bool().unwrap_or(false),
+                        msg["text"].as_str().unwrap_or_default(),
+                    );
+                }
+            }
+            Some("authPromptResult") => {
+                if let Some(id) = msg["id"].as_u64() {
+                    self.auth_prompt_result(
+                        id,
+                        msg["cancel"].as_bool().unwrap_or(true),
+                        msg["username"].as_str().unwrap_or_default(),
+                        msg["password"].as_str().unwrap_or_default(),
+                    );
+                }
+            }
+            Some("externalPromptResult") => {
+                if let Some(id) = msg["id"].as_u64() {
+                    self.external_prompt_result(id, msg["open"].as_bool().unwrap_or(false));
+                }
+            }
+            Some("permissionPromptResult") => {
+                if let Some(id) = msg["id"].as_u64() {
+                    self.permission_prompt_result(id, msg["allow"].as_bool().unwrap_or(false));
                 }
             }
             Some("agentSettings") => self.on_agent_settings(&msg),

@@ -46,6 +46,17 @@ pub fn describe(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> Option<(&'static str, 
     Some((title, msg))
 }
 
+pub fn is_certificate_error(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> bool {
+    matches!(
+        status.0,
+        CERTIFICATE_COMMON_NAME_IS_INCORRECT
+            | CERTIFICATE_EXPIRED
+            | CLIENT_CERTIFICATE_CONTAINS_ERRORS
+            | CERTIFICATE_REVOKED
+            | CERTIFICATE_IS_INVALID
+    )
+}
+
 fn status_code(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> String {
     let name = match status.0 {
         UNKNOWN => "UNKNOWN",
@@ -104,6 +115,11 @@ pub fn render(failed_url: &str, status: COREWEBVIEW2_WEB_ERROR_STATUS, title: &s
     let details_json = serde_json::to_string(&format!("{}\n{}\n{}", title, failed_url, code))
         .unwrap_or_else(|_| "\"\"".into())
         .replace("</", "<\\/");
+    let cert_button = if is_certificate_error(status) {
+        r#"<button id="cert-proceed" type="button">Proceed anyway (unsafe)</button>"#
+    } else {
+        ""
+    };
     let theme_attr = match theme {
         "dark" => " data-theme=\"dark\"",
         "light" => " data-theme=\"light\"",
@@ -187,6 +203,7 @@ html[data-theme="dark"] button.primary:hover {{ background: oklch(0.75 0.14 {hue
 <div class="btns">
 <button id="retry" type="button" class="primary">Try again</button>
 <button id="copy" type="button">Copy details</button>
+{cert_button}
 </div>
 <p class="code">{code}</p>
 </main>
@@ -198,6 +215,10 @@ document.getElementById("copy").addEventListener("click", function () {{
   if (navigator.clipboard) navigator.clipboard.writeText({details_json});
   this.textContent = "Copied";
 }});
+var proceed = document.getElementById("cert-proceed");
+if (proceed) proceed.addEventListener("click", function () {{
+  location.href = "mirage://cert-proceed";
+}});
 </script>
 </body></html>"#,
         theme_attr = theme_attr,
@@ -208,6 +229,7 @@ document.getElementById("copy").addEventListener("click", function () {{
         code = escape_html(&code),
         url_json = url_json,
         details_json = details_json,
+        cert_button = cert_button,
         hue = hue,
     )
 }
@@ -250,5 +272,45 @@ mod tests {
         assert_eq!(describe(status(CONNECTION_RESET)).unwrap().1, "The connection was reset.");
         assert_eq!(describe(status(CERTIFICATE_IS_INVALID)).unwrap().0, "Your connection isn't private");
         assert_eq!(status_code(status(9)), "ERR_CONNECTION_ABORTED");
+    }
+
+    #[test]
+    fn certificate_error_statuses() {
+        let status = |n| COREWEBVIEW2_WEB_ERROR_STATUS(n);
+        for n in [
+            CERTIFICATE_COMMON_NAME_IS_INCORRECT,
+            CERTIFICATE_EXPIRED,
+            CLIENT_CERTIFICATE_CONTAINS_ERRORS,
+            CERTIFICATE_REVOKED,
+            CERTIFICATE_IS_INVALID,
+        ] {
+            assert!(is_certificate_error(status(n)));
+        }
+        assert!(!is_certificate_error(status(UNKNOWN)));
+        assert!(!is_certificate_error(status(SERVER_UNREACHABLE)));
+    }
+
+    #[test]
+    fn certificate_proceed_button_is_limited_to_certificate_errors() {
+        let page = render(
+            "https://example.test/",
+            COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID,
+            "Your connection isn't private",
+            "Certificate error",
+            "light",
+            262,
+        );
+        assert!(page.contains("Proceed anyway (unsafe)"));
+        assert!(page.contains("mirage://cert-proceed"));
+
+        let page = render(
+            "https://example.test/",
+            COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET,
+            "Can't connect to this site",
+            "Connection reset",
+            "light",
+            262,
+        );
+        assert!(!page.contains("Proceed anyway (unsafe)"));
     }
 }
