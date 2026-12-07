@@ -1,5 +1,5 @@
-//! Native browser host: one Win32 window, a DirectComposition visual tree, and WebView2
-//! controllers in visual-hosting mode (pages and the chrome UI are GPU layers we composite).
+//! Native browser host: per-window DirectComposition visual trees and WebView2 controllers in
+//! visual-hosting mode, with shared browser services in `Host`.
 //!
 //! Threading: everything lives on the UI thread. WebView2 callbacks and window messages can be
 //! re-entrant (a COM call may synchronously raise an event), so callbacks never touch `Host`
@@ -33,7 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ext::Extensions;
 use crate::session::Writer;
-use crate::state::{Action, Effect, Nav, State, TabId, ZoomStep, INSET, RADIUS, SPLIT_GAP, TOPBAR};
+use crate::state::{Action, Effect, Nav, State, TabId, WindowId, ZoomStep, INSET, RADIUS, SPLIT_GAP, TOPBAR};
 use view::View;
 
 pub const WM_APP_DRAIN: u32 = WM_APP + 1;
@@ -67,22 +67,22 @@ thread_local! {
     static MODAL_ACTIVE: Cell<bool> = const { Cell::new(false) };
     static DRAIN_POSTED: Cell<bool> = const { Cell::new(false) };
 }
-static HWND_MAIN: AtomicIsize = AtomicIsize::new(0);
+static HWND_PUMP: AtomicIsize = AtomicIsize::new(0);
 
-pub fn main_hwnd() -> HWND {
-    HWND(HWND_MAIN.load(Ordering::Relaxed) as _)
+pub fn pump_hwnd() -> HWND {
+    HWND(HWND_PUMP.load(Ordering::Relaxed) as _)
 }
 
 /// Runs `f` with the host after the current callback returns (UI thread only).
 pub fn defer(f: impl FnOnce(&mut Host) + 'static) {
     QUEUE.with(|q| q.borrow_mut().push_back(Box::new(f)));
     // Before the window exists, just queue; `install` kicks the first drain.
-    if main_hwnd().0.is_null() {
+    if pump_hwnd().0.is_null() {
         return;
     }
     if !DRAIN_POSTED.with(|p| p.replace(true)) {
         unsafe {
-            let _ = PostMessageW(Some(main_hwnd()), WM_APP_DRAIN, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(pump_hwnd()), WM_APP_DRAIN, WPARAM(0), LPARAM(0));
         }
     }
 }
@@ -99,14 +99,14 @@ pub fn run_unborrowed(f: impl FnOnce() + 'static) {
 /// Never re-posts while a modal unborrowed job is active — posted messages preempt
 /// WM_PAINT, and a re-post flood is what starved native file dialogs of painting.
 fn kick_drain_if_pending() {
-    if main_hwnd().0.is_null() {
+    if pump_hwnd().0.is_null() {
         return;
     }
     let pending = QUEUE.with(|q| !q.borrow().is_empty())
         || (!MODAL_ACTIVE.with(|m| m.get()) && UNBORROWED.with(|u| !u.borrow().is_empty()));
     if pending && !DRAIN_POSTED.with(|p| p.replace(true)) {
         unsafe {
-            let _ = PostMessageW(Some(main_hwnd()), WM_APP_DRAIN, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(pump_hwnd()), WM_APP_DRAIN, WPARAM(0), LPARAM(0));
         }
     }
 }
@@ -116,7 +116,7 @@ pub fn post(f: impl FnOnce(&mut Host) + Send + 'static) {
     let job: Box<Box<dyn FnOnce(&mut Host) + Send>> = Box::new(Box::new(f));
     let ptr = Box::into_raw(job) as isize;
     unsafe {
-        if PostMessageW(Some(main_hwnd()), WM_APP_RUN, WPARAM(0), LPARAM(ptr)).is_err() {
+        if PostMessageW(Some(pump_hwnd()), WM_APP_RUN, WPARAM(0), LPARAM(ptr)).is_err() {
             drop(Box::from_raw(ptr as *mut Box<dyn FnOnce(&mut Host) + Send>));
         }
     }
@@ -181,12 +181,11 @@ pub(crate) fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> Option<R> {
     r
 }
 
-pub(crate) fn set_main_hwnd(hwnd: HWND) {
-    HWND_MAIN.store(hwnd.0 as isize, Ordering::Relaxed);
+pub(crate) fn set_pump_hwnd(hwnd: HWND) {
+    HWND_PUMP.store(hwnd.0 as isize, Ordering::Relaxed);
 }
 
 pub(crate) fn install(host: Host) {
-    set_main_hwnd(host.hwnd);
     HOST.with(|h| *h.borrow_mut() = Some(host));
     DRAIN_POSTED.with(|p| p.set(false));
     defer(|_| {});
@@ -237,16 +236,63 @@ pub struct Fullscreen {
     pub style: i32,
 }
 
-pub struct Host {
+pub struct Win {
+    pub id: crate::state::WindowId,
     pub hwnd: HWND,
-    pub dcomp: IDCompositionDesktopDevice,
     pub _target: IDCompositionTarget,
+    pub root: IDCompositionVisual2,
     pub tabs_layer: IDCompositionVisual2,
     pub ui_layer: IDCompositionVisual2,
     pub popup_layer: IDCompositionVisual2,
-    pub env: Option<ICoreWebView2Environment>,
     pub ui: Option<View>,
     pub ui_ready: bool,
+    pub scale: f64,
+    pub client: (i32, i32),
+    pub regions: Regions,
+    pub input: input::InputState,
+    pub fullscreen: Option<Fullscreen>,
+    pub popup: Option<crate::ext::popup::Popup>,
+    pub popup_pending: Option<(u64, String)>,
+}
+
+impl Win {
+    fn new(id: crate::state::WindowId, hwnd: HWND, dcomp: &IDCompositionDesktopDevice) -> windows::core::Result<Self> {
+        unsafe {
+            let target = dcomp.CreateTargetForHwnd(hwnd, true)?;
+            let root = dcomp.CreateVisual()?;
+            target.SetRoot(&root)?;
+            let tabs_layer = dcomp.CreateVisual()?;
+            let ui_layer = dcomp.CreateVisual()?;
+            let popup_layer = dcomp.CreateVisual()?;
+            for layer in [&tabs_layer, &ui_layer, &popup_layer] {
+                root.AddVisual(layer, false, None)?;
+            }
+            Ok(Self {
+                id,
+                hwnd,
+                _target: target,
+                root,
+                tabs_layer,
+                ui_layer,
+                popup_layer,
+                ui: None,
+                ui_ready: false,
+                scale: 1.0,
+                client: (0, 0),
+                regions: Regions::default(),
+                input: input::InputState::default(),
+                fullscreen: None,
+                popup: None,
+                popup_pending: None,
+            })
+        }
+    }
+}
+
+pub struct Host {
+    pub dcomp: IDCompositionDesktopDevice,
+    pub wins: HashMap<crate::state::WindowId, Win>,
+    pub env: Option<ICoreWebView2Environment>,
     pub views: HashMap<TabId, View>,
     /// Tab -> (page scheme, normalized host, username, ms timestamp) for two-step sign-in pages.
     pub pw_identifiers: HashMap<TabId, (String, String, String, u64)>,
@@ -268,7 +314,7 @@ pub struct Host {
     /// (redirected into the viewer); its failure must not error-page.
     pub pdf_nav: HashMap<TabId, u64>,
     /// Tabs whose controller is being created (Create effect issued, not finished).
-    pub creating: HashMap<TabId, String>,
+    pub creating: HashMap<TabId, (String, WindowId)>,
     /// New-window requests waiting for their tab's controller (window.open / tabs.create).
     pub adopt: HashMap<TabId, (ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2Deferral)>,
     /// Deferred remote PDF fetches waiting on a background download.
@@ -276,16 +322,8 @@ pub struct Host {
     pub pdf_fetch_seq: u64,
     pub state: State,
     pub writer: Writer,
-    pub scale: f64,
-    pub client: (i32, i32),
-    pub regions: Regions,
-    pub input: input::InputState,
-    pub fullscreen: Option<Fullscreen>,
     pub ext: Extensions,
     pub vaults: std::collections::HashMap<String, crate::passwords::PasswordVault>,
-    pub popup: Option<crate::ext::popup::Popup>,
-    /// (token, extension id) of a popup whose controller is still being created.
-    pub popup_pending: Option<(u64, String)>,
     pub popup_seq: u64,
     /// Agent bridge state (named-pipe connections, CDP sessions, approvals).
     pub agent: crate::agent::AgentState,
@@ -311,35 +349,59 @@ pub struct Host {
 }
 
 impl Host {
+    pub fn win(&self, id: WindowId) -> Option<&Win> {
+        self.wins.get(&id)
+    }
+
+    pub fn win_mut(&mut self, id: WindowId) -> Option<&mut Win> {
+        self.wins.get_mut(&id)
+    }
+
+    pub fn focused(&self) -> &Win {
+        self.win(self.state.focused_window).expect("focused window exists")
+    }
+
+    pub fn focused_mut(&mut self) -> &mut Win {
+        self.win_mut(self.state.focused_window).expect("focused window exists")
+    }
+
+    pub fn win_of_hwnd(&self, hwnd: HWND) -> Option<WindowId> {
+        self.wins.values().find(|win| win.hwnd == hwnd).map(|win| win.id)
+    }
+
+    pub fn win_of_tab(&self, tab: TabId) -> WindowId {
+        self.state.window_of_tab(tab).unwrap_or(self.state.focused_window)
+    }
+
+    pub fn focus_from_window(&mut self, id: WindowId) -> bool {
+        if !self.wins.contains_key(&id) {
+            return false;
+        }
+        let changed = self.state.focused_window != id;
+        if !self.state.focus_window(id) {
+            return false;
+        }
+        if changed {
+            self.emit_state();
+            self.layout_all(true);
+        }
+        true
+    }
+
     pub fn new(hwnd: HWND, state: State, writer: Writer) -> windows::core::Result<Self> {
         unsafe {
             let dcomp: IDCompositionDesktopDevice = DCompositionCreateDevice2(None)?;
-            let target = dcomp.CreateTargetForHwnd(hwnd, true)?;
-            let root = dcomp.CreateVisual()?;
-            target.SetRoot(&root)?;
-            // Z-order (back to front): pages, chrome UI (transparent over the content area), popups.
-            let tabs_layer = dcomp.CreateVisual()?;
-            let ui_layer = dcomp.CreateVisual()?;
-            let popup_layer = dcomp.CreateVisual()?;
-            for layer in [&tabs_layer, &ui_layer, &popup_layer] {
-                root.AddVisual(layer, false, None)?;
-            }
+            let win = Win::new(state.focused_window, hwnd, &dcomp)?;
             dcomp.Commit()?;
             let env = |k: &str, d: u64| {
                 cfg!(debug_assertions).then(|| std::env::var(k).ok().and_then(|v| v.parse().ok())).flatten().unwrap_or(d)
             };
             let sweep = (env("MIRAGE_SUSPEND_MS", 2 * 60_000), env("MIRAGE_DISCARD_MS", 15 * 60_000));
-            SetTimer(Some(hwnd), TIMER_SWEEP, env("MIRAGE_SWEEP_MS", 30_000) as u32, None);
-            Ok(Self {
-                hwnd,
+            SetTimer(Some(pump_hwnd()), TIMER_SWEEP, env("MIRAGE_SWEEP_MS", 30_000) as u32, None);
+            let host = Self {
                 dcomp,
-                _target: target,
-                tabs_layer,
-                ui_layer,
-                popup_layer,
+                wins: HashMap::from([(win.id, win)]),
                 env: None,
-                ui: None,
-                ui_ready: false,
                 views: HashMap::new(),
                 pw_identifiers: HashMap::new(),
                 finds: HashMap::new(),
@@ -357,15 +419,8 @@ impl Host {
                 pdf_fetch_seq: 0,
                 state,
                 writer,
-                scale: 1.0,
-                client: (0, 0),
-                regions: Regions::default(),
-                input: input::InputState::default(),
-                fullscreen: None,
                 ext: Extensions::load(),
                 vaults: std::collections::HashMap::new(),
-                popup: None,
-                popup_pending: None,
                 popup_seq: 0,
                 agent: crate::agent::AgentState::default(),
                 downloads: crate::downloads::load(),
@@ -380,7 +435,9 @@ impl Host {
                 timers: HashMap::new(),
                 next_timer: FIRST_ONESHOT_TIMER,
                 sweep,
-            })
+            };
+            host.apply_theme();
+            Ok(host)
         }
     }
 
@@ -396,7 +453,7 @@ impl Host {
         self.next_timer += 1;
         self.timers.insert(id, Box::new(f));
         unsafe {
-            SetTimer(Some(self.hwnd), id, ms, None);
+            SetTimer(Some(pump_hwnd()), id, ms, None);
         }
     }
 
@@ -411,7 +468,7 @@ impl Host {
             return;
         }
         unsafe {
-            let _ = KillTimer(Some(self.hwnd), id);
+            let _ = KillTimer(Some(pump_hwnd()), id);
         }
         if let Some(job) = self.timers.remove(&id) {
             job(self);
@@ -420,40 +477,43 @@ impl Host {
 
     // ---------- layout ----------
 
-    pub fn px(&self, logical: f64) -> i32 {
-        (logical * self.scale).round() as i32
+    pub fn px(&self, w: WindowId, logical: f64) -> i32 {
+        (logical * self.win(w).expect("window exists").scale).round() as i32
     }
 
     /// The page area in physical client pixels.
-    pub fn content_rect(&self) -> RECT {
-        let (w, h) = self.client;
-        if self.fullscreen.is_some() {
-            return RECT { left: 0, top: 0, right: w, bottom: h };
+    pub fn content_rect(&self, w: WindowId) -> RECT {
+        let win = self.win(w).expect("window exists");
+        let (width, height) = win.client;
+        if win.fullscreen.is_some() {
+            return RECT { left: 0, top: 0, right: width, bottom: height };
         }
+        let left = self.px(w, self.state.content_left_for(w));
         if self.state.is_adaptive() {
-            return RECT { left: self.px(self.state.content_left()), top: self.px(TOPBAR), right: w, bottom: h };
+            return RECT { left, top: self.px(w, TOPBAR), right: width, bottom: height };
         }
-        let inset = self.px(INSET);
-        RECT { left: self.px(self.state.content_left()), top: self.px(TOPBAR), right: w - inset, bottom: h - inset }
+        let inset = self.px(w, INSET);
+        RECT { left, top: self.px(w, TOPBAR), right: width - inset, bottom: height - inset }
     }
 
-    pub fn radius(&self) -> f32 {
-        if self.fullscreen.is_some() || self.state.is_adaptive() {
+    pub fn radius(&self, w: WindowId) -> f32 {
+        if self.win(w).expect("window exists").fullscreen.is_some() || self.state.is_adaptive() {
             0.0
         } else {
-            (RADIUS * self.scale) as f32
+            (RADIUS * self.win(w).expect("window exists").scale) as f32
         }
     }
 
     /// The on-screen rect of a tab: half of the content area when its split is active.
-    pub fn tab_rect(&self, id: TabId) -> RECT {
-        if self.fullscreen.is_some() {
-            return RECT { left: 0, top: 0, right: self.client.0, bottom: self.client.1 };
+    pub fn tab_rect(&self, w: WindowId, id: TabId) -> RECT {
+        let win = self.win(w).expect("window exists");
+        if win.fullscreen.is_some() {
+            return RECT { left: 0, top: 0, right: win.client.0, bottom: win.client.1 };
         }
-        if let Some(sp) = self.state.active_split() {
+        if let Some(sp) = self.state.active_split_in(self.state.space_of(w)) {
             if id == sp.left || id == sp.right {
-                let c = self.content_rect();
-                let gap = self.px(SPLIT_GAP);
+                let c = self.content_rect(w);
+                let gap = self.px(w, SPLIT_GAP);
                 let usable = (c.right - c.left - gap).max(2);
                 let lw = ((usable as f64) * sp.ratio).round() as i32;
                 if id == sp.left {
@@ -462,34 +522,33 @@ impl Host {
                 return RECT { left: c.left + lw + gap, top: c.top, right: c.right, bottom: c.bottom };
             }
         }
-        self.content_rect()
+        self.content_rect(w)
     }
 
-    /// Repositions all views. `animate_from` slides the visible page from its old x.
-    pub fn layout(&mut self, animate: bool) {
-        let radius = self.radius();
-        let (w, h) = self.client;
-        if let Some(ui) = self.ui.as_mut() {
-            ui.set_rect(RECT { left: 0, top: 0, right: w, bottom: h }, 0.0);
+    /// Repositions the views owned by one window.
+    pub fn layout(&mut self, w: WindowId, animate: bool) {
+        let radius = self.radius(w);
+        let client = self.win(w).expect("window exists").client;
+        if let Some(ui) = self.win_mut(w).and_then(|win| win.ui.as_mut()) {
+            ui.set_rect(RECT { left: 0, top: 0, right: client.0, bottom: client.1 }, 0.0);
         }
-        let visible = self.state.visible_tabs();
-        let rects: std::collections::HashMap<TabId, RECT> =
-            self.views.keys().map(|id| (*id, self.tab_rect(*id))).collect();
+        let visible = self.state.visible_tabs_in(self.state.space_of(w));
+        let ids: Vec<_> = self.views.keys().copied().filter(|id| self.win_of_tab(*id) == w).collect();
+        let rects: std::collections::HashMap<TabId, RECT> = ids.iter().map(|id| (*id, self.tab_rect(w, *id))).collect();
         let mut settle = Vec::new();
-        for (id, v) in self.views.iter_mut() {
-            let rect = rects[id];
+        for id in ids {
+            let Some(v) = self.views.get_mut(&id) else { continue };
+            let rect = rects[&id];
             let old = v.rect;
-            let sliding = animate && visible.contains(id) && (old.left - rect.left).abs() > 1;
+            let sliding = animate && visible.contains(&id) && (old.left - rect.left).abs() > 1;
             if !sliding {
                 v.set_rect(rect, radius);
                 continue;
             }
             let (old_w, old_h) = (old.right - old.left, old.bottom - old.top);
             if rect.right - rect.left < old_w {
-                // Getting narrower (sidebar expanding): slide at the old width so no gap opens on
-                // the right, and resize once the slide ends (a single reflow).
                 v.set_rect(RECT { left: rect.left, top: rect.top, right: rect.left + old_w, bottom: rect.top + old_h }, radius);
-                settle.push(*id);
+                settle.push(id);
             } else {
                 v.set_rect(rect, radius);
             }
@@ -497,9 +556,9 @@ impl Host {
         }
         if !settle.is_empty() {
             self.after(SIDEBAR_MS as u32 + 10, move |h| {
-                let radius = h.radius();
+                let radius = h.radius(w);
                 for id in &settle {
-                    let rect = h.tab_rect(*id);
+                    let rect = h.tab_rect(w, *id);
                     if let Some(v) = h.views.get_mut(id) {
                         v.set_rect(rect, radius);
                     }
@@ -507,22 +566,40 @@ impl Host {
                 h.commit();
             });
         }
-        let (scale, client) = (self.scale, self.client);
-        if let Some(p) = self.popup.as_mut() {
-            p.clamp(scale, client);
+        if let Some(win) = self.win_mut(w) {
+            if let Some(popup) = win.popup.as_mut() {
+                popup.clamp(win.scale, win.client);
+            }
         }
         self.commit();
     }
 
+    pub fn layout_all(&mut self, animate: bool) {
+        let windows: Vec<_> = self.wins.keys().copied().collect();
+        for window in windows {
+            self.layout(window, animate);
+        }
+    }
+
     // ---------- UI bridge ----------
 
-    pub fn send(&self, msg: Value) {
-        if let Some(ui) = self.ui.as_ref().filter(|_| self.ui_ready) {
+    pub fn send_to(&self, w: WindowId, msg: Value) {
+        if let Some(ui) = self.win(w).and_then(|win| win.ui.as_ref().filter(|_| win.ui_ready)) {
             let json = msg.to_string();
             unsafe {
                 let _ = ui.core.PostWebMessageAsJson(&windows::core::HSTRING::from(json));
             }
         }
+    }
+
+    pub fn broadcast(&self, msg: Value) {
+        for w in self.wins.keys().copied().collect::<Vec<_>>() {
+            self.send_to(w, msg.clone());
+        }
+    }
+
+    pub fn send_for_tab(&self, tab: TabId, msg: Value) {
+        self.send_to(self.win_of_tab(tab), msg);
     }
 
     pub fn emit_state(&self) {
@@ -534,36 +611,42 @@ impl Host {
             .take(10)
             .map(|c| json!({ "url": c.url, "title": c.title, "space": c.space }))
             .collect();
-        self.send(json!({ "kind": "state", "state": {
-            "spaces": s.spaces,
-            "currentSpace": s.current_space,
-            "tabs": s.tabs,
-            "sidebarCollapsed": s.sidebar_collapsed,
-            "closed": closed,
-            "settings": s.settings,
-            "profiles": s.profiles,
-            "splits": s.splits,
-        }}));
+        for w in self.wins.keys().copied().collect::<Vec<_>>() {
+            self.send_to(w, json!({ "kind": "state", "state": {
+                "spaces": s.spaces,
+                "currentSpace": s.space_of(w),
+                "tabs": s.tabs,
+                "sidebarCollapsed": s.sidebar_collapsed_of(w),
+                "closed": closed,
+                "settings": s.settings,
+                "profiles": s.profiles,
+                "splits": s.splits,
+                "windowId": w,
+                "focused": w == s.focused_window,
+            }}));
+        }
     }
 
     pub fn emit_tab(&self, id: TabId) {
         if let Some(t) = self.state.tab(id) {
-            self.send(json!({ "kind": "tab", "tab": t }));
+            self.send_for_tab(id, json!({ "kind": "tab", "tab": t }));
         }
     }
 
-    pub fn emit_window(&self) {
-        let maximized = unsafe { IsZoomed(self.hwnd).as_bool() };
-        self.send(json!({ "kind": "window", "maximized": maximized, "fullscreen": self.fullscreen.is_some() }));
+    pub fn emit_window(&self, w: WindowId) {
+        let Some(win) = self.win(w) else { return };
+        let maximized = unsafe { IsZoomed(win.hwnd).as_bool() };
+        self.send_to(w, json!({ "kind": "window", "maximized": maximized, "fullscreen": win.fullscreen.is_some() }));
     }
 
     /// In fullscreen the chrome UI layer is transparent to the eye AND mostly to input —
     /// except when a modal (region picker, command bar), an overlay (toast button) or a
     /// toast is up: then the UI must composite over the page.
-    pub fn sync_ui_layer_opacity(&self) {
-        let hidden = self.fullscreen.is_some() && !self.regions.needs_fullscreen_ui();
+    pub fn sync_ui_layer_opacity(&self, w: WindowId) {
+        let Some(win) = self.win(w) else { return };
+        let hidden = win.fullscreen.is_some() && !win.regions.needs_fullscreen_ui();
         unsafe {
-            if let Ok(v3) = self.ui_layer.cast::<IDCompositionVisual3>() {
+            if let Ok(v3) = win.ui_layer.cast::<IDCompositionVisual3>() {
                 let _ = v3.SetOpacity2(if hidden { 0.0 } else { 1.0 });
             }
         }
@@ -603,14 +686,15 @@ impl Host {
     }
 
     /// Autofill popover rect of the current profile's vault (no lazy load).
-    pub fn pw_autofill_rect(&self) -> Option<[f64; 4]> {
-        let key = self.pw_key_current();
+    pub fn pw_autofill_rect(&self, w: WindowId) -> Option<[f64; 4]> {
+        let key = self.visible_tab(w).map(|tab| self.pw_key_tab(tab)).unwrap_or_else(|| self.pw_key_current());
         self.vaults.get(&key).and_then(|v| v.autofill_rect)
     }
 
     pub fn dispatch(&mut self, action: Action) {
         let profile_before = self.state.current_profile();
-        let visible_before = self.visible_tab();
+        let focused_before = self.state.focused_window;
+        let visible_before = self.visible_tab(focused_before);
         let persist = !matches!(
             action,
             Action::FocusOmnibox
@@ -631,16 +715,21 @@ impl Host {
                 | Action::Sweep { .. }
         );
         let fx = self.state.reduce(action);
-        if let Some(id) = visible_before.filter(|id| self.visible_tab() != Some(*id)) {
+        if let Some(id) = visible_before.filter(|id| self.visible_tab(self.state.focused_window) != Some(*id)) {
             self.stop_find(id);
         }
-        self.dismiss_autofill();
+        self.dismiss_autofill(focused_before);
         // Fullscreen trap guard: switching/closing/opening tabs while in fullscreen
         // must leave fullscreen first (the incoming page has no fullscreenElement,
         // so Escape would do nothing and the chrome UI would stay hidden).
-        if let Some(fs_tab) = self.fullscreen.as_ref().and_then(|f| f.tab) {
-            if self.state.active() != Some(fs_tab) || self.state.tab(fs_tab).is_none() {
-                self.exit_fullscreen();
+        for (w, fs_tab) in self
+            .wins
+            .iter()
+            .filter_map(|(w, win)| win.fullscreen.as_ref().and_then(|fs| fs.tab.map(|tab| (*w, tab))))
+            .collect::<Vec<_>>()
+        {
+            if self.state.active_in(self.state.space_of(w)) != Some(fs_tab) || self.state.tab(fs_tab).is_none() {
+                self.exit_fullscreen(w);
             }
         }
         let (ui, rest): (Vec<_>, Vec<_>) = fx.into_iter().partition(|e| matches!(e, Effect::Ui(..)));
@@ -711,22 +800,25 @@ impl Host {
                 }
             }
             Effect::Show(id) => {
-                let rect = self.tab_rect(id);
-                let radius = self.radius();
+                let w = self.win_of_tab(id);
+                let rect = self.tab_rect(w, id);
+                let radius = self.radius(w);
+                let tabs_layer = self.win(w).expect("tab window exists").tabs_layer.clone();
                 if let Some(v) = self.views.get_mut(&id) {
                     v.set_rect(rect, radius);
-                    v.raise(&self.tabs_layer);
+                    v.raise(&tabs_layer);
                     v.set_visible(true);
-                    v.set_gpu_hidden(&self.tabs_layer, false);
+                    v.set_gpu_hidden(&tabs_layer, false);
                     tabs::set_background(v, false);
                     v.fade_in(&self.dcomp, FADE_MS);
-                    if self.state.active() == Some(id) {
-                        self.focus(Target::Tab(id));
+                    if self.state.active_in(self.state.space_of(w)) == Some(id) {
+                        self.focus(w, Target::Tab(id));
                     }
                 }
                 self.sample_theme_color(id);
             }
             Effect::Hide(id) => {
+                let w = self.win_of_tab(id);
                 let bg = self.bg_render(id);
                 if let Some(v) = self.views.get(&id) {
                     if !bg {
@@ -735,14 +827,17 @@ impl Host {
                 }
                 // Let the incoming page fade in over this one before hiding it.
                 let hide = move |h: &mut Host| {
-                    if !h.state.is_visible_anywhere(id) || (h.fullscreen.is_some() && h.state.active() != Some(id)) {
+                    if !h.state.is_visible_anywhere(id)
+                        || h.win(w).is_some_and(|win| win.fullscreen.is_some() && h.state.active_in(h.state.space_of(w)) != Some(id))
+                    {
                         // Cache a thumbnail while the surface is still renderable:
                         // once set_visible(false) lands, CapturePreview goes blank.
                         h.capture_thumb(id);
                         let bg = h.bg_render(id);
-                        if let Some(v) = h.views.get_mut(&id) {
+                        let layer = h.win(w).map(|win| win.tabs_layer.clone());
+                        if let (Some(v), Some(layer)) = (h.views.get_mut(&id), layer) {
                             if bg {
-                                v.set_gpu_hidden(&h.tabs_layer, true);
+                                v.set_gpu_hidden(&layer, true);
                             } else {
                                 v.set_visible(false);
                             }
@@ -768,14 +863,20 @@ impl Host {
                         let _ = deferral.Complete();
                     }
                 }
+                let w = self.win_of_tab(id);
+                let tabs_layer = self.win(w).map(|win| win.tabs_layer.clone());
                 if let Some(v) = self.views.remove(&id) {
-                    v.close(&self.tabs_layer);
+                    if let Some(layer) = tabs_layer {
+                        v.close(&layer);
+                    }
                 }
-                if self.input.focus == Target::Tab(id) {
-                    self.input.focus = Target::Ui;
-                }
-                if self.input.hover == Some(Target::Tab(id)) {
-                    self.input.hover = None;
+                for win in self.wins.values_mut() {
+                    if win.input.focus == Target::Tab(id) {
+                        win.input.focus = Target::Ui;
+                    }
+                    if win.input.hover == Some(Target::Tab(id)) {
+                        win.input.hover = None;
+                    }
                 }
             }
             Effect::Navigate(id, url) => {
@@ -785,9 +886,11 @@ impl Host {
                     unsafe {
                         let _ = v.core.Navigate(&windows::core::HSTRING::from(url.as_str()));
                     }
-                    self.focus(Target::Tab(id));
+                    self.focus(self.win_of_tab(id), Target::Tab(id));
                 } else if self.creating.contains_key(&id) {
-                    self.creating.insert(id, url.to_string());
+                    if let Some((_, w)) = self.creating.get(&id).cloned() {
+                        self.creating.insert(id, (url.to_string(), w));
+                    }
                 }
             }
             Effect::Nav(id, nav) => {
@@ -871,18 +974,23 @@ impl Host {
                     }
                 }
             }
-            Effect::Focus(id) => self.focus(Target::Tab(id)),
-            Effect::FocusUi => self.focus(Target::Ui),
+            Effect::Focus(id) => self.focus(self.win_of_tab(id), Target::Tab(id)),
+            Effect::FocusUi => self.focus(self.state.focused_window, Target::Ui),
             Effect::Suspend(id) => {
                 if let Some(v) = self.views.get(&id) {
                     tabs::try_suspend(v);
                 }
             }
             Effect::Relayout => {
-                self.sync_peek_on_collapse();
-                self.layout(true);
-                if let Some(id) = self.visible_tab() {
-                    self.sample_theme_color(id);
+                let windows: Vec<_> = self.wins.keys().copied().collect();
+                for w in &windows {
+                    self.sync_peek_on_collapse(*w);
+                }
+                self.layout_all(true);
+                for w in windows {
+                    if let Some(id) = self.visible_tab(w) {
+                        self.sample_theme_color(id);
+                    }
                 }
             }
             Effect::Mute(id, muted) => {
@@ -897,7 +1005,7 @@ impl Host {
                         if v.ctl.ZoomFactor(&mut current).is_ok() {
                             let zoom = next_zoom(current, step);
                             if v.ctl.SetZoomFactor(zoom).is_ok() {
-                                self.send(json!({ "kind": "zoom", "tab": id, "percent": (zoom * 100.0).round() as i32 }));
+                                self.send_for_tab(id, json!({ "kind": "zoom", "tab": id, "percent": (zoom * 100.0).round() as i32 }));
                             }
                         }
                     }
@@ -906,17 +1014,20 @@ impl Host {
             Effect::Theme => {
                 self.apply_theme();
                 self.after(200, |h| {
-                    if let Some(id) = h.visible_tab() {
-                        h.sample_theme_color(id);
+                    let windows: Vec<_> = h.wins.keys().copied().collect();
+                    for w in windows {
+                        if let Some(id) = h.visible_tab(w) {
+                            h.sample_theme_color(id);
+                        }
                     }
                 });
             }
             Effect::DeleteProfileData(id) => {
                 self.delete_profile_data(&id);
             }
-            Effect::OpenPdf => self.open_pdf_dialog(),
+            Effect::OpenPdf => self.open_pdf_dialog(self.state.focused_window),
             Effect::Print => {
-                if let Some(id) = self.visible_tab() {
+                if let Some(id) = self.visible_tab(self.state.focused_window) {
                     if let Some(v) = self.views.get(&id) {
                         unsafe {
                             if let Ok(core16) = v.core.cast::<ICoreWebView2_16>() {
@@ -926,7 +1037,10 @@ impl Host {
                     }
                 }
             }
-            Effect::Screenshot(id, mode) => self.screenshot(id, &mode, None),
+            Effect::Screenshot(id, mode) => {
+                let w = self.win_of_tab(id);
+                self.screenshot(w, id, &mode, None);
+            }
             Effect::NewWindow => {
                 self.spawn_window(None, false);
             }
@@ -934,11 +1048,12 @@ impl Host {
                 // Wired in stage 3.
             }
             Effect::Ui(name) => {
-                if name == "focus-omnibox" && self.state.sidebar_collapsed && !self.state.settings.nav_in_page {
-                    self.set_peek(true);
+                let w = self.state.focused_window;
+                if name == "focus-omnibox" && self.state.sidebar_collapsed_of(w) && !self.state.settings.nav_in_page {
+                    self.set_peek(w, true);
                 }
-                self.focus(Target::Ui);
-                self.send(json!({ "kind": "ui-action", "name": name }));
+                self.focus(w, Target::Ui);
+                self.send_to(w, json!({ "kind": "ui-action", "name": name }));
             }
         }
     }
@@ -951,30 +1066,35 @@ impl Host {
             _ => 0,
         };
         window::set_theme_override(mode);
-        window::apply_theme(self.hwnd);
-        window::apply_backdrop(self.hwnd, &self.state.settings.material);
         let scheme = match mode {
             1 => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
             2 => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
             _ => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO,
         };
-        // The setting is per profile: the chrome UI's and the pages' profile.
-        let ui = self.ui.iter().map(|v| &v.core);
-        let page = self.views.values().next().map(|v| &v.core);
-        for core in ui.chain(page) {
-            unsafe {
-                if let Ok(p) = core.cast::<ICoreWebView2_13>().and_then(|c| c.Profile()) {
-                    let _ = p.SetPreferredColorScheme(scheme);
-                }
+        let apply_scheme = |core: &ICoreWebView2| unsafe {
+            if let Ok(profile) = core.cast::<ICoreWebView2_13>().and_then(|c| c.Profile()) {
+                let _ = profile.SetPreferredColorScheme(scheme);
             }
+        };
+        for win in self.wins.values() {
+            window::apply_theme(win.hwnd);
+            window::apply_backdrop(win.hwnd, &self.state.settings.material);
+            if let Some(ui) = win.ui.as_ref() {
+                apply_scheme(&ui.core);
+            }
+        }
+        for view in self.views.values() {
+            apply_scheme(&view.core);
         }
     }
 
-    pub fn focus(&mut self, target: Target) {
-        self.input.focus = target;
+    pub fn focus(&mut self, w: WindowId, target: Target) {
+        if let Some(win) = self.win_mut(w) {
+            win.input.focus = target;
+        }
         match target {
             Target::Ui => {
-                if let Some(ui) = &self.ui {
+                if let Some(ui) = self.win(w).and_then(|win| win.ui.as_ref()) {
                     ui.focus();
                 }
             }
@@ -984,24 +1104,24 @@ impl Host {
                 }
             }
             Target::Popup => {
-                if let Some(p) = &self.popup {
+                if let Some(p) = self.win(w).and_then(|win| win.popup.as_ref()) {
                     p.view.focus();
                 }
             }
         }
     }
 
-    pub fn view_of(&self, target: Target) -> Option<&View> {
+    pub fn view_of(&self, w: WindowId, target: Target) -> Option<&View> {
         match target {
-            Target::Ui => self.ui.as_ref(),
+            Target::Ui => self.win(w)?.ui.as_ref(),
             Target::Tab(id) => self.views.get(&id),
-            Target::Popup => self.popup.as_ref().map(|p| &p.view),
+            Target::Popup => self.win(w)?.popup.as_ref().map(|p| &p.view),
         }
     }
 
-    /// The tab whose page is currently on screen.
-    pub fn visible_tab(&self) -> Option<TabId> {
-        self.state.active().filter(|id| self.views.get(id).is_some_and(|v| v.visible))
+    /// The tab whose page is currently on screen in one window.
+    pub fn visible_tab(&self, w: WindowId) -> Option<TabId> {
+        self.state.active_in(self.state.space_of(w)).filter(|id| self.views.get(id).is_some_and(|v| v.visible))
     }
 
     /// Spawns another Mirage window. With `tab` set, carries that tab's profile/space hues.
@@ -1021,7 +1141,7 @@ impl Host {
                     }
                 }
             }
-        } else if let Some(space) = self.state.space(self.state.current_space) {
+        } else if let Some(space) = self.state.space(self.state.space_of(self.state.focused_window)) {
             if !space.is_agent() {
                 cmd.arg("--hue").arg(space.hue.to_string());
                 cmd.arg("--space-name").arg(&space.name);
@@ -1034,7 +1154,7 @@ impl Host {
         }
         unsafe {
             let mut rc = RECT::default();
-            let _ = GetWindowRect(self.hwnd, &mut rc);
+            let _ = GetWindowRect(self.focused().hwnd, &mut rc);
             cmd.arg("--size").arg(format!("{},{}", rc.right - rc.left, rc.bottom - rc.top));
             if at_cursor {
                 let mut pt = POINT::default();
@@ -1072,7 +1192,7 @@ impl Host {
         }
         unsafe {
             let mut rc = RECT::default();
-            let _ = GetWindowRect(self.hwnd, &mut rc);
+            let _ = GetWindowRect(self.win(self.win_of_tab(id)).expect("tab window exists").hwnd, &mut rc);
             cmd.arg("--size").arg(format!("{},{}", rc.right - rc.left, rc.bottom - rc.top));
             if at_cursor {
                 let mut pt = POINT::default();
@@ -1088,14 +1208,20 @@ impl Host {
 
     pub fn shutdown(&mut self) {
         self.writer.flush(&self.state);
-        if let Some(p) = self.popup.take() {
-            p.view.close(&self.popup_layer);
+        let views = std::mem::take(&mut self.views);
+        for (id, v) in views {
+            let w = self.win_of_tab(id);
+            if let Some(win) = self.win(w) {
+                v.close(&win.tabs_layer);
+            }
         }
-        for (_, v) in self.views.drain() {
-            v.close(&self.tabs_layer);
-        }
-        if let Some(ui) = self.ui.take() {
-            ui.close(&self.ui_layer);
+        for win in self.wins.values_mut() {
+            if let Some(p) = win.popup.take() {
+                p.view.close(&win.popup_layer);
+            }
+            if let Some(ui) = win.ui.take() {
+                ui.close(&win.ui_layer);
+            }
         }
     }
 }

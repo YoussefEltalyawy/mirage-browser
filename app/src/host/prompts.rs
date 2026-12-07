@@ -6,7 +6,7 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use super::Host;
-use crate::state::TabId;
+use crate::state::{TabId, WindowId};
 
 pub struct PendingPagePrompt {
     pub tab: TabId,
@@ -108,12 +108,14 @@ impl Host {
         };
         let message = prompt.message.clone();
         self.page_prompts.insert(id, prompt);
-        self.send(message);
+        self.send_for_tab(tab, message);
     }
 
-    pub fn replay_page_prompts(&self) {
+    pub fn replay_page_prompts(&self, w: WindowId) {
         for prompt in self.page_prompts.values() {
-            self.send(prompt.message.clone());
+            if self.win_of_tab(prompt.tab) == w {
+                self.send_to(w, prompt.message.clone());
+            }
         }
     }
 
@@ -282,6 +284,7 @@ impl Host {
         }) else {
             return;
         };
+        let tab = prompt.tab;
         let (args, deferral, kind) = match prompt.kind {
             PendingPagePromptKind::ScriptDialog {
                 args,
@@ -299,7 +302,7 @@ impl Host {
             }
             let _ = deferral.Complete();
         }
-        self.send(json!({"kind": "pagePromptClosed", "id": id}));
+        self.send_for_tab(tab, json!({"kind": "pagePromptClosed", "id": id}));
     }
 
     pub fn auth_prompt_result(
@@ -314,6 +317,7 @@ impl Host {
         }) else {
             return;
         };
+        let tab = prompt.tab;
         let (args, deferral) = match prompt.kind {
             PendingPagePromptKind::BasicAuthentication { args, deferral } => (args, deferral),
             _ => unreachable!(),
@@ -329,7 +333,7 @@ impl Host {
             }
             let _ = deferral.Complete();
         }
-        self.send(json!({"kind": "pagePromptClosed", "id": id}));
+        self.send_for_tab(tab, json!({"kind": "pagePromptClosed", "id": id}));
     }
 
     pub fn external_prompt_result(&mut self, id: u64, open: bool) {
@@ -338,6 +342,7 @@ impl Host {
         }) else {
             return;
         };
+        let tab = prompt.tab;
         let uri = match prompt.kind {
             PendingPagePromptKind::ExternalUri { uri } => uri,
             _ => unreachable!(),
@@ -355,7 +360,7 @@ impl Host {
                 );
             }
         }
-        self.send(json!({"kind": "pagePromptClosed", "id": id}));
+        self.send_for_tab(tab, json!({"kind": "pagePromptClosed", "id": id}));
     }
 
     pub fn permission_prompt_result(&mut self, id: u64, allow: bool) {
@@ -364,6 +369,7 @@ impl Host {
         }) else {
             return;
         };
+        let tab = prompt.tab;
         let (args, deferral, profile, origin, permission) = match prompt.kind {
             PendingPagePromptKind::Permission {
                 args,
@@ -390,13 +396,14 @@ impl Host {
             }
             let _ = deferral.Complete();
         }
-        self.send(json!({"kind": "pagePromptClosed", "id": id}));
+        self.send_for_tab(tab, json!({"kind": "pagePromptClosed", "id": id}));
     }
 
     pub fn dismiss_page_prompt(&mut self, id: u64) {
         let Some(prompt) = self.page_prompts.remove(&id) else {
             return;
         };
+        let tab = prompt.tab;
         unsafe {
             match prompt.kind {
                 PendingPagePromptKind::ScriptDialog { deferral, .. } => {
@@ -413,7 +420,7 @@ impl Host {
                 }
             }
         }
-        self.send(json!({"kind": "pagePromptClosed", "id": id}));
+        self.send_for_tab(tab, json!({"kind": "pagePromptClosed", "id": id}));
     }
 
     pub fn dismiss_page_prompts_for_tab(&mut self, tab: TabId) {

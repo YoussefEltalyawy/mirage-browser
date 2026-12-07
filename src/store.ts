@@ -20,6 +20,8 @@ export type SettingsSection = "general" | "profiles" | "appearance" | "layout" |
 const [state, setState] = createStore<Snapshot>({
   spaces: [],
   currentSpace: 0,
+  windowId: 0,
+  focused: true,
   tabs: [],
   sidebarCollapsed: false,
   closed: [],

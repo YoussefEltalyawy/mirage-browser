@@ -510,7 +510,7 @@ pub fn handle(h: &mut Host, conn: u64, task: Option<SpaceId>, msg: &str) {
                             .map_or(true, |last| now.saturating_sub(*last) >= 33);
                     if fresh {
                         h.agent.cursor_moves.insert(tab, now);
-                        h.send(json!({
+                        h.send_for_tab(tab, json!({
                             "kind": "agentCursor",
                             "space": space,
                             "tab": tab,

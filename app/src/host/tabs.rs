@@ -211,10 +211,12 @@ impl Host {
             });
             return;
         };
-        self.creating.insert(id, url);
+        let w = self.win_of_tab(id);
+        let hwnd = self.win(w).expect("tab window exists").hwnd;
+        self.creating.insert(id, (url, w));
         // Tabs live in their effective profile: essentials carry their own.
         let profile = self.state.tab(id).and_then(|t| self.state.tab_profile(t));
-        let res = view::create(&env, self.hwnd, profile.as_deref(), move |res| {
+        let res = view::create(&env, hwnd, profile.as_deref(), move |res| {
             defer(move |h| match res {
                 Ok(comp) => h.tab_created(id, comp),
                 Err(e) => {
@@ -234,7 +236,7 @@ impl Host {
     }
 
     fn tab_created(&mut self, id: TabId, comp: ICoreWebView2CompositionController) {
-        let Some(url) = self.creating.remove(&id) else {
+        let Some((url, w)) = self.creating.remove(&id) else {
             // Closed while being created.
             unsafe {
                 if let Ok(ctl) = comp.cast::<ICoreWebView2Controller>() {
@@ -243,7 +245,8 @@ impl Host {
             }
             return;
         };
-        let mut v = match View::new(comp, &self.dcomp, &self.tabs_layer, false) {
+        let Some(tabs_layer) = self.win(w).map(|win| win.tabs_layer.clone()) else { return };
+        let mut v = match View::new(comp, &self.dcomp, &tabs_layer, false) {
             Ok(v) => v,
             Err(e) => return eprintln!("[mirage] tab {id} setup failed: {e}"),
         };
@@ -264,13 +267,13 @@ impl Host {
         if !agent_tab {
             self.ensure_profile_extensions(id);
         }
-        let visible = self.state.is_visible_anywhere(id);
-        v.set_rect(self.tab_rect(id), self.radius());
+        let visible = self.state.window_of_tab(id) == Some(w);
+        v.set_rect(self.tab_rect(w, id), self.radius(w));
         if !visible && self.bg_render(id) {
             // Off-screen agent tab: keep the WebView2 visible so the page keeps
             // running; only detach the DComp visual.
             v.set_visible(true);
-            v.set_gpu_hidden(&self.tabs_layer, true);
+            v.set_gpu_hidden(&tabs_layer, true);
         } else {
             v.set_visible(visible);
         }
@@ -300,8 +303,8 @@ impl Host {
         if first {
             self.apply_theme(); // the page profile's colour scheme
         }
-        if visible && self.state.active() == Some(id) {
-            self.focus(Target::Tab(id));
+        if visible && self.state.active_in(self.state.space_of(w)) == Some(id) {
+            self.focus(w, Target::Tab(id));
         }
         crate::agent::cdp::tab_created(self, id);
         self.commit();
@@ -315,6 +318,9 @@ impl Host {
         args: ICoreWebView2NewWindowRequestedEventArgs,
         deferral: ICoreWebView2Deferral,
     ) {
+        if let Some(tab) = opener {
+            self.focus_from_window(self.win_of_tab(tab));
+        }
         let (id, fx) = self.state.open_popup(opener, &uri);
         self.adopt.insert(id, (args, deferral));
         self.apply_all(fx);
@@ -331,8 +337,9 @@ impl Host {
         }
     }
 
-    pub fn on_find_message(&mut self, msg: &serde_json::Value) {
-        let Some(id) = self.visible_tab() else { return };
+    pub fn on_find_message(&mut self, w: crate::state::WindowId, msg: &serde_json::Value) {
+        self.focus_from_window(w);
+        let Some(id) = self.visible_tab(w) else { return };
         let op = msg["op"].as_str().unwrap_or_default();
         let text = msg["text"].as_str().unwrap_or_default();
         if !matches!(op, "start" | "next" | "prev" | "stop") {
@@ -399,29 +406,31 @@ impl Host {
     }
 
     fn emit_find_state(&self, id: TabId, count: i32, index: i32) {
-        if self.visible_tab() == Some(id) {
-            self.send(serde_json::json!({ "kind": "findState", "tab": id, "count": count, "index": index }));
+        if self.visible_tab(self.state.focused_window) == Some(id) {
+            self.send_for_tab(id, serde_json::json!({ "kind": "findState", "tab": id, "count": count, "index": index }));
         }
     }
 
     pub fn set_fullscreen_from(&mut self, id: TabId, on: bool) {
-        if on && self.state.is_visible_anywhere(id) {
-            if self.state.active() != Some(id) {
+        let w = self.win_of_tab(id);
+        if on && self.state.window_of_tab(id) == Some(w) {
+            if self.state.active_in(self.state.space_of(w)) != Some(id) {
+                self.focus_from_window(w);
                 self.dispatch(Action::Activate { id });
             }
             // Hide the split partner while fullscreen covers the whole window.
-            if let Some(sp) = self.state.active_split().cloned() {
+            if let Some(sp) = self.state.active_split_in(self.state.space_of(w)).cloned() {
                 let partner = if sp.left == id { sp.right } else { sp.left };
                 if let Some(v) = self.views.get_mut(&partner) {
                     v.set_visible(false);
                 }
             }
-            self.enter_fullscreen(Some(id));
+            self.enter_fullscreen(w, Some(id));
         } else if !on {
             // Only the owning tab ends window fullscreen (partner restoration is
             // handled centrally in exit_fullscreen).
-            if self.fullscreen.as_ref().is_some_and(|f| f.tab == Some(id)) {
-                self.exit_fullscreen();
+            if self.win(w).is_some_and(|win| win.fullscreen.as_ref().is_some_and(|f| f.tab == Some(id))) {
+                self.exit_fullscreen(w);
             }
         }
     }
@@ -648,9 +657,10 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                     let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
                     args.PhysicalKeyStatus(&mut status)?;
                     if !status.WasKeyDown.as_bool() {
-                        defer(|h| {
-                            if h.fullscreen.is_some() {
-                                h.exit_fullscreen();
+                        defer(move |h| {
+                            let w = h.win_of_tab(id);
+                            if h.win(w).is_some_and(|win| win.fullscreen.is_some()) {
+                                h.exit_fullscreen(w);
                             }
                         });
                     }
@@ -667,9 +677,10 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                         let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
                         args.PhysicalKeyStatus(&mut status)?;
                         if !status.WasKeyDown.as_bool() {
-                            defer(|h| {
-                                if h.fullscreen.is_some() {
-                                    h.exit_fullscreen();
+                            defer(move |h| {
+                                let w = h.win_of_tab(id);
+                                if h.win(w).is_some_and(|win| win.fullscreen.is_some()) {
+                                    h.exit_fullscreen(w);
                                 }
                             });
                         }
@@ -691,7 +702,11 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
                 args.PhysicalKeyStatus(&mut status)?;
                 if !status.WasKeyDown.as_bool() || matches!(action, Action::NextTab | Action::PrevTab) {
-                    defer(move |h| h.dispatch(action));
+                    defer(move |h| {
+                        let w = h.win_of_tab(id);
+                        h.focus_from_window(w);
+                        h.dispatch(action);
+                    });
                 }
                 Ok(())
             })),
@@ -836,7 +851,7 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
 
         v.comp.add_CursorChanged(
             &CursorChangedEventHandler::create(Box::new(move |_, _| {
-                defer(move |h| h.cursor_changed(Target::Tab(id)));
+                defer(move |h| h.cursor_changed(h.win_of_tab(id), Target::Tab(id)));
                 Ok(())
             })),
             &mut token,
@@ -1076,7 +1091,7 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                     let text = take(p);
                     defer(move |h| {
                         if h.state.is_visible_anywhere(id) {
-                            h.send(serde_json::json!({ "kind": "link", "url": text }));
+                            h.send_for_tab(id, serde_json::json!({ "kind": "link", "url": text }));
                         }
                     });
                     Ok(())
@@ -1099,7 +1114,10 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
 
         core.add_WindowCloseRequested(
             &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
-                defer(move |h| h.dispatch(Action::CloseTab { id: Some(id) }));
+                defer(move |h| {
+                    h.focus_from_window(h.win_of_tab(id));
+                    h.dispatch(Action::CloseTab { id: Some(id) });
+                });
                 Ok(())
             })),
             &mut token,

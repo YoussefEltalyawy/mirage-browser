@@ -111,7 +111,7 @@ impl Host {
                 }
             }
         }
-        self.send(json!({
+        self.broadcast(json!({
             "kind": "downloads",
             "list": list,
             "dir": download_dir(&self.state.settings).display().to_string(),
@@ -189,7 +189,7 @@ impl Host {
                     let _ = op.Cancel();
                     return;
                 };
-                let hwnd = self.hwnd;
+                let Some(hwnd) = self.win(self.win_of_tab(tab)).map(|win| win.hwnd) else { return };
                 super::run_unborrowed(move || {
                     let chosen = pick_save_file(hwnd, &suggested, &dir);
                     defer(move |h| h.finish_download_starting(tab, space, profile, args, op, url, mime, Some(deferral), chosen));
@@ -324,7 +324,7 @@ impl Host {
             self.emit_downloads();
             downloads::save(&self.downloads);
             if self.state.settings.download_open_panel {
-                self.send(json!({ "kind": "ui-action", "name": "downloads-panel" }));
+                self.broadcast(json!({ "kind": "ui-action", "name": "downloads-panel" }));
             }
 
             // It may already be done (tiny files): fold that in right away.
@@ -445,14 +445,15 @@ impl Host {
     }
 
     /// UI -> host download ops and folder pickers.
-    pub fn on_download_message(&mut self, msg: &serde_json::Value) {
+    pub fn on_download_message(&mut self, w: crate::state::WindowId, msg: &serde_json::Value) {
         match msg["op"].as_str() {
             Some("pickDir") => {
-                let hwnd = self.hwnd;
+                let Some(hwnd) = self.win(w).map(|win| win.hwnd) else { return };
                 let current = download_dir(&self.state.settings);
                 super::run_unborrowed(move || {
                     if let Some(chosen) = pick_folder(hwnd, &current) {
                         defer(move |h| {
+                            h.focus_from_window(w);
                             h.dispatch(Action::UpdateSettings {
                                 patch: json!({ "downloadDir": chosen.display().to_string() }),
                             });
