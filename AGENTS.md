@@ -37,6 +37,7 @@ Fast, minimal, Arc-inspired browser for Windows. A native Rust host (Win32 + Dir
 
 ## Extensions (`app/src/ext/`)
 - Install: on chromewebstore.google.com, `store.js` adds "Add to Mirage". The host downloads the CRX from Google's update service, verifies the CRX3 signed id ↔ key (`crx.rs`), shows a permission dialog, unpacks with `manifest.key` (so the real store id is kept), and calls `ICoreWebView2Profile7::AddBrowserExtension`. The registry is at `<data>/extensions.json`; files are at `<data>/Extensions/<id>/<ver>`.
+- Updates: registered extensions are checked after startup and every five hours. Settings → Extensions can start a check; updates adding permissions are staged for explicit approval. Downloads use bounded WinHTTP requests.
 - Web messaging is enabled per navigation only on the store origin, and the host also checks every message's Source. Note that `window.chrome.webview` still exists as an object on all pages (a WebView2 detail), but messages from other pages are dropped.
 - CRX3 packages are verified like Chrome does: the developer key must hash to the signed id, and its RSA-SHA256 signature over the signed header and archive is checked with the Windows crypto API. Unpacking streams with a size cap.
 - Popups (`popup.rs`): a composited default-profile webview anchored under the extensions button, sized to its content. `popup_shim.js` makes `chrome.tabs.query({active, currentWindow})` return the page on screen (WebView2 treats every webview as its own window). The host passes the visible URL in `window.__MIRAGE_TARGET`.

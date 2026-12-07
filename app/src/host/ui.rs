@@ -316,8 +316,25 @@ impl Host {
     }
 
     pub fn emit_extensions(&self) {
-        let key = self.state.current_profile().unwrap_or_default();
-        self.broadcast(json!({ "kind": "extensions", "list": self.ext.list_for(&key) }));
+        for w in self.wins.keys().copied().collect::<Vec<_>>() {
+            let key = self
+                .state
+                .space(self.state.space_of(w))
+                .and_then(|space| space.profile.clone())
+                .unwrap_or_default();
+            self.send_to(
+                w,
+                json!({
+                    "kind": "extensions",
+                    "list": self.ext.list_for(&key),
+                    "updateRunning": self.ext.update_running,
+                    "updateStatus": self.ext.update_status_name(),
+                    "updateCount": self.ext.update_count,
+                    "updateError": self.ext.update_error,
+                    "lastUpdateCheck": self.ext.last_update_check,
+                }),
+            );
+        }
     }
 
     /// Settings -> Agents snapshot: registry, live agent Spaces, setup state.

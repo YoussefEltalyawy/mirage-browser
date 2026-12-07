@@ -399,7 +399,7 @@ impl Host {
             };
             let sweep = (env("MIRAGE_SUSPEND_MS", 2 * 60_000), env("MIRAGE_DISCARD_MS", 15 * 60_000));
             SetTimer(Some(pump_hwnd()), TIMER_SWEEP, env("MIRAGE_SWEEP_MS", 30_000) as u32, None);
-            let host = Self {
+            let mut host = Self {
                 dcomp,
                 wins: HashMap::from([(win.id, win)]),
                 env: None,
@@ -437,6 +437,7 @@ impl Host {
                 next_timer: FIRST_ONESHOT_TIMER,
                 sweep,
             };
+            host.schedule_extension_updates();
             host.apply_theme();
             Ok(host)
         }

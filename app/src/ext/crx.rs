@@ -158,9 +158,26 @@ fn read_file(zip: &[u8], name: &str) -> Option<Vec<u8>> {
 
 pub fn manifest(zip: &[u8]) -> Result<Value, String> {
     let bytes = read_file(zip, "manifest.json").ok_or("manifest.json missing")?;
+    parse_manifest(&bytes)
+}
+
+pub fn manifest_from_dir(dir: &Path) -> Result<Value, String> {
+    let bytes = std::fs::read(dir.join("manifest.json")).map_err(|_| "manifest.json missing")?;
+    parse_manifest(&bytes)
+}
+
+fn parse_manifest(bytes: &[u8]) -> Result<Value, String> {
     // Manifests may start with a BOM.
-    let text = String::from_utf8_lossy(&bytes);
+    let text = String::from_utf8_lossy(bytes);
     serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("bad manifest: {e}"))
+}
+
+fn read_dir_file(dir: &Path, name: &str) -> Option<Vec<u8>> {
+    let relative = Path::new(name);
+    if relative.is_absolute() || relative.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+        return None;
+    }
+    std::fs::read(dir.join(relative)).ok()
 }
 
 /// Resolves `__MSG_name__` strings using the default locale's messages.json.
@@ -170,6 +187,7 @@ pub fn localize(zip_or_dir: Source<'_>, manifest: &Value, text: &str) -> String 
     let path = format!("_locales/{locale}/messages.json");
     let bytes = match zip_or_dir {
         Source::Zip(z) => read_file(z, &path),
+        Source::Dir(dir) => read_dir_file(dir, &path),
     };
     let Some(messages) = bytes.and_then(|b| serde_json::from_str::<Value>(String::from_utf8_lossy(&b).trim_start_matches('\u{feff}')).ok()) else {
         return text.to_string();
@@ -185,6 +203,7 @@ pub fn localize(zip_or_dir: Source<'_>, manifest: &Value, text: &str) -> String 
 #[derive(Clone, Copy)]
 pub enum Source<'a> {
     Zip(&'a [u8]),
+    Dir(&'a Path),
 }
 
 /// Best icon path (largest up to 128px) from `icons` or the action's default icon.
@@ -207,6 +226,7 @@ pub fn icon_data_url(source: Source<'_>, path: &str) -> Option<String> {
     let path = path.trim_start_matches('/');
     let bytes = match source {
         Source::Zip(z) => read_file(z, path)?,
+        Source::Dir(dir) => read_dir_file(dir, path)?,
     };
     let mime = if path.ends_with(".svg") { "image/svg+xml" } else { "image/png" };
     Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))

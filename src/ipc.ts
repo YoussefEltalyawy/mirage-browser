@@ -154,10 +154,23 @@ export interface Snapshot {
 export interface Extension {
   id: string;
   name: string;
+  version?: string;
   icon: string | null;
   enabled: boolean;
   popup: boolean;
   options: boolean;
+  pendingUpdate?: { version: string; newPermissions: string[] } | null;
+  updatedVersion?: string | null;
+  lastError?: string | null;
+}
+
+export type ExtensionUpdateStatus = "idle" | "checking" | "upToDate" | "updated" | "error";
+export interface ExtensionUpdateState {
+  updateRunning: boolean;
+  updateStatus: ExtensionUpdateStatus;
+  updateCount: number;
+  updateError: string | null;
+  lastUpdateCheck: number | null;
 }
 
 export type Action =
@@ -241,7 +254,14 @@ export interface HostMessages {
   active: { on: boolean };
   peek: { on: boolean };
   link: { url: string };
-  extensions: { list: Extension[] };
+  extensions: {
+    list: Extension[];
+    updateRunning?: boolean;
+    updateStatus?: ExtensionUpdateStatus;
+    updateCount?: number;
+    updateError?: string | null;
+    lastUpdateCheck?: number | null;
+  };
   install: { phase: "loading" | "confirm" | "installing" | "done" | "error" | "cancelled"; id?: string; name?: string; icon?: string | null; permissions?: string[]; update?: boolean; error?: string };
   popup: { rect: [number, number, number, number] | null };
   passwords: { vault: PasswordVaultState; profile?: string; profileName?: string };

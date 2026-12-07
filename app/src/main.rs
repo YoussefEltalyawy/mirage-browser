@@ -5,6 +5,7 @@ mod agents;
 mod downloads;
 mod ext;
 mod host;
+mod net;
 mod omnibox;
 mod passwords;
 mod session;

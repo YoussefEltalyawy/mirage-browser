@@ -4,6 +4,7 @@ import { currentSpace,
   defaultScreenshotDir,
   downloadsDir,
   extensions,
+  extensionUpdate,
   setSettingsSection,
   settingsSection,
   state,
@@ -21,6 +22,20 @@ const PRESETS = [262, 228, 200, 172, 152, 96, 46, 24, 0, 340, 300];
 const STORE_URL = "https://chromewebstore.google.com/category/extensions";
 
 const set = (patch: Partial<S>) => act({ type: "updateSettings", patch });
+
+const extensionUpdateLabel = () => {
+  const status = extensionUpdate();
+  if (status.updateRunning || status.updateStatus === "checking") return "Checking for updates…";
+  if (status.updateStatus === "updated") return `${status.updateCount} extension${status.updateCount === 1 ? "" : "s"} updated`;
+  if (status.updateStatus === "upToDate") return "Up to date";
+  if (status.updateStatus === "error") return "Update check failed";
+  return "Not checked yet";
+};
+
+const lastExtensionCheck = () => {
+  const timestamp = extensionUpdate().lastUpdateCheck;
+  return timestamp ? new Date(timestamp).toLocaleString() : "Not checked yet";
+};
 
 const SHORTCUTS: [string, string][] = [
   ["Command bar / New tab", "Ctrl + T / Ctrl + K"],
@@ -678,11 +693,21 @@ function SectionBody(p: { sec: SettingsSection }) {
         <Group
           title="Extensions"
           actions={
-            <Button icon={<IconPlus />} onClick={() => act({ type: "newTab", url: STORE_URL })}>
-              Get extensions
-            </Button>
+            <>
+              <Button variant="ghost" disabled={extensionUpdate().updateRunning} onClick={() => extensionOp("checkUpdates")}>
+                Check for updates
+              </Button>
+              <Button icon={<IconPlus />} onClick={() => act({ type: "newTab", url: STORE_URL })}>
+                Get extensions
+              </Button>
+            </>
           }
         >
+          <Row label="Updates" desc={extensionUpdateLabel()} />
+          <Row label="Last checked" desc={lastExtensionCheck()} />
+          <Show when={extensionUpdate().updateError}>
+            <Row label="Update error" desc={extensionUpdate().updateError ?? ""} />
+          </Show>
           <Show
             when={extensions().length > 0}
             fallback={
@@ -695,22 +720,53 @@ function SectionBody(p: { sec: SettingsSection }) {
           >
             <For each={extensions()}>
               {(ext) => (
-                <Row
-                  label={ext.name}
-                  desc={ext.enabled ? "Enabled" : "Disabled"}
-                  icon={
-                    ext.icon ? (
-                      <img src={ext.icon} alt="" style={{ width: "20px", height: "20px", "border-radius": "5px" }} />
-                    ) : (
-                      <span class="m-monogram" style={{ width: "20px", height: "20px", "font-size": "10px" }}>
-                        {ext.name.charAt(0)}
-                      </span>
-                    )
-                  }
-                >
-                  <Switch checked={ext.enabled} onChange={() => extensionOp("toggle", { id: ext.id })} label={`Enable ${ext.name}`} />
-                  <ExtMenu id={ext.id} options={ext.options} name={ext.name} />
-                </Row>
+                <>
+                  <Row
+                    label={ext.name}
+                    desc={`${ext.enabled ? "Enabled" : "Disabled"} · Version ${ext.version ?? "—"}${ext.updatedVersion ? ` · Updated to ${ext.updatedVersion} this session` : ""}${ext.lastError ? ` · ${ext.lastError}` : ""}`}
+                    icon={
+                      ext.icon ? (
+                        <img src={ext.icon} alt="" style={{ width: "20px", height: "20px", "border-radius": "5px" }} />
+                      ) : (
+                        <span class="m-monogram" style={{ width: "20px", height: "20px", "font-size": "10px" }}>
+                          {ext.name.charAt(0)}
+                        </span>
+                      )
+                    }
+                  >
+                    <Switch
+                      checked={ext.enabled}
+                      disabled={extensionUpdate().updateRunning}
+                      onChange={() => extensionOp("toggle", { id: ext.id })}
+                      label={`Enable ${ext.name}`}
+                    />
+                    <ExtMenu id={ext.id} options={ext.options} name={ext.name} />
+                  </Row>
+                  <Show when={ext.pendingUpdate}>
+                    <div class="ext-update-card">
+                      <div class="ext-update-card-title">Update to {ext.pendingUpdate?.version} needs new permissions</div>
+                      <For each={ext.pendingUpdate?.newPermissions ?? []}>
+                        {(permission) => <div class="ext-update-permission">{permission}</div>}
+                      </For>
+                      <div class="ext-update-actions">
+                        <Button
+                          variant="primary"
+                          disabled={extensionUpdate().updateRunning}
+                          onClick={() => extensionOp("approveUpdate", { id: ext.id })}
+                        >
+                          Approve
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          disabled={extensionUpdate().updateRunning}
+                          onClick={() => extensionOp("dismissUpdate", { id: ext.id })}
+                        >
+                          Dismiss
+                        </Button>
+                      </div>
+                    </div>
+                  </Show>
+                </>
               )}
             </For>
           </Show>
