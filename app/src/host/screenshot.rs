@@ -17,7 +17,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use super::{defer, tabs::read_stream, Host, Target};
-use crate::state::{Action, TabId};
+use crate::state::{Action, TabId, WindowId};
 
 /// Converts a window-space region (logical px) to a capture crop rect in the
 /// view's physical pixels. The view rect is subtracted because CapturePreview
@@ -87,7 +87,7 @@ fn pick_folder(hwnd: HWND, initial: &std::path::Path) -> Option<PathBuf> {
 
 impl Host {
     pub fn emit_screenshot_info(&self) {
-        self.send(json!({
+        self.broadcast(json!({
             "kind": "screenshotInfo",
             "defaultDir": default_pictures_dir().display().to_string(),
         }));
@@ -102,12 +102,13 @@ impl Host {
         }
     }
 
-    pub fn pick_screenshot_dir(&mut self) {
-        let hwnd = self.hwnd;
+    pub fn pick_screenshot_dir(&mut self, w: WindowId) {
+        let Some(hwnd) = self.win(w).map(|win| win.hwnd) else { return };
         let current = self.effective_screenshot_dir();
         super::run_unborrowed(move || {
             if let Some(chosen) = pick_folder(hwnd, &current) {
                 defer(move |h| {
+                    h.focus_from_window(w);
                     h.dispatch(Action::UpdateSettings {
                         patch: json!({ "screenshotDir": chosen.display().to_string() }),
                     });
@@ -125,25 +126,27 @@ impl Host {
         }
     }
 
-    pub fn screenshot(&mut self, id: TabId, mode: &str, region: Option<[f64; 4]>) {
+    pub fn screenshot(&mut self, w: WindowId, id: TabId, mode: &str, region: Option<[f64; 4]>) {
         let Some(v) = self.views.get(&id) else { return };
+        let Some(win) = self.win(w) else { return };
         // Region: convert the window-space selection to page-local physical pixels.
-        let crop = region.map(|r| region_to_crop(r, self.scale, v.rect));
+        let crop = region.map(|r| region_to_crop(r, win.scale, v.rect));
         let core = v.core.clone();
         if mode == "full" {
-            full_page(core);
+            full_page(w, core);
         } else {
-            visible(core, crop);
+            visible(w, core, crop);
         }
         // The picker had taken UI focus; hand the keyboard back to the page so
         // Space/arrows/Esc/F keep working in e.g. fullscreen video.
-        self.focus(Target::Tab(id));
+        self.focus(w, Target::Tab(id));
     }
 
-    fn screenshot_done(&mut self, result: Result<Vec<u8>, String>) {
+    fn screenshot_done(&mut self, w: WindowId, result: Result<Vec<u8>, String>) {
         let action = self.state.settings.screenshot_action.as_str();
         let dir = self.effective_screenshot_dir();
-        let msg = match result.and_then(|png| finish(self.hwnd, &png, action, &dir)) {
+        let Some(hwnd) = self.win(w).map(|win| win.hwnd) else { return };
+        let msg = match result.and_then(|png| finish(hwnd, &png, action, &dir)) {
             Ok((path, copied, thumb)) => json!({
                 "kind": "screenshot",
                 "path": path,
@@ -152,7 +155,7 @@ impl Host {
             }),
             Err(e) => json!({ "kind": "screenshot", "error": e }),
         };
-        self.send(msg);
+        self.send_to(w, msg);
     }
 
     pub fn reveal_file(&self, path: &str) {
@@ -163,7 +166,7 @@ impl Host {
     }
 }
 
-fn visible(core: ICoreWebView2, crop: Option<WICRect>) {
+fn visible(w: WindowId, core: ICoreWebView2, crop: Option<WICRect>) {
     unsafe {
         let Ok(stream) = CreateStreamOnHGlobal(Default::default(), true) else { return };
         let s = stream.clone();
@@ -178,7 +181,7 @@ fn visible(core: ICoreWebView2, crop: Option<WICRect>) {
                         None => Ok(png),
                     }
                 });
-                defer(move |h| h.screenshot_done(res));
+                defer(move |h| h.screenshot_done(w, res));
                 Ok(())
             })),
         );
@@ -198,20 +201,20 @@ fn devtools(core: &ICoreWebView2, method: &str, params: &str, done: impl FnOnce(
     }
 }
 
-fn full_page(core: ICoreWebView2) {
+fn full_page(w: WindowId, core: ICoreWebView2) {
     let c = core.clone();
     devtools(&core, "Page.getLayoutMetrics", "{}", move |res| {
         let size = res.ok().map(|m| (m["cssContentSize"]["width"].as_f64().unwrap_or(0.0), m["cssContentSize"]["height"].as_f64().unwrap_or(0.0)));
-        let Some((w, h)) = size.filter(|(w, h)| *w > 0.0 && *h > 0.0) else {
-            return defer(|h| h.screenshot_done(Err("couldn't measure the page".into())));
+        let Some((width, height)) = size.filter(|(width, height)| *width > 0.0 && *height > 0.0) else {
+            return defer(move |h| h.screenshot_done(w, Err("couldn't measure the page".into())));
         };
         let params = json!({ "format": "png", "captureBeyondViewport": true,
-            "clip": { "x": 0, "y": 0, "width": w, "height": h.min(MAX_FULL_HEIGHT), "scale": 1 } });
-        devtools(&c, "Page.captureScreenshot", &params.to_string(), |res| {
+            "clip": { "x": 0, "y": 0, "width": width, "height": height.min(MAX_FULL_HEIGHT), "scale": 1 } });
+        devtools(&c, "Page.captureScreenshot", &params.to_string(), move |res| {
             let png = res.and_then(|v| {
                 base64::engine::general_purpose::STANDARD.decode(v["data"].as_str().unwrap_or_default()).map_err(|e| e.to_string())
             });
-            defer(move |h| h.screenshot_done(png));
+            defer(move |h| h.screenshot_done(w, png));
         });
     });
 }

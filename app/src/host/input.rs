@@ -8,7 +8,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::{Host, Regions, Target};
-use crate::state::{Action, TabId, SIDEBAR_WIDTH};
+use crate::state::{Action, TabId, WindowId, SIDEBAR_WIDTH};
 
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -65,29 +65,30 @@ fn route_chrome(popup_hit: bool, regions: &Regions, fullscreen: bool, lx: f64, l
 }
 
 impl Host {
-    pub fn target_at(&self, x: i32, y: i32) -> Target {
-        let (lx, ly) = (x as f64 / self.scale, y as f64 / self.scale);
-        let page = self.visible_tab();
+    pub fn target_at(&self, w: WindowId, x: i32, y: i32) -> Target {
+        let win = self.win(w).expect("window exists");
+        let (lx, ly) = (x as f64 / win.scale, y as f64 / win.scale);
+        let page = self.visible_tab(w);
         // Popup first, then anything the chrome UI claims (modal, overlays) — in
         // fullscreen too, or the region picker, the command bar and toast buttons
         // could never be clicked over a fullscreen page.
         if let Some(t) = route_chrome(
-            self.popup.as_ref().is_some_and(|p| p.view.contains(x, y)),
-            &self.regions,
-            self.fullscreen.is_some(),
+            win.popup.as_ref().is_some_and(|p| p.view.contains(x, y)),
+            &win.regions,
+            win.fullscreen.is_some(),
             lx,
             ly,
             page,
         ) {
             return t;
         }
-        if self.state.sidebar_collapsed && self.input.peek && lx < SIDEBAR_WIDTH {
+        if self.state.sidebar_collapsed_of(w) && win.input.peek && lx < SIDEBAR_WIDTH {
             return Target::Ui;
         }
-        if self.pw_autofill_rect().as_ref().is_some_and(|r| contains(r, lx, ly)) {
+        if self.pw_autofill_rect(w).as_ref().is_some_and(|r| contains(r, lx, ly)) {
             return Target::Ui;
         }
-        for id in self.state.visible_tabs() {
+        for id in self.state.visible_tabs_in(self.state.space_of(w)) {
             if self.views.get(&id).is_some_and(|v| v.visible && v.contains(x, y)) {
                 return Target::Tab(id);
             }
@@ -102,28 +103,32 @@ impl Host {
     /// WM_MOUSEMOVE + cursor update into it. Needed when overlays open/close under a
     /// stationary mouse (region picker, command bar) — hover/cursor otherwise only
     /// refreshes after the next physical mouse move.
-    pub fn refresh_hover(&mut self) {
-        if self.input.capture.is_some() {
+    pub fn refresh_hover(&mut self, w: WindowId) {
+        let Some(win) = self.win(w) else { return };
+        if win.input.capture.is_some() {
             return;
         }
+        let (hwnd, client) = (win.hwnd, win.client);
         unsafe {
-            if GetForegroundWindow() != self.hwnd {
+            if GetForegroundWindow() != hwnd {
                 return;
             }
             let mut pt = POINT::default();
             if GetCursorPos(&mut pt).is_err() {
                 return;
             }
-            let _ = ScreenToClient(self.hwnd, &mut pt);
-            if !(0..self.client.0).contains(&pt.x) || !(0..self.client.1).contains(&pt.y) {
+            let _ = ScreenToClient(hwnd, &mut pt);
+            if !(0..client.0).contains(&pt.x) || !(0..client.1).contains(&pt.y) {
                 return;
             }
-            let target = self.target_at(pt.x, pt.y);
-            if self.input.hover.is_some_and(|h| h != target) {
-                self.leave(self.input.hover.unwrap());
+            let target = self.target_at(w, pt.x, pt.y);
+            if let Some(old) = self.win(w).and_then(|win| win.input.hover).filter(|old| *old != target) {
+                self.leave(w, old);
             }
-            self.input.hover = Some(target);
-            if let Some(view) = self.view_of(target) {
+            if let Some(win) = self.win_mut(w) {
+                win.input.hover = Some(target);
+            }
+            if let Some(view) = self.view_of(w, target) {
                 let local = POINT { x: pt.x - view.rect.left, y: pt.y - view.rect.top };
                 let _ = view.comp.SendMouseInput(
                     COREWEBVIEW2_MOUSE_EVENT_KIND(WM_MOUSEMOVE as i32),
@@ -132,53 +137,63 @@ impl Host {
                     local,
                 );
             }
-            self.set_cursor();
+            self.set_cursor(w);
         }
     }
 
-    pub fn route_mouse(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) {
+    pub fn route_mouse(&mut self, w: WindowId, msg: u32, wparam: WPARAM, lparam: LPARAM) {
+        let Some(win) = self.win(w) else { return };
+        let hwnd = win.hwnd;
         let mut pt = POINT { x: (lparam.0 & 0xffff) as i16 as i32, y: ((lparam.0 >> 16) & 0xffff) as i16 as i32 };
         if msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL {
             unsafe {
-                let _ = ScreenToClient(self.hwnd, &mut pt);
+                let _ = ScreenToClient(hwnd, &mut pt);
             }
         }
         let down = matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK | WM_MBUTTONDBLCLK | WM_XBUTTONDBLCLK);
         let up = matches!(msg, WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP);
-        let buttons_down = (wparam.0 & 0x73) != 0 || self.input.capture.is_some();
+        let capture = win.input.capture;
+        let buttons_down = (wparam.0 & 0x73) != 0 || capture.is_some();
         if msg == WM_MOUSEMOVE {
-            self.update_peek_hover(pt.x, pt.y, buttons_down);
+            self.update_peek_hover(w, pt.x, pt.y, buttons_down);
         }
         // Wheel goes to whatever is under the pointer even during a drag.
-        let target = match self.input.capture {
+        let target = match capture {
             Some(t) if msg != WM_MOUSEWHEEL && msg != WM_MOUSEHWHEEL => t,
-            _ => self.target_at(pt.x, pt.y),
+            _ => self.target_at(w, pt.x, pt.y),
         };
 
-        if self.input.capture.is_none() && self.input.hover.is_some_and(|h| h != target) {
-            self.leave(self.input.hover.unwrap());
+        if capture.is_none() {
+            if let Some(old) = self.win(w).and_then(|win| win.input.hover).filter(|old| *old != target) {
+                self.leave(w, old);
+            }
         }
-        self.input.hover = Some(target);
+        if let Some(win) = self.win_mut(w) {
+            win.input.hover = Some(target);
+        }
 
         if down {
-            if self.popup.is_some() && target != Target::Popup {
-                self.close_popup();
+            if self.win(w).is_some_and(|win| win.popup.is_some()) && target != Target::Popup {
+                self.close_popup(w);
             }
             unsafe {
-                SetCapture(self.hwnd);
+                SetCapture(hwnd);
             }
-            self.input.capture = Some(target);
+            if let Some(win) = self.win_mut(w) {
+                win.input.capture = Some(target);
+            }
+            self.focus_from_window(w);
             if let Target::Tab(id) = target {
-                if self.state.active() != Some(id) && self.state.is_visible_anywhere(id) {
+                if self.state.active_in(self.state.space_of(w)) != Some(id) && self.state.is_visible_anywhere(id) {
                     self.dispatch(Action::Activate { id });
                 }
             }
-            if self.input.focus != target {
-                self.focus(target);
+            if self.win(w).is_some_and(|win| win.input.focus != target) {
+                self.focus(w, target);
             }
         }
 
-        let Some(view) = self.view_of(target) else { return };
+        let Some(view) = self.view_of(w, target) else { return };
         let keys = COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS((wparam.0 & 0xffff) as i32);
         let data = match msg {
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => ((wparam.0 >> 16) & 0xffff) as i16 as i32 as u32,
@@ -192,17 +207,21 @@ impl Host {
 
         // Release once every button is up (MK_LBUTTON|MK_RBUTTON|MK_MBUTTON|MK_XBUTTON1|MK_XBUTTON2).
         if up && (wparam.0 & 0x73) == 0 {
-            self.input.capture = None;
+            if let Some(win) = self.win_mut(w) {
+                win.input.capture = None;
+            }
             unsafe {
                 let _ = ReleaseCapture();
             }
         }
-        if msg == WM_MOUSEMOVE && !self.input.tracking {
-            self.input.tracking = true;
+        if msg == WM_MOUSEMOVE && self.win(w).is_some_and(|win| !win.input.tracking) {
+            if let Some(win) = self.win_mut(w) {
+                win.input.tracking = true;
+            }
             let mut tme = TRACKMOUSEEVENT {
                 cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                 dwFlags: TME_LEAVE,
-                hwndTrack: self.hwnd,
+                hwndTrack: hwnd,
                 dwHoverTime: 0,
             };
             unsafe {
@@ -211,105 +230,138 @@ impl Host {
         }
     }
 
-    fn leave(&self, target: Target) {
-        if let Some(v) = self.view_of(target) {
+    fn leave(&self, w: WindowId, target: Target) {
+        if let Some(v) = self.view_of(w, target) {
             unsafe {
                 let _ = v.comp.SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS(0), 0, POINT::default());
             }
         }
     }
 
-    pub fn mouse_left_window(&mut self) {
-        self.input.tracking = false;
-        if self.input.capture.is_none() {
-            if let Some(h) = self.input.hover.take() {
-                self.leave(h);
-            }
+    pub fn mouse_left_window(&mut self, w: WindowId) {
+        let (hover, should_close_peek) = {
+            let Some(win) = self.win_mut(w) else { return };
+            win.input.tracking = false;
+            let hover = if win.input.capture.is_none() { win.input.hover.take() } else { None };
+            let close = win.input.peek && !win.regions.keep_peek && win.input.capture.is_none();
+            (hover, close)
+        };
+        if let Some(target) = hover {
+            self.leave(w, target);
         }
-        if self.input.peek && !self.regions.keep_peek && self.input.capture.is_none() {
-            if let Some((lx, ly)) = self.cursor_logical() {
-                let ch = self.client.1 as f64 / self.scale;
-                // Stay open if the cursor merely touched the 4px left resize border; close if it left.
-                if lx < -8.0 || lx > SIDEBAR_WIDTH + 14.0 || ly < 0.0 || ly > ch {
-                    self.set_peek(false);
+        if should_close_peek {
+            if let Some((lx, ly)) = self.cursor_logical(w) {
+                let height = self.win(w).map(|win| win.client.1 as f64 / win.scale).unwrap_or(0.0);
+                if lx < -8.0 || lx > SIDEBAR_WIDTH + 14.0 || ly < 0.0 || ly > height {
+                    self.set_peek(w, false);
                 }
             } else {
-                self.set_peek(false);
+                self.set_peek(w, false);
             }
         }
     }
 
-    fn cursor_logical(&self) -> Option<(f64, f64)> {
+    fn cursor_logical(&self, w: WindowId) -> Option<(f64, f64)> {
+        let win = self.win(w)?;
         unsafe {
             let mut pt = POINT::default();
             GetCursorPos(&mut pt).ok()?;
-            let _ = ScreenToClient(self.hwnd, &mut pt);
-            Some((pt.x as f64 / self.scale, pt.y as f64 / self.scale))
+            let _ = ScreenToClient(win.hwnd, &mut pt);
+            Some((pt.x as f64 / win.scale, pt.y as f64 / win.scale))
         }
     }
 
-    pub fn set_peek(&mut self, on: bool) {
-        if self.input.peek != on {
-            self.input.peek = on;
-            self.send(serde_json::json!({ "kind": "peek", "on": on }));
-        }
-    }
-
-    pub fn sync_peek_on_collapse(&mut self) {
-        self.set_peek(false);
-        self.input.peek_waiting = false;
-        if self.state.sidebar_collapsed {
-            // If the user just clicked the top-left collapse button, wait until the pointer leaves
-            // the trigger strip before re-arming so it doesn't bounce back open immediately.
-            let at_trigger = self.cursor_logical().is_some_and(|(lx, _)| lx <= 24.0);
-            self.input.peek_armed = !at_trigger;
+    pub fn set_peek(&mut self, w: WindowId, on: bool) {
+        let changed = if let Some(win) = self.win_mut(w) {
+            if win.input.peek != on {
+                win.input.peek = on;
+                true
+            } else {
+                false
+            }
         } else {
-            self.input.peek_armed = true;
+            false
+        };
+        if changed {
+            self.send_to(w, serde_json::json!({ "kind": "peek", "on": on }));
         }
     }
 
-    pub fn update_peek_hover(&mut self, x: i32, y: i32, buttons_down: bool) {
-        if !self.state.sidebar_collapsed || self.fullscreen.is_some() {
-            if self.input.peek {
-                self.set_peek(false);
+    pub fn sync_peek_on_collapse(&mut self, w: WindowId) {
+        let collapsed = self.state.sidebar_collapsed_of(w);
+        self.set_peek(w, false);
+        let at_trigger = self.cursor_logical(w).is_some_and(|(lx, _)| lx <= 24.0);
+        if let Some(win) = self.win_mut(w) {
+            win.input.peek_waiting = false;
+            win.input.peek_armed = if collapsed { !at_trigger } else { true };
+        }
+    }
+
+    pub fn update_peek_hover(&mut self, w: WindowId, x: i32, y: i32, buttons_down: bool) {
+        let Some(win) = self.win(w) else { return };
+        let collapsed = self.state.sidebar_collapsed_of(w);
+        let (scale, height, fullscreen, peek, armed, waiting, modal, keep, capture) = (
+            win.scale,
+            win.client.1,
+            win.fullscreen.is_some(),
+            win.input.peek,
+            win.input.peek_armed,
+            win.input.peek_waiting,
+            win.regions.modal,
+            win.regions.keep_peek,
+            win.input.capture.is_some(),
+        );
+        if !collapsed || fullscreen {
+            if peek {
+                self.set_peek(w, false);
             }
             return;
         }
-        let (lx, ly) = (x as f64 / self.scale, y as f64 / self.scale);
-        let ch = self.client.1 as f64 / self.scale;
-        if !self.input.peek {
-            if lx > 28.0 {
-                self.input.peek_armed = true;
+        let (lx, ly) = (x as f64 / scale, y as f64 / scale);
+        let ch = height as f64 / scale;
+        let mut armed = armed;
+        if !peek && lx > 28.0 {
+            if let Some(win) = self.win_mut(w) {
+                win.input.peek_armed = true;
             }
-            if self.input.peek_armed && !buttons_down && !self.regions.modal && (-6.0..=16.0).contains(&lx) && ly >= 8.0 && ly <= ch - 4.0 {
-                if !self.input.peek_waiting {
-                    self.input.peek_waiting = true;
-                    self.after(90, |h| {
-                        h.input.peek_waiting = false;
-                        if !h.state.sidebar_collapsed || h.fullscreen.is_some() || h.regions.modal || h.input.capture.is_some() {
-                            return;
-                        }
-                        if let Some((cx, cy)) = h.cursor_logical() {
-                            let ch = h.client.1 as f64 / h.scale;
-                            if (-8.0..=22.0).contains(&cx) && cy >= 6.0 && cy <= ch - 2.0 {
-                                h.set_peek(true);
-                            }
-                        }
-                    });
+            armed = true;
+        }
+        if !peek && armed && !buttons_down && !modal && !waiting && (-6.0..=16.0).contains(&lx) && ly >= 8.0 && ly <= ch - 4.0 {
+            if let Some(win) = self.win_mut(w) {
+                win.input.peek_waiting = true;
+            }
+            self.after(90, move |h| {
+                if let Some(win) = h.win_mut(w) {
+                    win.input.peek_waiting = false;
                 }
-            }
-        } else if !buttons_down && !self.regions.keep_peek && lx > SIDEBAR_WIDTH + 14.0 {
-            self.set_peek(false);
+                if !h.state.sidebar_collapsed_of(w)
+                    || h.win(w).is_some_and(|win| win.fullscreen.is_some() || win.regions.modal || win.input.capture.is_some())
+                {
+                    return;
+                }
+                if let Some((cx, cy)) = h.cursor_logical(w) {
+                    let height = h.win(w).map(|win| win.client.1 as f64 / win.scale).unwrap_or(0.0);
+                    if (-8.0..=22.0).contains(&cx) && cy >= 6.0 && cy <= height - 2.0 {
+                        h.set_peek(w, true);
+                    }
+                }
+            });
+        } else if peek && !buttons_down && !keep && !capture && lx > SIDEBAR_WIDTH + 14.0 {
+            self.set_peek(w, false);
         }
     }
 
-    pub fn capture_lost(&mut self) {
-        self.input.capture = None;
+    pub fn capture_lost(&mut self, w: WindowId) {
+        if let Some(win) = self.win_mut(w) {
+            win.input.capture = None;
+        }
     }
 
     /// WM_SETCURSOR: show the cursor of the view under the mouse. Returns false to fall back.
-    pub fn set_cursor(&self) -> bool {
-        let Some(view) = self.input.hover.and_then(|t| self.view_of(t)) else { return false };
+    pub fn set_cursor(&self, w: WindowId) -> bool {
+        let Some(view) = self.win(w).and_then(|win| win.input.hover).and_then(|target| self.view_of(w, target)) else {
+            return false;
+        };
         let mut cursor = HCURSOR::default();
         unsafe {
             if view.comp.Cursor(&mut cursor).is_err() || cursor.is_invalid() {
@@ -320,9 +372,9 @@ impl Host {
         true
     }
 
-    pub fn cursor_changed(&self, target: Target) {
-        if self.input.hover == Some(target) {
-            self.set_cursor();
+    pub fn cursor_changed(&self, w: WindowId, target: Target) {
+        if self.win(w).is_some_and(|win| win.input.hover == Some(target)) {
+            self.set_cursor(w);
         }
     }
 }

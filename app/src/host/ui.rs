@@ -79,46 +79,54 @@ impl Host {
     fn env_ready(&mut self, env: ICoreWebView2Environment) {
         trace("environment ready");
         self.env = Some(env.clone());
-        let res = view::create(&env, self.hwnd, Some("mirage-ui"), |res| {
-            defer(move |h| match res {
-                Ok(comp) => h.ui_created(comp),
-                Err(e) => crate::fatal(&format!("Failed to create the browser UI: {e}")),
-            })
-        });
-        if let Err(e) = res {
-            crate::fatal(&format!("Failed to create the browser UI: {e}"));
+        for w in self.wins.keys().copied().collect::<Vec<_>>() {
+            let Some(hwnd) = self.win(w).map(|win| win.hwnd) else { continue };
+            let env = env.clone();
+            let res = view::create(&env, hwnd, Some("mirage-ui"), move |res| {
+                defer(move |h| match res {
+                    Ok(comp) => h.ui_created(w, comp),
+                    Err(e) => crate::fatal(&format!("Failed to create the browser UI: {e}")),
+                })
+            });
+            if let Err(e) = res {
+                crate::fatal(&format!("Failed to create the browser UI: {e}"));
+            }
         }
     }
 
-    fn ui_created(&mut self, comp: ICoreWebView2CompositionController) {
+    fn ui_created(&mut self, w: crate::state::WindowId, comp: ICoreWebView2CompositionController) {
         trace("ui controller created");
-        let mut v = match View::new(comp, &self.dcomp, &self.ui_layer, true) {
+        let Some(ui_layer) = self.win(w).map(|win| win.ui_layer.clone()) else { return };
+        let mut v = match View::new(comp, &self.dcomp, &ui_layer, true) {
             Ok(v) => v,
             Err(e) => return crate::fatal(&format!("Failed to create the browser UI: {e}")),
         };
-        if let Err(e) = configure_ui(&v) {
+        if let Err(e) = configure_ui(w, &v) {
             eprintln!("[mirage] ui configure failed: {e}");
         }
-        let (w, h) = self.client;
-        v.set_rect(windows::Win32::Foundation::RECT { left: 0, top: 0, right: w, bottom: h }, 0.0);
+        let (width, height) = self.win(w).map(|win| win.client).unwrap_or_default();
+        v.set_rect(windows::Win32::Foundation::RECT { left: 0, top: 0, right: width, bottom: height }, 0.0);
         let url = if use_dev_server() { DEV_URL.to_string() } else { format!("{UI_ORIGIN}/index.html") };
         unsafe {
             let _ = v.core.Navigate(&HSTRING::from(url));
         }
-        self.ui = Some(v);
-        self.focus(Target::Ui);
+        self.win_mut(w).expect("window exists").ui = Some(v);
+        self.focus(w, Target::Ui);
         self.commit();
     }
 
-    pub fn on_ui_message(&mut self, json: &str) {
+    pub fn on_ui_message(&mut self, w: crate::state::WindowId, json: &str) {
+        self.focus_from_window(w);
         let Ok(msg) = serde_json::from_str::<Value>(json) else { return };
         match msg["kind"].as_str() {
             Some("ready") => {
                 trace("ui ready");
-                self.ui_ready = true;
+                if let Some(win) = self.win_mut(w) {
+                    win.ui_ready = true;
+                }
                 self.apply_theme();
                 self.emit_state();
-                self.emit_window();
+                self.emit_window(w);
                 self.emit_extensions();
                 self.emit_passwords();
                 self.emit_screenshot_info();
@@ -126,7 +134,7 @@ impl Host {
                 self.emit_downloads();
                 // Restore the visible tab(s) only after the chrome has painted; activating
                 // the active tab recreates a split's partner through the reducer diff.
-                if let Some(id) = self.state.active() {
+                if let Some(id) = self.state.active_in(self.state.space_of(w)) {
                     if !self.views.contains_key(&id) && !self.creating.contains_key(&id) {
                         self.dispatch(Action::Activate { id });
                     }
@@ -139,30 +147,32 @@ impl Host {
             Some("regions") => {
                 let rects = |v: &Value| -> Vec<[f64; 4]> { serde_json::from_value(v.clone()).unwrap_or_default() };
                 let modal = msg["modal"].as_bool().unwrap_or(false);
-                let was_modal = self.regions.modal;
-                self.regions = Regions {
+                let was_modal = self.win(w).is_some_and(|win| win.regions.modal);
+                if let Some(win) = self.win_mut(w) {
+                    win.regions = Regions {
                     drag: rects(&msg["drag"]),
                     max: serde_json::from_value(msg["max"].clone()).ok(),
                     overlays: rects(&msg["overlays"]),
                     modal,
                     keep_peek: msg["keepPeek"].as_bool().unwrap_or(false),
                     toast: msg["toast"].as_bool().unwrap_or(false),
-                };
+                    };
+                }
                 // Fullscreen hides the chrome layer only while nothing in it needs input.
-                self.sync_ui_layer_opacity();
+                self.sync_ui_layer_opacity(w);
                 if modal && !was_modal {
-                    self.focus(Target::Ui);
-                    self.refresh_hover();
+                    self.focus(w, Target::Ui);
+                    self.refresh_hover(w);
                 } else if !modal && was_modal {
-                    self.refresh_hover();
+                    self.refresh_hover(w);
                 }
             }
             Some("window") => {
                 if let Some(op) = msg["op"].as_str() {
-                    self.window_op(op);
+                    self.window_op(w, op);
                 }
             }
-            Some("extension") => self.on_extension_message(&msg),
+            Some("extension") => self.on_extension_message(w, &msg),
             Some("agentPromptResult") => {
                 if let (Some(id), Some(allow)) = (msg["id"].as_u64(), msg["allow"].as_bool()) {
                     crate::agent::approval_result(self, id, allow);
@@ -175,16 +185,16 @@ impl Host {
                     self.profile_data(id.to_owned(), false);
                 }
             }
-            Some("download") => self.on_download_message(&msg),
-            Some("thumbnails") => self.on_thumbnails(&msg),
-            Some("password") => self.on_password_ui_message(&msg),
+            Some("download") => self.on_download_message(w, &msg),
+            Some("thumbnails") => self.on_thumbnails(w, &msg),
+            Some("password") => self.on_password_ui_message(w, &msg),
             Some("screenshot") => match msg["op"].as_str() {
-                Some("pickDir") => self.pick_screenshot_dir(),
+                Some("pickDir") => self.pick_screenshot_dir(w),
                 Some("openDir") => self.open_screenshot_dir(),
                 _ => {
                     let rect: Option<[f64; 4]> = serde_json::from_value(msg["rect"].clone()).ok();
-                    if let (Some(rect), Some(id)) = (rect, self.visible_tab()) {
-                        self.screenshot(id, "region", Some(rect));
+                    if let (Some(rect), Some(id)) = (rect, self.visible_tab(w)) {
+                        self.screenshot(w, id, "region", Some(rect));
                     }
                 }
             },
@@ -196,6 +206,7 @@ impl Host {
             Some("tearOff") => {
                 if let Some(id) = msg["id"].as_u64() {
                     let at_cursor = msg["atCursor"].as_bool().unwrap_or(false);
+                    self.focus_from_window(w);
                     self.tear_off_tab(id, at_cursor);
                 }
             }
@@ -204,50 +215,55 @@ impl Host {
                     // Live divider drag: adjust the in-memory ratio and layout directly,
                     // skipping the reducer (and its session write) for 60fps dragging.
                     let ratio = r.clamp(0.20, 0.80);
-                    if let Some(sp) = self.state.active_split().cloned() {
+                    if let Some(sp) = self.state.active_split_in(self.state.space_of(w)).cloned() {
                         if let Some(existing) = self.state.splits.iter_mut().find(|s| s.left == sp.left && s.right == sp.right) {
                             existing.ratio = ratio;
                         }
-                        self.layout(false);
+                        self.layout(w, false);
                     }
                 }
             }
-            Some("openPdf") => self.open_pdf_dialog(),
-            Some("setPeek") => self.set_peek(msg["on"].as_bool().unwrap_or(false)),
+            Some("openPdf") => self.open_pdf_dialog(w),
+            Some("setPeek") => self.set_peek(w, msg["on"].as_bool().unwrap_or(false)),
             _ => {}
         }
     }
 
     /// Command-line / second-instance arguments: open http(s) URLs as tabs.
     pub fn open_args(&mut self, args: &str) {
+        let w = self.state.focused_window;
         // External links never land inside a fullscreen window.
-        if self.fullscreen.is_some() {
-            self.exit_fullscreen();
+        if self.win(w).is_some_and(|win| win.fullscreen.is_some()) {
+            self.exit_fullscreen(w);
         }
         for arg in args.split('\u{1f}').filter(|a| !a.is_empty()) {
             if arg.starts_with("mirage://") && arg != "mirage://split" {
+                self.focus_from_window(w);
                 self.dispatch(Action::OpenInternal { url: arg.to_string() });
             } else if arg.starts_with("http://") || arg.starts_with("https://") || arg.starts_with("file:") {
+                self.focus_from_window(w);
                 self.dispatch(Action::OpenExternal { url: arg.to_string() });
             } else if std::path::Path::new(arg).is_file() {
                 // Files opened with Mirage from Explorer (.html, .pdf, .svg).
                 if let Some(url) = std::path::absolute(arg).ok().and_then(|p| url::Url::from_file_path(p).ok()) {
+                    self.focus_from_window(w);
                     self.dispatch(Action::OpenExternal { url: url.to_string() });
                 }
             }
         }
         unsafe {
             use windows::Win32::UI::WindowsAndMessaging::*;
-            if IsIconic(self.hwnd).as_bool() {
-                let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            let hwnd = self.focused().hwnd;
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
             }
-            let _ = SetForegroundWindow(self.hwnd);
+            let _ = SetForegroundWindow(hwnd);
         }
     }
 
     pub fn emit_extensions(&self) {
         let key = self.state.current_profile().unwrap_or_default();
-        self.send(json!({ "kind": "extensions", "list": self.ext.list_for(&key) }));
+        self.broadcast(json!({ "kind": "extensions", "list": self.ext.list_for(&key) }));
     }
 
     /// Settings -> Agents snapshot: registry, live agent Spaces, setup state.
@@ -295,7 +311,7 @@ impl Host {
             .as_ref()
             .map(|h| h.join(".agents").join("skills").join("mirage-browser").join("SKILL.md").exists())
             .unwrap_or(false);
-        self.send(json!({
+        self.broadcast(json!({
             "kind": "agents",
             "enabled": self.state.settings.agents_enabled,
             "profiles": profiles,
@@ -377,7 +393,7 @@ impl Host {
             return;
         }
         let Some(env) = self.env.clone() else { return };
-        let hwnd = self.hwnd;
+        let hwnd = self.focused().hwnd;
         let name = profile.clone();
         let named = (!name.is_empty()).then_some(name.as_str());
         let _ = view::create(&env, hwnd, named, move |res| {
@@ -461,7 +477,7 @@ impl Host {
 
     /// Spaces-overview thumbnails: serve cached data URLs immediately and
     /// CapturePreview the rest (one in flight per tab).
-    fn on_thumbnails(&mut self, msg: &Value) {
+    fn on_thumbnails(&mut self, w: crate::state::WindowId, msg: &Value) {
         self.load_thumb_disk();
         let mut cached = serde_json::Map::new();
         for sid in msg["spaces"].as_array().into_iter().flatten().filter_map(|v| v.as_u64()) {
@@ -478,7 +494,7 @@ impl Host {
             }
         }
         if !cached.is_empty() {
-            self.send(json!({ "kind": "thumbs", "thumbs": Value::Object(cached) }));
+            self.send_to(w, json!({ "kind": "thumbs", "thumbs": Value::Object(cached) }));
         }
     }
 
@@ -553,7 +569,7 @@ impl Host {
                                 if let Ok(png) = thumbnail_any(&jpeg, 480) {
                                     let url = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&png));
                                     h.thumb_cache.insert(tab, url.clone());
-                                    h.send(json!({ "kind": "thumb", "space": space, "tab": tab, "url": url }));
+                                    h.send_for_tab(tab, json!({ "kind": "thumb", "space": space, "tab": tab, "url": url }));
                                 }
                             }
                         });
@@ -600,7 +616,7 @@ impl Host {
     }
 }
 
-fn configure_ui(v: &View) -> windows::core::Result<()> {
+fn configure_ui(w: crate::state::WindowId, v: &View) -> windows::core::Result<()> {
     unsafe {
         let core = &v.core;
         let settings = core.Settings()?;
@@ -667,7 +683,7 @@ fn configure_ui(v: &View) -> windows::core::Result<()> {
             &mut token,
         )?;
         core.add_WebMessageReceived(
-            &WebMessageReceivedEventHandler::create(Box::new(|_, args| {
+            &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 let mut p = PWSTR::null();
                 args.Source(&mut p)?;
@@ -677,14 +693,14 @@ fn configure_ui(v: &View) -> windows::core::Result<()> {
                 let mut p = PWSTR::null();
                 args.WebMessageAsJson(&mut p)?;
                 let json = take(p);
-                defer(move |h| h.on_ui_message(&json));
+                defer(move |h| h.on_ui_message(w, &json));
                 Ok(())
             })),
             &mut token,
         )?;
         v.comp.add_CursorChanged(
-            &CursorChangedEventHandler::create(Box::new(|_, _| {
-                defer(|h| h.cursor_changed(Target::Ui));
+            &CursorChangedEventHandler::create(Box::new(move |_, _| {
+                defer(move |h| h.cursor_changed(w, Target::Ui));
                 Ok(())
             })),
             &mut token,
