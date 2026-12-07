@@ -459,6 +459,7 @@ pub enum Action {
     SetSplitRatio { ratio: f64 },
     /// Ctrl+N: open a new window.
     NewWindow,
+    Quit,
     OpenWindow {
         #[serde(default)]
         placement: Option<Placement>,
@@ -518,10 +519,9 @@ pub enum Effect {
     FocusUi,
     /// Delete a user profile's WebView2 data, vault and extension memberships.
     DeleteProfileData(String),
-    /// Spawn a new browser window (secondary process).
-    NewWindow,
     OpenWindow(WindowId),
     FocusWindow(WindowId),
+    Quit,
 }
 
 pub fn now_ms() -> u64 {
@@ -701,6 +701,10 @@ impl State {
         } else {
             self.windows.iter().find(|window| window.id == id).is_some_and(|window| window.sidebar_collapsed)
         }
+    }
+
+    pub fn spaces_shown_elsewhere(&self, id: WindowId) -> Vec<SpaceId> {
+        self.windows.iter().filter(|window| window.id != id).map(|window| window.space).collect()
     }
 
     pub fn focus_window(&mut self, id: WindowId) -> bool {
@@ -2015,7 +2019,8 @@ impl State {
                     }
                 }
             }
-            Action::NewWindow => fx.push(Effect::NewWindow),
+            Action::NewWindow => self.open_window(None, fx),
+            Action::Quit => fx.push(Effect::Quit),
             Action::OpenWindow { placement } => self.open_window(placement, fx),
             Action::MoveTabToNewWindow { id, placement } => self.move_tab_to_new_window(id, placement, fx),
             Action::CloseWindow { id } => self.close_window(id, fx),
@@ -3615,6 +3620,46 @@ mod tests {
         let placement = Placement { x: 4, y: 5, w: 800, h: 600, maximized: true };
         assert!(s.reduce(Action::SetWindowPlacement { id: 1, placement: Some(placement.clone()) }).is_empty());
         assert_eq!(s.windows[0].placement, Some(placement));
+    }
+
+    #[test]
+    fn new_window_opens_a_new_empty_space_and_focuses_it() {
+        let mut s = State::default();
+        let old_space = s.current_space;
+        let effects = s.reduce(Action::NewWindow);
+        let window = s.windows.last().unwrap();
+        assert_eq!(effects, vec![Effect::OpenWindow(window.id)]);
+        assert_eq!(s.windows.len(), 2);
+        assert_ne!(window.space, old_space);
+        assert_eq!(s.space(window.space).unwrap().active, None);
+        assert_eq!(s.current_space, window.space);
+        assert_eq!(s.focused_window, window.id);
+    }
+
+    #[test]
+    fn quit_keeps_all_windows_in_state() {
+        let mut s = State::default();
+        add_space(&mut s, 10, "Other", None);
+        add_window(&mut s, 20, 10, false);
+        let windows = s.windows.clone();
+        assert_eq!(s.reduce(Action::Quit), vec![Effect::Quit]);
+        assert_eq!(s.windows, windows);
+    }
+
+    #[test]
+    fn spaces_shown_elsewhere_excludes_the_receivers_space() {
+        let mut s = State::default();
+        add_space(&mut s, 10, "Other", None);
+        add_window(&mut s, 20, 10, false);
+        assert_eq!(s.spaces_shown_elsewhere(1), vec![10]);
+        assert_eq!(s.spaces_shown_elsewhere(20), vec![1]);
+    }
+
+    #[test]
+    fn placement_round_trips_through_serde() {
+        let placement = Placement { x: -120, y: 45, w: 1280, h: 820, maximized: true };
+        let value = serde_json::to_value(&placement).unwrap();
+        assert_eq!(serde_json::from_value::<Placement>(value).unwrap(), placement);
     }
 
 }

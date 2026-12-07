@@ -36,6 +36,15 @@ pub fn is_app_url(url: &str) -> bool {
         || (cfg!(debug_assertions) && u.scheme() == "http" && host == Some("localhost") && u.port() == Some(1430))
 }
 
+fn split_open_args(args: &str) -> (bool, Vec<&str>) {
+    let mut parts: Vec<_> = args.split('\u{1f}').filter(|arg| !arg.is_empty()).collect();
+    let new_window = parts.first().copied() == Some(super::window::OPEN_NEW_WINDOW_TOKEN);
+    if new_window {
+        parts.remove(0);
+    }
+    (new_window, parts)
+}
+
 fn take(p: PWSTR) -> String {
     webview2_com::take_pwstr(p)
 }
@@ -80,24 +89,31 @@ impl Host {
         trace("environment ready");
         self.env = Some(env.clone());
         for w in self.wins.keys().copied().collect::<Vec<_>>() {
-            let Some(hwnd) = self.win(w).map(|win| win.hwnd) else { continue };
-            let env = env.clone();
-            let res = view::create(&env, hwnd, Some("mirage-ui"), move |res| {
-                defer(move |h| match res {
-                    Ok(comp) => h.ui_created(w, comp),
-                    Err(e) => crate::fatal(&format!("Failed to create the browser UI: {e}")),
-                })
-            });
-            if let Err(e) = res {
-                crate::fatal(&format!("Failed to create the browser UI: {e}"));
-            }
+            self.create_ui(w);
+        }
+    }
+
+    pub fn create_ui(&mut self, w: crate::state::WindowId) {
+        if self.win(w).is_none_or(|win| win.ui.is_some()) {
+            return;
+        }
+        let Some(env) = self.env.clone() else { return };
+        let Some(hwnd) = self.win(w).map(|win| win.hwnd) else { return };
+        let res = view::create(&env, hwnd, Some("mirage-ui"), move |res| {
+            defer(move |h| match res {
+                Ok(comp) => h.ui_created(w, comp),
+                Err(e) => crate::fatal(&format!("Failed to create the browser UI: {e}")),
+            })
+        });
+        if let Err(e) = res {
+            crate::fatal(&format!("Failed to create the browser UI: {e}"));
         }
     }
 
     fn ui_created(&mut self, w: crate::state::WindowId, comp: ICoreWebView2CompositionController) {
         trace("ui controller created");
         let Some(ui_layer) = self.win(w).map(|win| win.ui_layer.clone()) else { return };
-        let mut v = match View::new(comp, &self.dcomp, &ui_layer, true) {
+        let mut v = match View::new(comp, w, &self.dcomp, &ui_layer, true) {
             Ok(v) => v,
             Err(e) => return crate::fatal(&format!("Failed to create the browser UI: {e}")),
         };
@@ -231,12 +247,16 @@ impl Host {
 
     /// Command-line / second-instance arguments: open http(s) URLs as tabs.
     pub fn open_args(&mut self, args: &str) {
+        let (new_window, args) = split_open_args(args);
+        if new_window {
+            self.dispatch(Action::OpenWindow { placement: None });
+        }
         let w = self.state.focused_window;
         // External links never land inside a fullscreen window.
         if self.win(w).is_some_and(|win| win.fullscreen.is_some()) {
             self.exit_fullscreen(w);
         }
-        for arg in args.split('\u{1f}').filter(|a| !a.is_empty()) {
+        for arg in args {
             if arg.starts_with("mirage://") && arg != "mirage://split" {
                 self.focus_from_window(w);
                 self.dispatch(Action::OpenInternal { url: arg.to_string() });
@@ -738,5 +758,17 @@ pub fn mime(path: &str) -> &'static str {
 pub fn trace(msg: &str) {
     if cfg!(debug_assertions) {
         eprintln!("[mirage {:>6}ms] {msg}", crate::state::now_ms() % 1_000_000);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_open_args;
+
+    #[test]
+    fn open_args_new_window_token_precedes_urls() {
+        let payload = format!("{}\u{1f}https://example.test/path", super::super::window::OPEN_NEW_WINDOW_TOKEN);
+        assert_eq!(split_open_args(&payload), (true, vec!["https://example.test/path"]));
+        assert_eq!(split_open_args("https://example.test/path"), (false, vec!["https://example.test/path"]));
     }
 }
