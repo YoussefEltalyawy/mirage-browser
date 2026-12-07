@@ -82,12 +82,12 @@ impl Host {
                 if self.input.capture == Some(super::Target::Ui) {
                     return;
                 }
-                if self.state.is_visible(tab) {
+                if self.state.is_visible_anywhere(tab) {
                     self.dismiss_autofill();
                 }
             }
             Some("focus") => {
-                if !self.state.is_visible(tab) {
+                if !self.state.is_visible_anywhere(tab) {
                     return;
                 }
                 let Some((vl, vt)) = self.views.get(&tab).map(|v| (v.rect.left, v.rect.top)) else { return };

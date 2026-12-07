@@ -152,11 +152,16 @@ fn secondary_state(base: state::State, opts: &LaunchOpts) -> state::State {
     };
     let tabs: Vec<Tab> = base.tabs.iter().filter(|t| t.essential).cloned().collect();
     let max_id = tabs.iter().map(|t| t.id).max().unwrap_or(0);
+    let mut next_id = base.next_id.max(max_id + 1);
+    let window_id = next_id;
+    next_id += 1;
     State {
         spaces: vec![space],
         current_space: 1,
+        windows: vec![WindowState { id: window_id, space: 1, sidebar_collapsed: false, placement: None }],
+        focused_window: window_id,
         tabs,
-        next_id: base.next_id.max(max_id + 1),
+        next_id,
         sidebar_collapsed: false,
         closed: vec![],
         settings: base.settings,

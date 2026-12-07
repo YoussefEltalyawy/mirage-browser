@@ -690,7 +690,7 @@ impl Host {
         self.state.tab(id).is_some_and(|t| {
             self.state.space(t.space).is_some_and(|s| {
                 (s.agent.is_some() || crate::state::is_agent_profile(&s.profile))
-                    && !(t.space == self.state.current_space && self.state.is_visible(id))
+                    && !self.state.is_visible_anywhere(id)
             })
         })
     }
@@ -735,7 +735,7 @@ impl Host {
                 }
                 // Let the incoming page fade in over this one before hiding it.
                 let hide = move |h: &mut Host| {
-                    if !h.state.is_visible(id) || (h.fullscreen.is_some() && h.state.active() != Some(id)) {
+                    if !h.state.is_visible_anywhere(id) || (h.fullscreen.is_some() && h.state.active() != Some(id)) {
                         // Cache a thumbnail while the surface is still renderable:
                         // once set_visible(false) lands, CapturePreview goes blank.
                         h.capture_thumb(id);
@@ -929,6 +929,9 @@ impl Host {
             Effect::Screenshot(id, mode) => self.screenshot(id, &mode, None),
             Effect::NewWindow => {
                 self.spawn_window(None, false);
+            }
+            Effect::OpenWindow(_) | Effect::FocusWindow(_) => {
+                // Wired in stage 3.
             }
             Effect::Ui(name) => {
                 if name == "focus-omnibox" && self.state.sidebar_collapsed && !self.state.settings.nav_in_page {
