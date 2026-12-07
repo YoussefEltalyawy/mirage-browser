@@ -33,6 +33,7 @@ import { RegionPicker, ToastHost, useBrowserActions } from "./components/Screens
 import { AgentGlow, AgentPrompts, AgentSurface, useAgentEvents, useAgentToasts } from "./components/AgentUi";
 import SpacesOverview, { useOverviewKeys, useThumbEvents } from "./components/SpacesOverview";
 import FindBar from "./components/FindBar";
+import ZoomPill from "./components/ZoomPill";
 import { Kbd } from "./components/ui";
 import { IconMirage } from "./components/icons";
 import { DownloadsPage, useDownloadEvents } from "./components/Downloads";
@@ -130,6 +131,7 @@ export default function App() {
         <Show when={findOpen() && activeTab() && !activeTab()!.loading && !isInternalTab()}>
           <FindBar tab={activeTab()!.id} onClose={() => setFindOpen(false)} />
         </Show>
+        <ZoomPill />
       </main>
       <TopBar />
       <div class="sidebar-wrap" data-overlay={peeking() ? "" : undefined}>

@@ -21,6 +21,9 @@ export function shortcut(e: KeyboardEvent): Action | null {
   if (e.code === "KeyF" && !e.shiftKey) return { type: "find" };
   if (e.code === "KeyG") return { type: e.shiftKey ? "findPrev" : "findNext" };
   if (e.code === "KeyP" && !e.shiftKey) return { type: "print" };
+  if (e.code === "Equal" || (e.code === "NumpadAdd" && !e.shiftKey)) return { type: "zoomIn" };
+  if (!e.shiftKey && (e.code === "Minus" || e.code === "NumpadSubtract")) return { type: "zoomOut" };
+  if (!e.shiftKey && (e.code === "Digit0" || e.code === "Numpad0")) return { type: "zoomReset" };
   const digit = /^Digit([1-9])$/.exec(e.code);
   if (e.shiftKey) {
     if (digit) return { type: "switchSpaceIndex", index: Number(digit[1]) - 1 };

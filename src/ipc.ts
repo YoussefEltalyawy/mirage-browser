@@ -174,6 +174,9 @@ export type Action =
   | { type: "findNext" }
   | { type: "findPrev" }
   | { type: "print" }
+  | { type: "zoomIn" }
+  | { type: "zoomOut" }
+  | { type: "zoomReset" }
   | { type: "togglePin"; id?: number | null }
   | { type: "toggleEssential"; id?: number | null }
   | { type: "forceCloseTab"; id: number }
@@ -224,6 +227,7 @@ export interface HostMessages {
   tab: { tab: Tab };
   "ui-action": { name: "command-bar" | "focus-omnibox" | "copy-url" | "screenshot-region" | "toggle-settings" | "spaces-overview" | "downloads-page" | "downloads-panel" | "find" | "find-next" | "find-prev" };
   findState: { tab: number; count: number; index: number };
+  zoom: { tab: number; percent: number };
   downloads: { list: DownloadEntry[]; dir: string };
   screenshot: { path?: string | null; copied?: boolean; thumb?: string; error?: string };
   screenshotInfo: { defaultDir: string };

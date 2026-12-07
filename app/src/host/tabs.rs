@@ -6,7 +6,6 @@ use webview2_com::*;
 use windows::core::{Interface, BOOL, HSTRING, PWSTR};
 use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT};
-use std::{cell::Cell, rc::Rc};
 
 use super::view::{self, View};
 use super::{defer, Host, Target};
@@ -15,6 +14,120 @@ use crate::state::{Action, TabId};
 const MAX_FAVICON: usize = 64 * 1024;
 const STORE_HOST: &str = "chromewebstore.google.com";
 const THEME_COLOR_SCRIPT: &str = include_str!("theme_color.js");
+const FIND_FALLBACK_SCRIPT: &str = r#"(() => {
+  if (typeof window.__mirageFind !== "function") {
+    Object.defineProperty(window, "__mirageFind", {
+      enumerable: false,
+      configurable: true,
+      value: (() => {
+        let matches = [];
+        let index = -1;
+        const clear = () => {
+          window.CSS?.highlights?.delete("mirage-find");
+          window.CSS?.highlights?.delete("mirage-find-active");
+        };
+        const installStyle = () => {
+          if (document.getElementById("__mirage-find-style")) return;
+          const style = document.createElement("style");
+          style.id = "__mirage-find-style";
+          style.textContent = "::highlight(mirage-find){background:#fde047;color:inherit}::highlight(mirage-find-active){background:#fb923c}";
+          (document.head || document.documentElement).append(style);
+        };
+        const paint = () => {
+          clear();
+          installStyle();
+          if (!matches.length) return;
+          const highlights = window.CSS?.highlights;
+          const Highlight = window.Highlight;
+          if (!highlights || !Highlight) return;
+          highlights.set("mirage-find", new Highlight(...matches.map(match => match.range)));
+          if (index >= 0) highlights.set("mirage-find-active", new Highlight(matches[index].range));
+        };
+        const collect = query => {
+          matches = [];
+          if (!query || !document.body) return;
+          const needle = query.toLowerCase();
+          const scan = root => {
+            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+            let node;
+            while ((node = walker.nextNode())) {
+              const parent = node.parentElement;
+              if (!parent || !parent.checkVisibility() || parent.closest("script,style,noscript,input,textarea")) continue;
+              const text = node.nodeValue || "";
+              const lower = text.toLowerCase();
+              let from = 0;
+              while (matches.length < 1000) {
+                const at = lower.indexOf(needle, from);
+                if (at < 0) break;
+                const range = document.createRange();
+                range.setStart(node, at);
+                range.setEnd(node, at + needle.length);
+                matches.push({ range, element: parent });
+                from = at + Math.max(1, needle.length);
+              }
+            }
+            for (const element of root.querySelectorAll("*")) {
+              if (element.shadowRoot) scan(element.shadowRoot);
+            }
+          };
+          scan(document.body);
+        };
+        return (op, text) => {
+          if (op === "stop") {
+            matches = [];
+            index = -1;
+            clear();
+            return { count: 0, index: -1 };
+          }
+          if (op === "start") {
+            clear();
+            collect(String(text || ""));
+            index = matches.length ? matches.findIndex(match => match.range.getBoundingClientRect().top >= 0) : -1;
+            if (index < 0 && matches.length) index = 0;
+            paint();
+            return { count: matches.length, index };
+          }
+          if (matches.length) {
+            index = op === "prev"
+              ? (index <= 0 ? matches.length - 1 : index - 1)
+              : (index + 1) % matches.length;
+            paint();
+            matches[index].element.scrollIntoView({ block: "center" });
+          }
+          return { count: matches.length, index };
+        };
+      })()
+    });
+  }
+  return window.__mirageFind(__MIRAGE_OP__, __MIRAGE_TEXT__);
+})()"#;
+
+#[derive(serde::Deserialize)]
+struct FindFallbackState {
+    count: i32,
+    index: i32,
+}
+
+fn execute_find_fallback(core: &ICoreWebView2, id: TabId, op: &str, text: &str) {
+    let op = serde_json::to_string(op).unwrap_or_else(|_| "\"stop\"".into());
+    let text = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
+    let script = FIND_FALLBACK_SCRIPT
+        .replace("__MIRAGE_OP__", &op)
+        .replace("__MIRAGE_TEXT__", &text);
+    unsafe {
+        let _ = core.ExecuteScript(
+            &HSTRING::from(script),
+            &ExecuteScriptCompletedHandler::create(Box::new(move |hr, json| {
+                if hr.is_ok() {
+                    if let Ok(result) = serde_json::from_str::<FindFallbackState>(&json) {
+                        defer(move |h| h.emit_find_state(id, result.count, result.index));
+                    }
+                }
+                Ok(())
+            })),
+        );
+    }
+}
 
 fn take(p: PWSTR) -> String {
     webview2_com::take_pwstr(p)
@@ -131,14 +244,12 @@ impl Host {
             Ok(v) => v,
             Err(e) => return eprintln!("[mirage] tab {id} setup failed: {e}"),
         };
-        let find_supported = Rc::new(Cell::new(false));
-        if let Err(e) = configure(&v, id, find_supported.clone()) {
+        if let Err(e) = configure(&v, id) {
             eprintln!("[mirage] tab {id} configure failed: {e}");
         }
         if self.env.as_ref().is_some_and(find_options_supported) {
             if let Some(find) = attach_find(&v.core, id) {
                 self.finds.insert(id, find);
-                find_supported.set(true);
             }
         }
         // Agent-profile tabs: emulate JS dialogs and downloads over CDP.
@@ -221,10 +332,19 @@ impl Host {
 
     pub fn on_find_message(&mut self, msg: &serde_json::Value) {
         let Some(id) = self.visible_tab() else { return };
-        let Some(find) = self.finds.get(&id).cloned() else { return };
-        match msg["op"].as_str() {
-            Some("start") => {
-                let text = msg["text"].as_str().unwrap_or_default();
+        let op = msg["op"].as_str().unwrap_or_default();
+        let text = msg["text"].as_str().unwrap_or_default();
+        if !matches!(op, "start" | "next" | "prev" | "stop") {
+            return;
+        }
+        let Some(find) = self.finds.get(&id).cloned() else {
+            if let Some(view) = self.views.get(&id) {
+                execute_find_fallback(&view.core, id, op, text);
+            }
+            return;
+        };
+        match op {
+            "start" => {
                 if text.is_empty() {
                     unsafe {
                         let _ = find.Stop();
@@ -252,13 +372,13 @@ impl Host {
                     let _ = find.Start(&options, &handler);
                 }
             }
-            Some("next") => unsafe {
+            "next" => unsafe {
                 let _ = find.FindNext();
             },
-            Some("prev") => unsafe {
+            "prev" => unsafe {
                 let _ = find.FindPrevious();
             },
-            Some("stop") => self.stop_find(id),
+            "stop" => self.stop_find(id),
             _ => {}
         }
     }
@@ -268,8 +388,13 @@ impl Host {
             unsafe {
                 let _ = find.Stop();
             }
+            self.emit_find_state(id, 0, -1);
+        } else if let Some(view) = self.views.get(&id) {
+            execute_find_fallback(&view.core, id, "stop", "");
+            self.emit_find_state(id, 0, -1);
+        } else {
+            self.emit_find_state(id, 0, -1);
         }
-        self.emit_find_state(id, 0, -1);
     }
 
     fn emit_find_state(&self, id: TabId, count: i32, index: i32) {
@@ -354,11 +479,12 @@ pub fn try_suspend(v: &View) {
 }
 
 /// Settings and event handlers for a tab. Handlers only extract data and `defer`.
-fn configure(v: &View, id: TabId, find_supported: Rc<Cell<bool>>) -> windows::core::Result<()> {
+fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
     unsafe {
         let core = &v.core;
         let settings = core.Settings()?;
         settings.SetIsStatusBarEnabled(false)?; // hovered links are shown by our UI instead
+        settings.SetIsZoomControlEnabled(false)?;
         settings.SetAreHostObjectsAllowed(false)?;
         settings.SetIsWebMessageEnabled(false)?; // enabled per-navigation for the extension store only
         settings.SetAreDevToolsEnabled(true)?;
@@ -394,7 +520,6 @@ fn configure(v: &View, id: TabId, find_supported: Rc<Cell<bool>>) -> windows::co
             )?;
         }
 
-        let find_supported_for_keys = find_supported.clone();
         let mut token = 0i64;
         v.ctl.add_AcceleratorKeyPressed(
             &AcceleratorKeyPressedEventHandler::create(Box::new(move |ctl, args| {
@@ -445,13 +570,6 @@ fn configure(v: &View, id: TabId, find_supported: Rc<Cell<bool>>) -> windows::co
                             });
                         }
                     }
-                }
-                if vk == 0x46 && ctrl && !shift && !alt && !find_supported_for_keys.get() {
-                    return Ok(());
-                }
-                if crate::shortcuts::is_blocked_edge_chord(vk, ctrl, shift, alt) {
-                    args.SetHandled(true)?;
-                    return Ok(());
                 }
                 let Some(action) = crate::shortcuts::shortcut(vk, ctrl, shift, alt) else {
                     return Ok(());

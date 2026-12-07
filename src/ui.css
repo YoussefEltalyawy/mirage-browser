@@ -1608,6 +1608,25 @@
   text-align: center;
 }
 
+.zoom-pill {
+  position: absolute;
+  z-index: 80;
+  top: 58px;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 10px;
+  border-radius: 10px;
+  background: var(--m-popover);
+  color: var(--m-text);
+  box-shadow: var(--m-popover-shadow);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  animation: m-pop-in 140ms var(--m-ease);
+}
+.zoom-pill .m-btn { min-height: 26px; padding: 4px 8px; }
+
 /* inline profile-name input inside the space menu */
 .menu-input-row { padding: 4px 8px 6px; }
 .menu-profile-input {

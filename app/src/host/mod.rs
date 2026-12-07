@@ -30,7 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ext::Extensions;
 use crate::session::Writer;
-use crate::state::{Action, Effect, Nav, State, TabId, INSET, RADIUS, SPLIT_GAP, TOPBAR};
+use crate::state::{Action, Effect, Nav, State, TabId, ZoomStep, INSET, RADIUS, SPLIT_GAP, TOPBAR};
 use view::View;
 
 pub const WM_APP_DRAIN: u32 = WM_APP + 1;
@@ -41,6 +41,16 @@ const FIRST_ONESHOT_TIMER: usize = 100;
 pub const FADE_MS: f64 = 140.0;
 /// Sidebar collapse/expand; keep in sync with `--motion-sidebar` in styles.css.
 pub const SIDEBAR_MS: f64 = 220.0;
+
+const ZOOM_LEVELS: [f64; 17] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
+
+pub fn next_zoom(current: f64, step: ZoomStep) -> f64 {
+    match step {
+        ZoomStep::In => ZOOM_LEVELS.iter().copied().find(|level| *level > current + 0.001).unwrap_or(5.0),
+        ZoomStep::Out => ZOOM_LEVELS.iter().rev().copied().find(|level| *level < current - 0.001).unwrap_or(0.25),
+        ZoomStep::Reset => 1.0,
+    }
+}
 
 type Job = Box<dyn FnOnce(&mut Host)>;
 
@@ -598,6 +608,9 @@ impl Host {
                 | Action::FindNext
                 | Action::FindPrev
                 | Action::Print
+                | Action::ZoomIn
+                | Action::ZoomOut
+                | Action::ZoomReset
                 | Action::CommandBar
                 | Action::NewTab { url: None }
                 | Action::Back
@@ -804,6 +817,19 @@ impl Host {
                     tabs::set_muted(v, muted);
                 }
             }
+            Effect::Zoom(id, step) => {
+                if let Some(v) = self.views.get(&id) {
+                    unsafe {
+                        let mut current = 1.0;
+                        if v.ctl.ZoomFactor(&mut current).is_ok() {
+                            let zoom = next_zoom(current, step);
+                            if v.ctl.SetZoomFactor(zoom).is_ok() {
+                                self.send(json!({ "kind": "zoom", "tab": id, "percent": (zoom * 100.0).round() as i32 }));
+                            }
+                        }
+                    }
+                }
+            }
             Effect::Theme => {
                 self.apply_theme();
                 self.after(200, |h| {
@@ -1001,6 +1027,19 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoom_steps_use_browser_levels_and_clamp() {
+        assert_eq!(next_zoom(1.0, ZoomStep::In), 1.1);
+        assert_eq!(next_zoom(1.1, ZoomStep::In), 1.25);
+        assert_eq!(next_zoom(1.0, ZoomStep::Out), 0.9);
+        assert_eq!(next_zoom(0.9, ZoomStep::Out), 0.8);
+        assert_eq!(next_zoom(1.1005, ZoomStep::In), 1.25);
+        assert_eq!(next_zoom(1.1005, ZoomStep::Out), 1.0);
+        assert_eq!(next_zoom(5.0, ZoomStep::In), 5.0);
+        assert_eq!(next_zoom(0.25, ZoomStep::Out), 0.25);
+        assert_eq!(next_zoom(2.0, ZoomStep::Reset), 1.0);
+    }
 
     thread_local! {
         static LOG: RefCell<Vec<&'static str>> = RefCell::new(Vec::new());

@@ -1,7 +1,7 @@
 use url::Url;
 
 const SEARCH: &str = "https://www.google.com/search";
-const SCHEMES: &[&str] = &["http", "https", "file", "about", "data", "mailto", "view-source", "edge", "chrome-extension", "mirage"];
+const SCHEMES: &[&str] = &["http", "https", "file", "about", "data", "mailto", "view-source", "chrome-extension", "mirage"];
 
 /// Legacy aliases for internal pages.
 fn internal_alias(s: &str) -> &str {
@@ -114,5 +114,6 @@ mod tests {
         assert_eq!(r("v1.2"), "https://www.google.com/search?q=v1.2");
         assert_eq!(r("foo:bar"), "https://www.google.com/search?q=foo%3Abar");
         assert_eq!(r("c++"), "https://www.google.com/search?q=c%2B%2B");
+        assert_eq!(r("edge://settings"), "https://www.google.com/search?q=edge%3A%2F%2Fsettings");
     }
 }

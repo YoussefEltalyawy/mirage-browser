@@ -29,6 +29,9 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Action> {
         (0x47, false) => Action::FindNext,
         (0x47, true) => Action::FindPrev,
         (0x50, false) => Action::Print,
+        (0xBB, _) | (0x6B, false) => Action::ZoomIn,
+        (0xBD, false) | (0x6D, false) => Action::ZoomOut,
+        (0x30, false) | (0x60, false) => Action::ZoomReset,
         (0x4C, false) => Action::FocusOmnibox,
         (0x57, false) => Action::CloseTab { id: None },
         (0x53, false) => Action::ToggleSidebar,
@@ -48,29 +51,6 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Action> {
         (0x31..=0x39, true) => Action::SwitchSpaceIndex { index: (vk - 0x31) as usize },
         _ => return None,
     })
-}
-
-pub fn is_blocked_edge_chord(vk: u32, ctrl: bool, shift: bool, alt: bool) -> bool {
-    if shortcut(vk, ctrl, shift, alt).is_some() {
-        return false;
-    }
-    matches!(
-        (vk, ctrl, shift, alt),
-        (0x48, true, false, false)
-            | (0x2E, true, true, false)
-            | (0x42, true, true, false)
-            | (0x45, true, true, false)
-            | (0x59, true, true, false)
-            | (0x46, false, false, true)
-            | (0x45, false, false, true)
-            | (0x70, false, false, false)
-            | (0x41, true, true, false)
-            | (0x4D, true, true, false)
-            | (0x55, true, true, false)
-            | (0x76, false, false, false)
-            | (0x4B, true, true, false)
-            | (0xBB | 0x6B | 0xBD | 0x6D, true, _, false)
-    )
 }
 
 #[cfg(test)]
@@ -96,30 +76,13 @@ mod tests {
     }
 
     #[test]
-    fn edge_chords_are_blocked_without_hiding_mirage_or_devtools_shortcuts() {
-        for (vk, ctrl, shift, alt) in [
-            (0x48, true, false, false),
-            (0x2E, true, true, false),
-            (0x42, true, true, false),
-            (0x45, true, true, false),
-            (0x59, true, true, false),
-            (0x46, false, false, true),
-            (0x45, false, false, true),
-            (0x70, false, false, false),
-            (0x41, true, true, false),
-            (0x4D, true, true, false),
-            (0x55, true, true, false),
-            (0x76, false, false, false),
-            (0x4B, true, true, false),
-            (0xBB, true, true, false),
-            (0x6B, true, false, false),
-            (0xBD, true, false, false),
-            (0x6D, true, false, false),
-        ] {
-            assert!(is_blocked_edge_chord(vk, ctrl, shift, alt), "{vk:#x}");
-        }
-        assert!(!is_blocked_edge_chord(0x4F, true, true, false));
-        assert!(!is_blocked_edge_chord(0x7B, false, false, false));
-        assert!(!is_blocked_edge_chord(0x49, true, true, false));
+    fn zoom_chords() {
+        assert!(matches!(shortcut(0xBB, true, false, false), Some(Action::ZoomIn)));
+        assert!(matches!(shortcut(0xBB, true, true, false), Some(Action::ZoomIn)));
+        assert!(matches!(shortcut(0x6B, true, false, false), Some(Action::ZoomIn)));
+        assert!(matches!(shortcut(0xBD, true, false, false), Some(Action::ZoomOut)));
+        assert!(matches!(shortcut(0x6D, true, false, false), Some(Action::ZoomOut)));
+        assert!(matches!(shortcut(0x30, true, false, false), Some(Action::ZoomReset)));
+        assert!(matches!(shortcut(0x60, true, false, false), Some(Action::ZoomReset)));
     }
 }

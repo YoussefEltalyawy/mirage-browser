@@ -160,6 +160,16 @@ impl Host {
         }
         self.input.hover = Some(target);
 
+        if msg == WM_MOUSEWHEEL && wparam.0 & 0xffff & 0x0008 != 0 {
+            if let Target::Tab(_) = target {
+                let delta = ((wparam.0 >> 16) & 0xffff) as i16;
+                if delta != 0 {
+                    self.dispatch(if delta > 0 { Action::ZoomIn } else { Action::ZoomOut });
+                }
+                return;
+            }
+        }
+
         if down {
             if self.popup.is_some() && target != Target::Popup {
                 self.close_popup();
