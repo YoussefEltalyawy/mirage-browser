@@ -2766,6 +2766,18 @@ mod tests {
     }
 
     #[test]
+    fn sites_settings_url_is_an_internal_settings_page() {
+        let url = "mirage://settings/sites";
+        assert!(is_internal_url(url));
+        assert_eq!(internal_root(url), "mirage://settings");
+        assert_eq!(internal_title(url), "Settings");
+
+        let mut state = State::default();
+        state.reduce(Action::OpenInternal { url: url.into() });
+        assert_eq!(state.tabs[0].url, url);
+    }
+
+    #[test]
     fn protected_documents_never_sleep() {
         let mut s = State::default();
         let mut fx = Vec::new();

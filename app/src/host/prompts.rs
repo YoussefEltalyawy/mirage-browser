@@ -58,22 +58,47 @@ pub fn certificate_host_port(uri: &str) -> Option<String> {
     Some(format!("{host}:{port}"))
 }
 
+const PERMISSION_KINDS: &[(&str, COREWEBVIEW2_PERMISSION_KIND)] = &[
+    ("camera", COREWEBVIEW2_PERMISSION_KIND_CAMERA),
+    ("microphone", COREWEBVIEW2_PERMISSION_KIND_MICROPHONE),
+    ("geolocation", COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION),
+    ("notifications", COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS),
+    ("otherSensors", COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS),
+    ("clipboardRead", COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ),
+    (
+        "multipleDownloads",
+        COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
+    ),
+    ("fileReadWrite", COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE),
+    ("autoplay", COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY),
+    ("localFonts", COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS),
+    (
+        "midiSysex",
+        COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES,
+    ),
+    (
+        "windowManagement",
+        COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT,
+    ),
+    ("unknown", COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION),
+];
+
+pub fn permission_name_if_known(
+    permission: COREWEBVIEW2_PERMISSION_KIND,
+) -> Option<&'static str> {
+    PERMISSION_KINDS
+        .iter()
+        .find_map(|(name, kind)| (*kind == permission).then_some(*name))
+}
+
 pub fn permission_name(permission: COREWEBVIEW2_PERMISSION_KIND) -> &'static str {
-    match permission {
-        COREWEBVIEW2_PERMISSION_KIND_CAMERA => "camera",
-        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => "microphone",
-        COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => "geolocation",
-        COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => "notifications",
-        COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS => "otherSensors",
-        COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ => "clipboardRead",
-        COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS => "multipleDownloads",
-        COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE => "fileReadWrite",
-        COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY => "autoplay",
-        COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS => "localFonts",
-        COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES => "midiSysex",
-        COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT => "windowManagement",
-        _ => "unknown",
-    }
+    permission_name_if_known(permission).unwrap_or("unknown")
+}
+
+pub fn permission_kind(name: &str) -> Option<COREWEBVIEW2_PERMISSION_KIND> {
+    PERMISSION_KINDS
+        .iter()
+        .find_map(|(kind_name, kind)| (*kind_name == name).then_some(*kind))
 }
 
 impl Host {
@@ -380,10 +405,13 @@ impl Host {
             } => (args, deferral, profile, origin, permission),
             _ => unreachable!(),
         };
-        if let Some(origin) = origin {
+        let refresh_sites = if let Some(origin) = origin {
             self.site_permissions.set(&profile, &origin, &permission, allow);
             self.site_permissions.save();
-        }
+            true
+        } else {
+            false
+        };
         unsafe {
             let state = if allow {
                 COREWEBVIEW2_PERMISSION_STATE_ALLOW
@@ -395,6 +423,9 @@ impl Host {
                 let _ = args3.SetSavesInProfile(true);
             }
             let _ = deferral.Complete();
+        }
+        if refresh_sites {
+            self.emit_sites_for_profile(&profile);
         }
         self.send_for_tab(tab, json!({"kind": "pagePromptClosed", "id": id}));
     }
@@ -494,6 +525,15 @@ mod tests {
             permission_name(COREWEBVIEW2_PERMISSION_KIND(999)),
             "unknown"
         );
+    }
+
+    #[test]
+    fn permission_kinds_round_trip_through_the_shared_mapping() {
+        for (name, kind) in PERMISSION_KINDS.iter().copied() {
+            assert_eq!(permission_name(kind), name);
+            assert_eq!(permission_kind(name), Some(kind));
+        }
+        assert_eq!(permission_kind("not-a-permission"), None);
     }
 
     #[test]

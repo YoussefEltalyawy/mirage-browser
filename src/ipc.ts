@@ -288,6 +288,11 @@ export interface HostMessages {
   "ui-action": { name: "command-bar" | "focus-omnibox" | "copy-url" | "screenshot-region" | "toggle-settings" | "spaces-overview" | "downloads-page" | "downloads-panel" | "find" | "find-next" | "find-prev" };
   findState: { tab: number; count: number; index: number };
   zoom: { tab: number; percent: number };
+  sites: {
+    zoom: { host: string; percent: number }[];
+    permissions: { origin: string; kind: string; allow: boolean }[];
+  };
+  toast: { text: string };
   downloads: { list: DownloadEntry[]; dir: string };
   suggest: { reqId: number; history?: HistoryHit[]; inline?: string | null; search?: string[] };
   historyList: { reqId: number; items: HistoryVisit[]; more: boolean };
@@ -387,6 +392,7 @@ export const importOp = (op: "detect" | "run", extra: Record<string, unknown> = 
 export const passwordOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "password", op, ...extra });
 export const screenshotOp = (op: "pickDir" | "openDir") => send({ kind: "screenshot", op });
 export const agentSettingsOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "agentSettings", op, ...extra });
+export const sitesOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "sites", op, ...extra });
 export const downloadOp = (op: "pause" | "resume" | "cancel" | "retry" | "open" | "showInFolder" | "remove" | "clearCompleted" | "clearAll" | "pickDir" | "openDir" | "list", id?: number) =>
   send({ kind: "download", op, ...(id != null ? { id } : {}) });
 
