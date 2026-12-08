@@ -3,9 +3,12 @@
 // and hand-off toasts. Cursor coordinates are page CSS px, mapping 1:1 onto
 // .content (same window DPI).
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import { act, on, send } from "../ipc";
-import { currentSpace, state } from "../store";
+import { act, agentSettingsOp, on, send } from "../ipc";
+import { agentActivity, currentSpace, state } from "../store";
 import { showToast } from "../toast";
+import { AgentActivity } from "./AgentActivity";
+import { IconList } from "./icons";
+import { IconButton } from "./ui";
 
 interface AgentPrompt {
   id: number;
@@ -95,6 +98,34 @@ export function AgentGlow() {
 /** Rendered inside .content so it lines up with the page viewport exactly. */
 export function AgentSurface() {
   const agent = () => currentSpace()?.agent;
+  const [activityOpen, setActivityOpen] = createSignal(false);
+  const [activitySpace, setActivitySpace] = createSignal<number | null>(null);
+  createEffect(() => {
+    const id = state.currentSpace;
+    if (!agent() || (activityOpen() && activitySpace() !== id)) setActivityOpen(false);
+  });
+  createEffect(() => {
+    if (!activityOpen()) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setActivityOpen(false);
+      }
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    onCleanup(() => window.removeEventListener("keydown", closeOnEscape));
+  });
+  const toggleActivity = () => {
+    const id = state.currentSpace;
+    if (activityOpen() && activitySpace() === id) {
+      setActivityOpen(false);
+      return;
+    }
+    setActivitySpace(id);
+    setActivityOpen(true);
+    agentSettingsOp("activity", { id });
+  };
   // Re-check cursor freshness ~1/s so an idle cursor fades out.
   createEffect(() => {
     if (!agent()) return;
@@ -147,6 +178,9 @@ export function AgentSurface() {
                     <span class="agent-pill-title">{currentSpace()?.name}</span>
                     <span class="agent-pill-sub">{a().agent} is in control</span>
                   </div>
+                  <IconButton title="Activity" active={activityOpen()} onClick={(event) => { event.stopPropagation(); toggleActivity(); }}>
+                    <IconList />
+                  </IconButton>
                   <button class="btn" onClick={() => currentSpace() && act({ type: "agentHandOff", id: currentSpace()!.id, reason: "manual_takeover" })}>
                     Take over
                   </button>
@@ -163,12 +197,21 @@ export function AgentSurface() {
                   {a().reason === "manual_takeover" ? "You're in control" : `${a().agent} is waiting for you`}
                 </span>
               </div>
+              <IconButton title="Activity" active={activityOpen()} onClick={(event) => { event.stopPropagation(); toggleActivity(); }}>
+                <IconList />
+              </IconButton>
               <button class="btn primary" onClick={() => currentSpace() && act({ type: "agentTakeOver", id: currentSpace()!.id })}>
                 Give back to {a().agent}
               </button>
               <button class="btn agent-pill-stop" onClick={() => currentSpace() && act({ type: "agentCompleteSpace", id: currentSpace()!.id })}>
                 Stop
               </button>
+            </Show>
+            <Show when={activityOpen() && activitySpace() === state.currentSpace}>
+              <div class="agent-activity-panel" data-overlay onClick={(event) => event.stopPropagation()}>
+                <h3 class="agent-activity-panel-title">Activity</h3>
+                <AgentActivity entries={agentActivity[state.currentSpace] ?? []} />
+              </div>
             </Show>
           </div>
         )}

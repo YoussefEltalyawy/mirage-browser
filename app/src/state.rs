@@ -263,6 +263,8 @@ pub struct State {
     pub profiles: Vec<UserProfile>,
     #[serde(default)]
     pub splits: Vec<Split>,
+    #[serde(skip)]
+    pub restarted_agent_spaces: Vec<SpaceId>,
 }
 
 /// User preferences (persisted with the session).
@@ -372,6 +374,7 @@ impl Default for State {
             settings: Settings::default(),
             profiles: Vec::new(),
             splits: Vec::new(),
+            restarted_agent_spaces: Vec::new(),
         }
     }
 }
@@ -615,6 +618,12 @@ impl State {
         }
         let spaces: Vec<SpaceId> = self.spaces.iter().map(|s| s.id).collect();
         let now = now_ms();
+        self.restarted_agent_spaces = self
+            .spaces
+            .iter()
+            .filter(|space| space.agent.is_some())
+            .map(|space| space.id)
+            .collect();
         for space in &mut self.spaces {
             space.agent = None;
             if is_agent_profile(&space.profile) && space.finished_at.is_none() {
@@ -3662,6 +3671,22 @@ mod tests {
         assert_eq!((s.splits[0].left, s.splits[0].right), (a, b));
         assert_eq!(s.splits[0].ratio, 0.80, "ratio clamped");
         assert!(s.tab(stray).is_none(), "stray picker pruned");
+    }
+
+    #[test]
+    fn restored_tracks_personal_agent_ownership_for_restart_release() {
+        let mut s = with(1);
+        let id = s.current_space;
+        let space = s.space_mut(id).unwrap();
+        space.profile = None;
+        space.agent = Some(AgentSpace { agent: "qa-agent".into(), ..Default::default() });
+
+        let restored = s.restored();
+
+        assert_eq!(restored.restarted_agent_spaces, vec![id]);
+        let space = restored.space(id).unwrap();
+        assert!(space.agent.is_none());
+        assert!(space.finished_at.is_none());
     }
 
     #[test]

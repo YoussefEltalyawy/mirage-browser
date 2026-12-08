@@ -39,7 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ext::Extensions;
 use crate::session::Writer;
-use crate::state::{Action, Effect, Nav, Placement, State, TabId, WindowId, ZoomStep, INSET, RADIUS, SPLIT_GAP, TOPBAR};
+use crate::state::{Action, Effect, Nav, Placement, SpaceId, State, TabId, WindowId, ZoomStep, INSET, RADIUS, SPLIT_GAP, TOPBAR};
 use view::View;
 
 pub const WM_APP_DRAIN: u32 = WM_APP + 1;
@@ -339,6 +339,14 @@ pub struct Host {
     pub popup_seq: u64,
     /// Agent bridge state (named-pipe connections, CDP sessions, approvals).
     pub agent: crate::agent::AgentState,
+    pub activity: crate::agent::activity::Activity,
+    pub(crate) activity_typing: HashMap<TabId, crate::agent::activity::TypingBuffer>,
+    pub(crate) activity_titles: HashMap<TabId, (String, String)>,
+    pub(crate) activity_seq: u64,
+    activity_save_generation: u64,
+    activity_broadcast_at: HashMap<SpaceId, u64>,
+    activity_broadcast_pending: HashSet<SpaceId>,
+    activity_idle_release: HashSet<SpaceId>,
     /// Download manager: persisted entries + live WebView2 operations.
     pub downloads: Vec<crate::downloads::Download>,
     pub download_ops: HashMap<u64, ICoreWebView2DownloadOperation>,
@@ -409,6 +417,7 @@ impl Host {
 
     pub fn new(hwnd: HWND, state: State, writer: Writer) -> windows::core::Result<Self> {
         unsafe {
+            let restarted_agent_spaces = state.restarted_agent_spaces.clone();
             let dcomp: IDCompositionDesktopDevice = DCompositionCreateDevice2(None)?;
             let win = Win::new(state.focused_window, hwnd, &dcomp)?;
             dcomp.Commit()?;
@@ -449,6 +458,16 @@ impl Host {
                 vaults: std::collections::HashMap::new(),
                 popup_seq: 0,
                 agent: crate::agent::AgentState::default(),
+                activity: crate::agent::activity::Activity::load(
+                    &crate::session::data_dir().join("agent-activity.json"),
+                ),
+                activity_typing: HashMap::new(),
+                activity_titles: HashMap::new(),
+                activity_seq: 0,
+                activity_save_generation: 0,
+                activity_broadcast_at: HashMap::new(),
+                activity_broadcast_pending: HashSet::new(),
+                activity_idle_release: HashSet::new(),
                 downloads: crate::downloads::load(),
                 download_ops: HashMap::new(),
                 next_download_id: 0,
@@ -466,6 +485,13 @@ impl Host {
             host.schedule_app_update_check(2 * 60 * 1000);
             host.schedule_agent_idle_check();
             host.apply_theme();
+            host.prune_agent_activity();
+            if host.activity.is_dirty() {
+                host.schedule_activity_save();
+            }
+            for id in restarted_agent_spaces {
+                crate::agent::activity::record_task(&mut host, id, "Released when Mirage restarted");
+            }
             host.dispatch(Action::PruneAgentSpaces {
                 before: crate::state::now_ms().saturating_sub(7 * 24 * 60 * 60 * 1000),
             });
@@ -507,6 +533,95 @@ impl Host {
         }
     }
 
+    fn retain_activity_spaces(&mut self) -> Vec<SpaceId> {
+        let valid: HashSet<_> = self.state.spaces.iter().filter(|space| !space.is_private()).map(|space| space.id).collect();
+        self.activity_typing.retain(|_, buffer| valid.contains(&buffer.space));
+        self.activity.retain(|space| valid.contains(&space))
+    }
+
+    fn broadcast_removed_activity(&mut self, removed: &[SpaceId]) {
+        for space in removed {
+            self.activity_broadcast_at.remove(space);
+            self.activity_broadcast_pending.remove(space);
+            self.broadcast(json!({"kind": "agentActivity", "space": space, "entries": []}));
+        }
+        if !removed.is_empty() {
+            self.emit_agents();
+        }
+    }
+
+    pub(crate) fn prune_agent_activity(&mut self) {
+        let removed = self.retain_activity_spaces();
+        if !removed.is_empty() {
+            self.schedule_activity_save();
+            self.broadcast_removed_activity(&removed);
+        }
+    }
+
+    fn schedule_activity_save(&mut self) {
+        self.activity_save_generation = self.activity_save_generation.wrapping_add(1);
+        let generation = self.activity_save_generation;
+        self.after(2_000, move |h| {
+            if h.activity_save_generation == generation {
+                h.save_agent_activity();
+            }
+        });
+    }
+
+    fn save_agent_activity(&mut self) {
+        let removed = self.retain_activity_spaces();
+        self.broadcast_removed_activity(&removed);
+        let path = crate::session::data_dir().join("agent-activity.json");
+        if let Err(error) = self.activity.save(&path) {
+            eprintln!("[mirage] could not save agent activity: {error}");
+        }
+    }
+
+    pub(crate) fn activity_changed(&mut self, space: SpaceId) {
+        self.schedule_activity_save();
+        let now = crate::state::now_ms();
+        let elapsed = self.activity_broadcast_at.get(&space).map_or(500, |last| now.saturating_sub(*last));
+        if elapsed >= 500 {
+            self.broadcast_activity(space);
+        } else if self.activity_broadcast_pending.insert(space) {
+            let wait = (500 - elapsed) as u32;
+            self.after(wait, move |h| {
+                if h.activity_broadcast_pending.remove(&space) {
+                    h.broadcast_activity(space);
+                }
+            });
+        }
+    }
+
+    fn broadcast_activity(&mut self, space: SpaceId) {
+        self.activity_broadcast_pending.remove(&space);
+        self.activity_broadcast_at.insert(space, crate::state::now_ms());
+        let entries = self.activity.entries(space);
+        self.broadcast(json!({"kind": "agentActivity", "space": space, "entries": entries}));
+        self.emit_agents();
+    }
+
+    pub(crate) fn request_agent_activity(&self, space: SpaceId) {
+        let entries = if self.state.space(space).is_some_and(|space| !space.is_private()) {
+            self.activity.entries(space)
+        } else {
+            Vec::new()
+        };
+        self.broadcast(json!({"kind": "agentActivity", "space": space, "entries": entries}));
+    }
+
+    pub(crate) fn flush_agent_activity(&mut self) {
+        let pending = std::mem::take(&mut self.activity_typing);
+        for (_, buffer) in pending {
+            if crate::agent::activity::recording_space(self, buffer.space) && buffer.has_text() {
+                let space = buffer.space;
+                self.activity.push(space, buffer.entry(crate::state::now_ms()));
+                self.activity_changed(space);
+            }
+        }
+        self.save_agent_activity();
+    }
+
     fn schedule_agent_idle_check(&mut self) {
         self.after(AGENT_IDLE_CHECK_MS, |h| {
             h.release_idle_agent_spaces();
@@ -522,7 +637,9 @@ impl Host {
         let live_tasks: HashSet<crate::state::SpaceId> = self.agent.conns.values().filter_map(|conn| conn.task).collect();
         let expired = self.agent.idle_release_candidates(&self.state, &live_tasks, crate::state::now_ms(), idle_ms);
         for id in &expired {
+            self.activity_idle_release.insert(*id);
             self.dispatch(Action::AgentCompleteSpace { id: *id });
+            self.activity_idle_release.remove(id);
             self.agent.last_activity.remove(id);
         }
         if !expired.is_empty() {
@@ -889,6 +1006,39 @@ impl Host {
             Action::AgentCompleteSpace { id } | Action::AgentCloseSpace { id } => Some(*id),
             _ => None,
         };
+        let task_activity = match &action {
+            Action::AgentCompleteSpace { id } if self.state.space(*id).is_some_and(|space| space.agent.is_some()) => {
+                let text = if self.activity_idle_release.contains(id) {
+                    "Released after inactivity".to_owned()
+                } else {
+                    "Finished".to_owned()
+                };
+                Some((*id, text))
+            }
+            Action::AgentHandOff { id, reason } if self.state.space(*id).is_some_and(|space| space.agent.is_some()) => {
+                Some((*id, if reason.is_empty() { "Handed control to you".into() } else { format!("Handed control to you ({reason})") }))
+            }
+            Action::AgentTakeOver { id } => self.state.space(*id).and_then(|space| {
+                let agent = space.agent.as_ref()?.agent.clone();
+                Some((*id, format!("Control returned to {agent}")))
+            }),
+            Action::AgentSetStatus { id, status } if self.state.space(*id).is_some_and(|space| space.agent.is_some()) => {
+                Some((*id, format!("Status: {}", status.trim().chars().take(200).collect::<String>())))
+            }
+            _ => None,
+        };
+        let flush_activity_space = match &action {
+            Action::AgentCompleteSpace { id }
+            | Action::AgentCloseSpace { id }
+            | Action::AgentHandOff { id, .. }
+            | Action::AgentTakeOver { id }
+            | Action::AgentSetStatus { id, .. }
+                if self.state.space(*id).is_some_and(|space| space.agent.is_some()) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        };
         let persist = !matches!(
             action,
             Action::FocusOmnibox
@@ -909,6 +1059,9 @@ impl Host {
                 | Action::Stop
                 | Action::Sweep { .. }
         );
+        if let Some(space) = flush_activity_space {
+            crate::agent::activity::flush_space(self, space);
+        }
         self.dismiss_autofill(focused_before);
         let fx = self.state.reduce(action);
         if let Some(id) = clear_activity {
@@ -944,6 +1097,10 @@ impl Host {
         }
         let (ui, rest): (Vec<_>, Vec<_>) = fx.into_iter().partition(|e| matches!(e, Effect::Ui(..)));
         self.apply_all(rest);
+        if let Some((space, text)) = task_activity {
+            crate::agent::activity::record_task(self, space, &text);
+        }
+        self.prune_agent_activity();
         self.emit_state();
         if persist {
             self.writer.save(&self.state.persistable());
@@ -1075,6 +1232,8 @@ impl Host {
                 }
             }
             Effect::Close(id) => {
+                crate::agent::activity::flush_tab(self, id);
+                self.activity_titles.remove(&id);
                 self.agent.metrics_override.remove(&id);
                 self.agent.child_targets.retain(|(tab, _), _| *tab != id);
                 self.dismiss_page_prompts_for_tab(id);
@@ -1420,6 +1579,7 @@ impl Host {
     }
 
     pub fn shutdown(&mut self) {
+        self.flush_agent_activity();
         self.writer.flush(&self.state.persistable());
         let views = std::mem::take(&mut self.views);
         for (_, v) in views {

@@ -1,7 +1,8 @@
 import { createSignal, For, onMount, Show } from "solid-js";
 import { act, agentSettingsOp } from "../ipc";
-import { agentsInfo, state } from "../store";
+import { agentActivity, agentsInfo, state } from "../store";
 import { showToast } from "../toast";
+import { AgentActivity } from "./AgentActivity";
 import { IconCopy } from "./icons";
 import { Button, Group, IconButton, Row, StatusText, Switch, TextInput, useInlineConfirm } from "./ui";
 
@@ -39,6 +40,7 @@ export function AgentsSettings() {
   const cf = useInlineConfirm();
   const pastClearKey = "clear-past-agent-tasks";
   const pastClearArmed = () => cf.armedKey() === pastClearKey;
+  const [activitySpace, setActivitySpace] = createSignal<number | null>(null);
 
   onMount(() => agentSettingsOp("refresh"));
 
@@ -47,6 +49,15 @@ export function AgentsSettings() {
     if (!name) return;
     agentSettingsOp("create", { name });
     setNewName("");
+  };
+
+  const toggleActivity = (id: number) => {
+    if (activitySpace() === id) {
+      setActivitySpace(null);
+      return;
+    }
+    setActivitySpace(id);
+    agentSettingsOp("activity", { id });
   };
 
   return (
@@ -190,27 +201,37 @@ export function AgentsSettings() {
         <Group title="Active spaces" note="Spaces an agent currently owns. Stopping returns the Space to you without closing it.">
           <For each={info()?.spaces ?? []}>
             {(s) => (
-              <Row
-                icon={
-                  <span
-                    class="m-status-dot"
-                    classList={{ waiting: s.ownership === "agentDelegatedToUser" }}
-                    style={{
-                      width: "8px",
-                      height: "8px",
-                      "border-radius": "50%",
-                      background: s.ownership === "agentDelegatedToUser" ? "var(--m-warn)" : "var(--m-accent)",
-                      animation: s.ownership === "agentDelegatedToUser" ? "none" : "m-pulse 1.6s ease-in-out infinite",
-                      "flex-shrink": "0",
-                    }}
-                  />
-                }
-                label={s.name}
-                desc={`${s.agent} · ${s.status || (s.ownership === "agentDelegatedToUser" ? "needs you" : "working")}`}
-              >
-                <Button onClick={() => act({ type: "switchSpace", id: s.id })}>Show</Button>
-                <Button variant="ghost" onClick={() => act({ type: "agentCompleteSpace", id: s.id })}>Stop</Button>
-              </Row>
+              <div class="m-agent-activity-task">
+                <Row
+                  icon={
+                    <span
+                      class="m-status-dot"
+                      classList={{ waiting: s.ownership === "agentDelegatedToUser" }}
+                      style={{
+                        width: "8px",
+                        height: "8px",
+                        "border-radius": "50%",
+                        background: s.ownership === "agentDelegatedToUser" ? "var(--m-warn)" : "var(--m-accent)",
+                        animation: s.ownership === "agentDelegatedToUser" ? "none" : "m-pulse 1.6s ease-in-out infinite",
+                        "flex-shrink": "0",
+                      }}
+                    />
+                  }
+                  label={s.name}
+                  desc={`${s.agent} · ${s.status || (s.ownership === "agentDelegatedToUser" ? "needs you" : "working")}`}
+                >
+                  <Button onClick={() => act({ type: "switchSpace", id: s.id })}>Show</Button>
+                  <Show when={s.activityCount > 0}>
+                    <Button variant={activitySpace() === s.id ? "primary" : "ghost"} onClick={() => toggleActivity(s.id)}>Activity</Button>
+                  </Show>
+                  <Button variant="ghost" onClick={() => act({ type: "agentCompleteSpace", id: s.id })}>Stop</Button>
+                </Row>
+                <Show when={activitySpace() === s.id}>
+                  <div class="m-agent-activity-inline">
+                    <AgentActivity entries={agentActivity[s.id] ?? []} />
+                  </div>
+                </Show>
+              </div>
             )}
           </For>
         </Group>
@@ -231,10 +252,20 @@ export function AgentsSettings() {
         >
           <For each={info()?.past ?? []}>
             {(s) => (
-              <Row label={s.name} desc={`${s.profileName} · ${s.tabs} tabs · finished ${relativeTime(s.finishedAt)}`}>
-                <Button onClick={() => act({ type: "switchSpace", id: s.id })}>Show</Button>
-                <Button variant="ghost" onClick={() => act({ type: "deleteSpace", id: s.id })}>Delete</Button>
-              </Row>
+              <div class="m-agent-activity-task">
+                <Row label={s.name} desc={`${s.profileName} · ${s.tabs} tabs · finished ${relativeTime(s.finishedAt)}`}>
+                  <Button onClick={() => act({ type: "switchSpace", id: s.id })}>Show</Button>
+                  <Show when={s.activityCount > 0}>
+                    <Button variant={activitySpace() === s.id ? "primary" : "ghost"} onClick={() => toggleActivity(s.id)}>Activity</Button>
+                  </Show>
+                  <Button variant="ghost" onClick={() => act({ type: "deleteSpace", id: s.id })}>Delete</Button>
+                </Row>
+                <Show when={activitySpace() === s.id}>
+                  <div class="m-agent-activity-inline">
+                    <AgentActivity entries={agentActivity[s.id] ?? []} />
+                  </div>
+                </Show>
+              </div>
             )}
           </For>
         </Group>

@@ -177,6 +177,7 @@ impl Host {
             let cd = pwstr_of(|p| op.ContentDisposition(p));
             let mime = pwstr_of(|p| op.MimeType(p));
             let suggested = crate::agent::cdp::suggested_filename(&cd, &url);
+            crate::agent::activity::download(self, tab, &suggested, false);
             let dir = download_dir(&self.state.settings);
             let _ = std::fs::create_dir_all(&dir);
 

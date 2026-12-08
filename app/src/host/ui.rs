@@ -476,6 +476,7 @@ impl Host {
                     "agent": a.agent,
                     "status": a.status,
                     "ownership": a.ownership,
+                    "activityCount": self.activity.count(s.id),
                 }))
             })
             .collect();
@@ -499,6 +500,7 @@ impl Host {
                     "profileName": profile_name,
                     "tabs": tabs,
                     "finishedAt": space.finished_at,
+                    "activityCount": self.activity.count(space.id),
                 })
             })
             .collect();
@@ -542,6 +544,11 @@ impl Host {
             }
             Some("clearPast") => {
                 self.dispatch(Action::PruneAgentSpaces { before: u64::MAX });
+            }
+            Some("activity") => {
+                if let Some(id) = msg["id"].as_u64() {
+                    self.request_agent_activity(id);
+                }
             }
             Some("delete") => {
                 if let Some(id) = msg["id"].as_str().map(str::to_owned) {
