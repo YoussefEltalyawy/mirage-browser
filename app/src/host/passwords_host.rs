@@ -14,9 +14,13 @@ use windows::Win32::UI::Shell::*;
 
 use super::{defer, Host};
 use crate::passwords::{self, PendingPrompt};
-use crate::state::{TabId, WindowId};
+use crate::state::{AgentSpace, TabId, WindowId};
 
 pub const AUTOFILL_SCRIPT: &str = include_str!("autofill.js");
+
+fn should_suppress_password_capture(agent: Option<&AgentSpace>) -> bool {
+    agent.is_some_and(|agent| agent.ownership == "agent")
+}
 
 fn pick_open_csv(hwnd: HWND) -> Option<PathBuf> {
     unsafe {
@@ -86,6 +90,14 @@ impl Host {
         if self.state.window_of_tab(tab) == Some(w) {
             self.focus_from_window(w);
         }
+        let agent_owns_space = self
+            .state
+            .tab(tab)
+            .and_then(|tab| self.state.space(tab.space))
+            .is_some_and(|space| should_suppress_password_capture(space.agent.as_ref()));
+        if agent_owns_space {
+            self.pw_identifiers.remove(&tab);
+        }
         match msg["miragePw"].as_str() {
             Some("blur") => {
                 // Ignore page blur if the user is actively pressing Mirage's UI overlay (e.g. clicking Autofill!).
@@ -139,6 +151,9 @@ impl Host {
                 }));
             }
             Some("identifier") => {
+                if agent_owns_space {
+                    return;
+                }
                 if self.is_private_tab(tab) {
                     return;
                 }
@@ -161,7 +176,7 @@ impl Host {
             }
             Some("submit") => {
                 self.dismiss_autofill_for_tab(tab);
-                if self.is_private_tab(tab) || !self.state.settings.save_passwords {
+                if agent_owns_space || self.is_private_tab(tab) || !self.state.settings.save_passwords {
                     return;
                 }
                 let mut username = msg["username"].as_str().unwrap_or("").trim().to_string();
@@ -379,5 +394,22 @@ impl Host {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_capture_is_suppressed_only_while_the_agent_owns_the_space() {
+        assert!(!should_suppress_password_capture(None));
+
+        let mut agent = AgentSpace::default();
+        assert!(should_suppress_password_capture(Some(&agent)));
+
+        agent.ownership = "agentDelegatedToUser".into();
+        agent.reason = Some("manual_takeover".into());
+        assert!(!should_suppress_password_capture(Some(&agent)));
     }
 }

@@ -564,7 +564,6 @@ pub fn handle(h: &mut Host, conn: u64, task: Option<SpaceId>, msg: &str) {
             let input_text = match method.as_str() {
                 "Input.insertText" => params["text"]
                     .as_str()
-                    .filter(|text| !text.is_empty())
                     .map(|text| (text.to_owned(), crate::agent::activity::TextOrigin::InsertText)),
                 "Input.dispatchKeyEvent" => match params["type"].as_str() {
                     Some("keyDown") if params["modifiers"].as_u64().unwrap_or(0) & 7 != 0 => None,
@@ -638,17 +637,25 @@ pub fn handle(h: &mut Host, conn: u64, task: Option<SpaceId>, msg: &str) {
                                 h.set_agent_metrics_override(tab, size);
                             }
                             if let Some((text, origin)) = input_text {
-                                crate::agent::activity::input_text(h, tab, child_for_activity.clone(), &text, origin);
-                            } else if let Some(text) = direct_fill
-                                .as_deref()
-                                .filter(|_| crate::agent::activity::direct_fill_succeeded(&j))
-                            {
                                 crate::agent::activity::input_text(
                                     h,
                                     tab,
                                     child_for_activity.clone(),
-                                    text,
+                                    &text,
+                                    origin,
+                                    None,
+                                );
+                            } else if let Some(fill) = direct_fill
+                                .filter(|_| crate::agent::activity::direct_fill_succeeded(&j))
+                            {
+                                let crate::agent::activity::DirectFill { text, object_id } = fill;
+                                crate::agent::activity::input_text(
+                                    h,
+                                    tab,
+                                    child_for_activity.clone(),
+                                    &text,
                                     crate::agent::activity::TextOrigin::DirectFill,
+                                    object_id,
                                 );
                             }
                             if let Some((key, modifiers)) = key_down {

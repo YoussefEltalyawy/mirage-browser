@@ -12,7 +12,7 @@ const MAX_LABEL_TEXT: usize = 60;
 const MAX_TYPED_TEXT: usize = 60;
 const MAX_BUFFER_CHARS: usize = MAX_TYPED_TEXT + 1;
 
-pub const DESCRIBE_JS: &str = r#"(function(x, y) {
+pub const DESCRIBE_JS: &str = r#"(function(mode, x, y) {
   const interactive = 'a,button,input,select,textarea,[role],label,summary,[onclick],[tabindex]';
   const deepActive = (el) => el && el.shadowRoot && el.shadowRoot.activeElement
     ? deepActive(el.shadowRoot.activeElement) : el;
@@ -32,9 +32,11 @@ pub const DESCRIBE_JS: &str = r#"(function(x, y) {
     return chars.length > max ? chars.slice(0, max - 1).join('') + '…' : text;
   };
   const text = (value) => String(value || '').replace(/\s+/g, ' ').trim();
-  let target = x < 0 || y < 0
-    ? deepActive(document.activeElement)
-    : deepPoint(document);
+  let target = mode === 'this'
+    ? this
+    : mode === 'point'
+      ? deepPoint(document)
+      : deepActive(document.activeElement);
   target = closestInteractive(target);
   if (!target) return null;
   const root = target.getRootNode && target.getRootNode();
@@ -258,6 +260,12 @@ pub enum TextOrigin {
     DirectFill,
 }
 
+impl TextOrigin {
+    fn starts_new_buffer(self) -> bool {
+        matches!(self, Self::InsertText | Self::DirectFill)
+    }
+}
+
 pub struct TypingBuffer {
     pub space: SpaceId,
     pub id: u64,
@@ -265,6 +273,8 @@ pub struct TypingBuffer {
     pub last: u64,
     chars: String,
     field: Option<(String, bool)>,
+    pending_describes: usize,
+    describe_failed: bool,
     last_keydown: Option<(String, u64)>,
 }
 
@@ -277,6 +287,8 @@ impl TypingBuffer {
             last: now,
             chars: String::new(),
             field: None,
+            pending_describes: 0,
+            describe_failed: false,
             last_keydown: None,
         }
     }
@@ -317,9 +329,33 @@ impl TypingBuffer {
         self.revision = self.revision.wrapping_add(1);
     }
 
-    pub fn describe(&mut self, label: &str, sensitive: bool) {
-        let label = truncate(label.trim(), MAX_LABEL_TEXT);
-        self.field = Some((if label.is_empty() { "field".into() } else { label }, sensitive));
+    pub fn begin_description(&mut self) {
+        self.pending_describes = self.pending_describes.saturating_add(1);
+    }
+
+    fn finish_description(&mut self, description: Option<&Description>) {
+        if self.pending_describes == 0 {
+            self.describe_failed = true;
+        } else {
+            self.pending_describes -= 1;
+        }
+        let Some(description) = description else {
+            self.describe_failed = true;
+            return;
+        };
+        let label = truncate(description.label.trim(), MAX_LABEL_TEXT);
+        if label.is_empty() {
+            self.describe_failed = true;
+            return;
+        }
+        if let Some((existing, sensitive)) = &mut self.field {
+            if existing.as_str() != label.as_str() {
+                *sensitive = true;
+            }
+            *sensitive |= description.sensitive;
+        } else {
+            self.field = Some((label, description.sensitive));
+        }
     }
 
     pub fn has_text(&self) -> bool {
@@ -327,7 +363,8 @@ impl TypingBuffer {
     }
 
     pub fn entry(self, t: u64) -> Entry {
-        let (label, sensitive) = self.field.unwrap_or_else(|| ("field".into(), true));
+        let (label, field_sensitive) = self.field.unwrap_or_else(|| ("field".into(), true));
+        let sensitive = self.pending_describes > 0 || self.describe_failed || field_sensitive;
         let text = if sensitive {
             format!("Typed ●●●● into {}", label)
         } else {
@@ -451,7 +488,7 @@ pub fn click(h: &mut crate::host::Host, tab: TabId, child: Option<&str>, x: f64,
         record_tab(h, tab, Kind::Click, "Clicked inside a frame".into(), None);
         return;
     }
-    let expression = format!("{}({x},{y})", DESCRIBE_JS);
+    let expression = format!("{}('point',{x},{y})", DESCRIBE_JS);
     let params = serde_json::json!({ "expression": expression, "returnByValue": true }).to_string();
     crate::agent::cdp::wv2_send(h, tab, None, "Runtime.evaluate", &params, move |result| {
         let description = result.ok().and_then(|raw| parse_description(&raw));
@@ -477,8 +514,15 @@ pub fn input_text(
     child: Option<String>,
     text: &str,
     origin: TextOrigin,
+    direct_object_id: Option<String>,
 ) {
     let Some(space) = tab_space(h, tab) else { return };
+    if origin.starts_new_buffer() {
+        flush_tab(h, tab);
+    }
+    if text.is_empty() {
+        return;
+    }
     let now = crate::state::now_ms();
     let new_buffer = !h.activity_typing.contains_key(&tab);
     if new_buffer {
@@ -489,23 +533,58 @@ pub fn input_text(
     if !buffer.append(text, origin, now) {
         return;
     }
+    buffer.begin_description();
     let id = buffer.id;
     let revision = buffer.revision;
-    if new_buffer {
-        let expression = format!("{}(-1,-1)", DESCRIBE_JS);
-        let params = serde_json::json!({ "expression": expression, "returnByValue": true }).to_string();
-        crate::agent::cdp::wv2_send(h, tab, child.as_deref(), "Runtime.evaluate", &params, move |result| {
-            let description = result.ok().and_then(|raw| parse_description(&raw));
-            crate::host::defer(move |h| {
-                if let (Some(description), Some(buffer)) = (description, h.activity_typing.get_mut(&tab)) {
-                    if buffer.id == id {
-                        buffer.describe(&description.label, description.sensitive);
-                    }
-                }
-            });
-        });
-    }
     schedule_typing_flush(h, tab, id, revision);
+    if origin == TextOrigin::DirectFill {
+        if let Some(object_id) = direct_object_id.filter(|object_id| !object_id.is_empty()) {
+            let params = direct_fill_description_params(&object_id).to_string();
+            request_buffer_description(h, tab, child.as_deref(), id, "Runtime.callFunctionOn", params);
+        } else {
+            finish_buffer_description(h, tab, id, None);
+        }
+    } else {
+        let expression = format!("{}('active',-1,-1)", DESCRIBE_JS);
+        let params = serde_json::json!({ "expression": expression, "returnByValue": true }).to_string();
+        request_buffer_description(h, tab, child.as_deref(), id, "Runtime.evaluate", params);
+    }
+}
+
+fn direct_fill_description_params(object_id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "objectId": object_id,
+        "functionDeclaration": format!(
+            "function() {{ return ({}).call(this, 'this', -1, -1); }}",
+            DESCRIBE_JS
+        ),
+        "returnByValue": true
+    })
+}
+
+fn request_buffer_description(
+    h: &mut crate::host::Host,
+    tab: TabId,
+    child: Option<&str>,
+    id: u64,
+    method: &str,
+    params: String,
+) {
+    crate::agent::cdp::wv2_send(h, tab, child, method, &params, move |result| {
+        let description = result.ok().and_then(|raw| parse_description(&raw));
+        crate::host::defer(move |h| finish_buffer_description(h, tab, id, description.as_ref()));
+    });
+}
+
+fn finish_buffer_description(
+    h: &mut crate::host::Host,
+    tab: TabId,
+    id: u64,
+    description: Option<&Description>,
+) {
+    if let Some(buffer) = h.activity_typing.get_mut(&tab).filter(|buffer| buffer.id == id) {
+        buffer.finish_description(description);
+    }
 }
 
 pub fn printable(text: &str) -> bool {
@@ -613,18 +692,35 @@ pub fn download(h: &mut crate::host::Host, tab: TabId, filename: &str, blocked: 
     record_tab(h, tab, Kind::Download, text, None);
 }
 
-pub fn sdk_direct_fill(params: &serde_json::Value) -> Option<String> {
+pub struct DirectFill {
+    pub text: String,
+    pub object_id: Option<String>,
+}
+
+pub fn sdk_direct_fill(params: &serde_json::Value) -> Option<DirectFill> {
     let function = params["functionDeclaration"].as_str()?;
     if !function.contains("function fillPreparation(value, clearFirst)") || !function.contains("this.value = nextValue") {
         return None;
     }
-    params["arguments"].as_array()?.iter().find_map(|argument| argument["value"].as_str().map(str::to_owned))
+    let text = params["arguments"]
+        .as_array()?
+        .iter()
+        .find_map(|argument| argument["value"].as_str().map(str::to_owned))?;
+    Some(DirectFill {
+        text,
+        object_id: params["objectId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned),
+    })
 }
 
 pub fn direct_fill_succeeded(raw: &str) -> bool {
     let Ok(response) = serde_json::from_str::<serde_json::Value>(raw) else { return false };
-    response.pointer("/result/result/value/status").and_then(serde_json::Value::as_str) == Some("done")
-        && response.pointer("/result/result/value/kind").and_then(serde_json::Value::as_str) == Some("input")
+    ["/result/value", "/result/result/value", "/result"]
+        .iter()
+        .any(|path| {
+            response.pointer(path).is_some_and(|value| {
+                value["status"].as_str() == Some("done") && value["kind"].as_str() == Some("input")
+            })
+        })
 }
 
 #[cfg(test)]
@@ -676,7 +772,7 @@ mod tests {
     fn sensitive_and_unknown_typing_never_emits_the_raw_buffer() {
         let mut sensitive = TypingBuffer::new(7, 1, 100);
         sensitive.append("private-value", TextOrigin::InsertText, 101);
-        sensitive.describe("Password", true);
+        describe(&mut sensitive, "Password", true);
         assert_eq!(sensitive.entry(200).text, "Typed ●●●● into Password");
 
         let mut unknown = TypingBuffer::new(7, 2, 100);
@@ -689,9 +785,116 @@ mod tests {
         let mut buffer = TypingBuffer::new(7, 1, 100);
         buffer.append("h", TextOrigin::KeyDown, 101);
         assert!(!buffer.append("h", TextOrigin::Char, 102));
-        buffer.append("ello", TextOrigin::InsertText, 103);
-        buffer.describe("Name", false);
+        buffer.append("ello", TextOrigin::Char, 103);
+        describe(&mut buffer, "Name", false);
         assert_eq!(buffer.entry(200).text, "Typed “hello” into Name");
+    }
+
+    fn describe(buffer: &mut TypingBuffer, label: &str, sensitive: bool) {
+        let description = Description { label: label.into(), role: "textbox".into(), sensitive };
+        buffer.begin_description();
+        buffer.finish_description(Some(&description));
+    }
+
+    #[test]
+    fn back_to_back_insert_text_fills_are_separated_by_field_descriptions() {
+        assert!(TextOrigin::InsertText.starts_new_buffer());
+        assert!(TextOrigin::DirectFill.starts_new_buffer());
+        assert!(!TextOrigin::KeyDown.starts_new_buffer());
+        assert!(!TextOrigin::Char.starts_new_buffer());
+
+        let mut name = TypingBuffer::new(7, 1, 100);
+        name.append("Ada", TextOrigin::InsertText, 101);
+        describe(&mut name, "Name", false);
+        let name_entry = name.entry(200);
+
+        let mut password = TypingBuffer::new(7, 2, 102);
+        password.append("private-value", TextOrigin::InsertText, 103);
+        describe(&mut password, "Password", true);
+        let password_entry = password.entry(201);
+
+        assert_eq!(name_entry.text, "Typed “Ada” into Name");
+        assert_eq!(password_entry.text, "Typed ●●●● into Password");
+    }
+
+    #[test]
+    fn label_mismatch_redacts_the_combined_buffer() {
+        let mut buffer = TypingBuffer::new(7, 1, 100);
+        buffer.append("Ada", TextOrigin::KeyDown, 101);
+        describe(&mut buffer, "Name", false);
+        buffer.append("private-value", TextOrigin::KeyDown, 102);
+        describe(&mut buffer, "Password", false);
+        assert_eq!(buffer.entry(200).text, "Typed ●●●● into Name");
+    }
+
+    #[test]
+    fn pending_description_redacts_the_buffer() {
+        let mut buffer = TypingBuffer::new(7, 1, 100);
+        buffer.append("private-value", TextOrigin::InsertText, 101);
+        describe(&mut buffer, "Password", false);
+        buffer.append("more", TextOrigin::KeyDown, 102);
+        buffer.begin_description();
+        buffer.begin_description();
+        let description = Description { label: "Password".into(), role: "textbox".into(), sensitive: false };
+        buffer.finish_description(Some(&description));
+        assert_eq!(buffer.entry(200).text, "Typed ●●●● into Password");
+    }
+
+    #[test]
+    fn failed_description_redacts_the_buffer() {
+        let mut buffer = TypingBuffer::new(7, 1, 100);
+        buffer.append("Ada", TextOrigin::InsertText, 101);
+        describe(&mut buffer, "Name", false);
+        buffer.append("private-value", TextOrigin::KeyDown, 102);
+        buffer.begin_description();
+        buffer.finish_description(None);
+        assert_eq!(buffer.entry(200).text, "Typed ●●●● into Name");
+    }
+
+    #[test]
+    fn sensitive_description_is_sticky() {
+        let mut buffer = TypingBuffer::new(7, 1, 100);
+        buffer.append("private-value", TextOrigin::KeyDown, 101);
+        describe(&mut buffer, "Password", true);
+        describe(&mut buffer, "Password", false);
+        assert_eq!(buffer.entry(200).text, "Typed ●●●● into Password");
+    }
+
+    #[test]
+    fn direct_fill_description_uses_the_actual_target_object() {
+        let params = direct_fill_description_params("target-id");
+        assert_eq!(params["objectId"], "target-id");
+        assert_eq!(params["returnByValue"], true);
+        assert!(params["functionDeclaration"].as_str().unwrap().contains(".call(this, 'this', -1, -1)"));
+        assert!(DESCRIBE_JS.contains("mode === 'point'"));
+        assert!(DESCRIBE_JS.contains("mode === 'this'"));
+    }
+
+    #[test]
+    fn direct_fill_without_a_target_fails_closed() {
+        let params = serde_json::json!({
+            "functionDeclaration": "function fillPreparation(value, clearFirst) { this.value = nextValue; }",
+            "arguments": [{"value": "private-value"}]
+        });
+        let fill = sdk_direct_fill(&params).unwrap();
+        let mut buffer = TypingBuffer::new(7, 1, 100);
+        buffer.append(&fill.text, TextOrigin::DirectFill, 101);
+        buffer.begin_description();
+        buffer.finish_description(None);
+        assert_eq!(buffer.entry(200).text, "Typed ●●●● into field");
+    }
+
+    #[test]
+    fn direct_fill_recognizes_webview_and_protocol_response_shapes() {
+        assert!(direct_fill_succeeded(
+            r#"{"result":{"type":"object","value":{"status":"done","kind":"input"}}}"#
+        ));
+        assert!(direct_fill_succeeded(
+            r#"{"result":{"result":{"type":"object","value":{"status":"done","kind":"input"}}}}"#
+        ));
+        assert!(!direct_fill_succeeded(
+            r#"{"result":{"type":"object","value":{"status":"needsinput","kind":"input"}}}"#
+        ));
     }
 
     #[test]
@@ -753,13 +956,21 @@ mod tests {
     fn sdk_direct_fill_is_recognized_only_for_value_assignment_helper() {
         let params = serde_json::json!({
             "functionDeclaration": "function fillPreparation(value, clearFirst) { this.value = nextValue; }",
+            "objectId": "target-id",
             "arguments": [{"value": "example"}]
         });
-        assert_eq!(sdk_direct_fill(&params).as_deref(), Some("example"));
-        assert_eq!(sdk_direct_fill(&serde_json::json!({
+        let fill = sdk_direct_fill(&params).unwrap();
+        assert_eq!(fill.text, "example");
+        assert_eq!(fill.object_id.as_deref(), Some("target-id"));
+        let no_target = sdk_direct_fill(&serde_json::json!({
+            "functionDeclaration": "function fillPreparation(value, clearFirst) { this.value = nextValue; }",
+            "arguments": [{"value": "example"}]
+        })).unwrap();
+        assert_eq!(no_target.object_id, None);
+        assert!(sdk_direct_fill(&serde_json::json!({
             "functionDeclaration": "function other(value) { this.value = value; }",
             "arguments": [{"value": "example"}]
-        })), None);
+        })).is_none());
         assert!(direct_fill_succeeded(
             r#"{"result":{"result":{"value":{"status":"done","kind":"input"}}}}"#
         ));
