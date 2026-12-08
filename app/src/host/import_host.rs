@@ -120,9 +120,11 @@ impl Host {
 
         if let Some(urls) = result.history.take() {
             self.history.import(profile_key, urls, move |host, count| {
-                host.send_import_result(w, Some(count), passwords, bookmarks, result.errors);
+                host.import_running = false;
+            host.send_import_result(w, Some(count), passwords, bookmarks, result.errors);
             });
         } else {
+            self.import_running = false;
             self.send_import_result(w, None, passwords, bookmarks, result.errors);
         }
     }
@@ -135,7 +137,6 @@ impl Host {
         bookmarks: Option<usize>,
         errors: Vec<String>,
     ) {
-        self.import_running = false;
         self.send_to(
             w,
             json!({
