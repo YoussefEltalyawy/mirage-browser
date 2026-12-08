@@ -580,6 +580,40 @@ impl Host {
         self.content_rect(w)
     }
 
+    pub fn tab_view_rect(&self, w: WindowId, id: TabId) -> RECT {
+        let mut rect = self.tab_rect(w, id);
+        if self.bg_render(id) {
+            let size = agent_offscreen_size(
+                (rect.right - rect.left, rect.bottom - rect.top),
+                self.agent.metrics_override.get(&id).copied(),
+            );
+            rect.right = rect.left.saturating_add(size.0);
+            rect.bottom = rect.top.saturating_add(size.1);
+        }
+        rect
+    }
+
+    pub fn set_agent_metrics_override(&mut self, id: TabId, size: Option<(u32, u32)>) {
+        if self.state.tab(id).is_none() {
+            return;
+        }
+        if let Some(size) = size {
+            self.agent.metrics_override.insert(id, size);
+        } else {
+            self.agent.metrics_override.remove(&id);
+        }
+        if !self.bg_render(id) {
+            return;
+        }
+        let Some(w) = self.views.get(&id).map(|view| view.win) else { return };
+        let rect = self.tab_view_rect(w, id);
+        let radius = self.radius(w);
+        if let Some(view) = self.views.get_mut(&id) {
+            view.set_rect(rect, radius);
+        }
+        self.commit();
+    }
+
     /// Repositions the views owned by one window.
     pub fn layout(&mut self, w: WindowId, animate: bool) {
         let visible = self.state.visible_tabs_in(self.state.space_of(w));
@@ -594,7 +628,7 @@ impl Host {
             ui.set_rect(RECT { left: 0, top: 0, right: client.0, bottom: client.1 }, 0.0);
         }
         let ids: Vec<_> = self.views.iter().filter_map(|(id, view)| (view.win == w).then_some(*id)).collect();
-        let rects: std::collections::HashMap<TabId, RECT> = ids.iter().map(|id| (*id, self.tab_rect(w, *id))).collect();
+        let rects: std::collections::HashMap<TabId, RECT> = ids.iter().map(|id| (*id, self.tab_view_rect(w, *id))).collect();
         let mut settle = Vec::new();
         for id in ids {
             let Some(v) = self.views.get_mut(&id) else { continue };
@@ -618,7 +652,7 @@ impl Host {
             self.after(SIDEBAR_MS as u32 + 10, move |h| {
                 let radius = h.radius(w);
                 for id in &settle {
-                    let rect = h.tab_rect(w, *id);
+                    let rect = h.tab_view_rect(w, *id);
                     if let Some(v) = h.views.get_mut(id) {
                         v.set_rect(rect, radius);
                     }
@@ -641,7 +675,7 @@ impl Host {
         }
         let Some(from_layer) = self.win(from).map(|win| win.tabs_layer.clone()) else { return };
         let Some((to_hwnd, to_layer)) = self.win(to).map(|win| (win.hwnd, win.tabs_layer.clone())) else { return };
-        let rect = self.tab_rect(to, tab);
+        let rect = self.tab_view_rect(to, tab);
         let radius = self.radius(to);
         if let Some(view) = self.views.get_mut(&tab) {
             unsafe {
@@ -983,7 +1017,7 @@ impl Host {
             Effect::Show(id) => {
                 let w = self.win_of_tab(id);
                 self.move_view(id, w);
-                let rect = self.tab_rect(w, id);
+                let rect = self.tab_view_rect(w, id);
                 let radius = self.radius(w);
                 let tabs_layer = self.win(w).expect("tab window exists").tabs_layer.clone();
                 if let Some(v) = self.views.get_mut(&id) {
@@ -1019,8 +1053,13 @@ impl Host {
                         h.capture_thumb(id);
                         let bg = h.bg_render(id);
                         let layer = owner.and_then(|w| h.win(w).map(|win| win.tabs_layer.clone()));
+                        let rect = owner.map(|w| h.tab_view_rect(w, id));
+                        let radius = owner.map(|w| h.radius(w)).unwrap_or_default();
                         if let (Some(v), Some(layer)) = (h.views.get_mut(&id), layer) {
                             if bg {
+                                if let Some(rect) = rect {
+                                    v.set_rect(rect, radius);
+                                }
                                 v.set_gpu_hidden(&layer, true);
                             } else {
                                 v.set_visible(false);
@@ -1036,6 +1075,8 @@ impl Host {
                 }
             }
             Effect::Close(id) => {
+                self.agent.metrics_override.remove(&id);
+                self.agent.child_targets.retain(|(tab, _), _| *tab != id);
                 self.dismiss_page_prompts_for_tab(id);
                 self.tab_errors.remove(&id);
                 self.history_last_visit.remove(&id);
@@ -1397,9 +1438,24 @@ impl Host {
     }
 }
 
+fn agent_offscreen_size(rect: (i32, i32), override_size: Option<(u32, u32)>) -> (i32, i32) {
+    let Some((width, height)) = override_size else { return rect };
+    (
+        rect.0.max(i32::try_from(width).unwrap_or(i32::MAX)),
+        rect.1.max(i32::try_from(height).unwrap_or(i32::MAX)),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_offscreen_size_expands_to_metrics_override() {
+        assert_eq!(agent_offscreen_size((640, 480), Some((1280, 800))), (1280, 800));
+        assert_eq!(agent_offscreen_size((1280, 900), Some((640, 480))), (1280, 900));
+        assert_eq!(agent_offscreen_size((640, 480), None), (640, 480));
+    }
 
     #[test]
     fn zoom_steps_use_browser_levels_and_clamp() {

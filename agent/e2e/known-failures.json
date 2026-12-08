@@ -1,15 +1,5 @@
 {
-  "TaskSpace profile selection": "newTaskSpace: mirage-browser: timeout on createTaskSpace",
-  "observation helpers": "Expected output did not include Text input.",
-  "pointer and scroll helpers": "scroll wheel moves the page down: condition stayed false, last value false",
-  "Page click hit target": "an intercepted high-level click reaches neither element: expected \"{\\\"target\\\":0,\\\"overlay\\\":0}\", got \"{\\\"overlay\\\":0,\\\"target\\\":0}\"",
-  "Page snapshot iframe viewport": "Expected output did not include Same-origin iframe clicked.",
-  "Page snapshot lazy iframe": "Initial viewport snapshot included the offscreen native lazy iframe.",
-  "Page snapshot nested iframes": "snapshot: subtree root is ambiguous across frames: 18",
-  "Page Chromium PDF viewer download": "Expected output did not include /api/openai-gpt-4-system-card.pdf.",
-  "Page OOPIF actions": "Expected output did not include Iframe field.",
-  "Page OOPIF restore and close": "Expected state file was missing after its prerequisite case failed.",
-  "Page load states": "egoAutomated.disable: The parameter is incorrect. (0x80070057)",
-  "Page automation hooks": "egoAutomated.ping: The parameter is incorrect. (0x80070057)",
-  "Page evaluate timeout recovery": "a long synchronous callback returns the Page timeout error: expected \"EGO_PAGE_EVALUATION_TIMED_OUT\", got undefined"
+  "pointer and scroll helpers": "The fixture clamps its page-wheel point to y=790 while #scroll-area starts at y=796.4; the event hits #inner-scroll-content and scrolls #inner-scroll instead of the page.",
+  "Page click hit target": "WebView2's browser-process base::Value sorts keys in returnByValue objects; observed output is {\"overlay\":0,\"target\":0}.",
+  "Page Chromium PDF viewer download": "WebView2 exposes the PDF as <embed type=\"application/pdf\" src=\"about:blank\">; its native save toolbar is not in page DOM/CDP, so Page automation cannot invoke the download."
 }

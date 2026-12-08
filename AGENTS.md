@@ -69,9 +69,10 @@ repo under `docs/`.
   `{cdp}`/`{cdpError}` pushes. `hello {agent}` resolves/creates the agent's
   profile (`agents.rs`, registry `<data>/agents.json`, profile id
   `agent-<slug>`); the reply carries `instanceId` (`mirage-<hash>-<pid>`).
-- **Approval:** using the `personal` profile always requires UI approval
-  (`agentPrompt` card in `src/components/AgentUi.tsx`); approval is an internal
-  dispatch flag — client JSON can never carry `approved`.
+- **Approval:** using the `personal` profile requires UI approval
+  (`agentPrompt` card in `src/components/AgentUi.tsx`), except in debug builds
+  with `MIRAGE_AGENT_AUTO_APPROVE=1`; approval is an internal dispatch flag —
+  client JSON can never carry `approved`.
 - **Profiles/Spaces:** `Space.profile` (None = personal) + `Space.agent`
   (AgentSpace: agent name, ownership, reason, status) in the pure reducer.
   Script dialogs are disabled and handled centrally for every tab; agent-profile
@@ -81,14 +82,18 @@ repo under `docs/`.
 - Restart releases agent ownership because pipe connections do not survive it.
   Agent Spaces without a live connection are released after 10 minutes; the
   delegated-to-user limit is 60 minutes. Debug builds accept
-  `MIRAGE_AGENT_IDLE_MS` to shorten the ordinary limit. Finished agent-profile
-  Spaces appear under Past agent tasks and are pruned after 7 days.
+  `MIRAGE_AGENT_IDLE_MS` to shorten the ordinary limit and
+  `MIRAGE_AGENT_AUTO_APPROVE=1` to bypass Personal-profile approval prompts.
+  Release builds ignore auto-approval. Finished agent-profile Spaces appear
+  under Past agent tasks and are pruned after 7 days.
 - **CDP/Target emulation (`agent/cdp.rs`):** per-webview flat CDP scoped to the
   selected Space. Page targets = space tabs with REAL WebView2 devtools
   targetIds (`Target.getTargetInfo`, fallback `Page.getFrameTree` frame id).
   `Target.attachToTarget` mints synthetic sessionIds →
   `CallDevToolsProtocolMethod`; child (OOPIF/worker) sessions →
   `CallDevToolsProtocolMethodForSession`. `essential` tabs are never exposed.
+  `egoAutomated.ping/enable/disable` are emulated per session; console events
+  are hidden by default.
   Page-level events are scoped by session binding (one conn can hold sessions
   in several Spaces); browser-level events by the conn's current task space.
 - **WebView2 quirks discovered (do not regress):**
@@ -141,14 +146,20 @@ repo under `docs/`.
   `skill/` holds `preface.md` + the entry `mirage-browser/SKILL.md`;
   everything resolves relative to the CLI location (repo and
   `%LOCALAPPDATA%\Programs\Mirage\agent` install layouts).
-- **Known limitations:** PDF links open WV2's built-in viewer instead of
-  downloading; some CDP methods WV2 rejects outright (`0x80070057`:
-  automation hooks, load-state extras); hit-target JSON key order is
-  WV2-side; concurrent cross-Space page sessions can lose events (session
-  churn edge); snapshot text misses some label roles.
+- **PDF behavior:** agent Spaces and profiles keep PDF URLs in WV2's native
+  viewer; normal user Spaces use Mirage's PDF editor.
+- **Known limitations:** WV2's native PDF embed exposes no `cr-icon-button#save`
+  through page DOM/CDP, so agent automation cannot trigger its viewer download;
+  some CDP methods WV2 rejects outright (`0x80070057`: load-state extras);
+  hit-target JSON key order is WV2-side.
+- In-repo `v2 cross-space routing`, `target-scoped event isolation`, and
+  `Concurrent TaskSpace downloads` cases pass; no cross-Space event loss has
+  been reproduced.
 - **Wheel input:** baseline QA confirmed CDP `Input.dispatchMouseEvent`
   `mouseWheel` events scroll in both visible and background agent Spaces, so
-  no native `SendMouseInput` fallback is needed.
+  no native `SendMouseInput` fallback is needed. Off-screen `bg_render` agent
+  views expand controller bounds to an active device-metrics override while
+  keeping the tab's origin.
 - **QA/e2e:** run `npm run build`, `cargo build -p mirage`, then
   `npm run e2e:agent`. The driver uses `target/debug/mirage.exe` by default;
   set `MIRAGE_EXE` to select another executable. Set

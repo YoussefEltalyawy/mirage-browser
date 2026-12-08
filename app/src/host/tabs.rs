@@ -252,7 +252,12 @@ impl Host {
             Ok(v) => v,
             Err(e) => return eprintln!("[mirage] tab {id} setup failed: {e}"),
         };
-        if let Err(e) = configure(&v, id) {
+        let agent_tab = self
+            .state
+            .tab(id)
+            .and_then(|t| self.state.space(t.space))
+            .is_some_and(|s| s.is_agent());
+        if let Err(e) = configure(&v, id, agent_tab) {
             eprintln!("[mirage] tab {id} configure failed: {e}");
         }
         if self.env.as_ref().is_some_and(find_options_supported) {
@@ -261,14 +266,9 @@ impl Host {
             }
         }
         // Agent-profile tabs: emulate JS dialogs and downloads over CDP.
-        let agent_tab = self
-            .state
-            .tab(id)
-            .and_then(|t| self.state.space(t.space))
-            .is_some_and(|s| s.is_agent());
         let private_tab = self.is_private_tab(id);
         let visible = self.state.window_of_tab(id) == Some(w);
-        v.set_rect(self.tab_rect(w, id), self.radius(w));
+        v.set_rect(self.tab_view_rect(w, id), self.radius(w));
         if !visible && self.bg_render(id) {
             // Off-screen agent tab: keep the WebView2 visible so the page keeps
             // running; only detach the DComp visual.
@@ -287,7 +287,7 @@ impl Host {
                 let _ = args.SetHandled(true);
                 let _ = deferral.Complete();
             } else {
-                let target = if super::pdf::should_open_in_editor(&url) {
+                let target = if !agent_tab && super::pdf::should_open_in_editor(&url) {
                     super::pdf::editor_url(&url)
                 } else {
                     url
@@ -495,7 +495,7 @@ pub fn try_suspend(v: &View) {
 }
 
 /// Settings and event handlers for a tab. Handlers only extract data and `defer`.
-fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
+fn configure(v: &View, id: TabId, agent_tab: bool) -> windows::core::Result<()> {
     unsafe {
         let core = &v.core;
         let settings = core.Settings()?;
@@ -750,7 +750,7 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                     args.SetCancel(true)?;
                     return Ok(());
                 }
-                if super::pdf::should_open_in_editor(&uri) {
+                if !agent_tab && super::pdf::should_open_in_editor(&uri) {
                     args.SetCancel(true)?;
                     let editor = super::pdf::editor_url(&uri);
                     defer(move |h| {

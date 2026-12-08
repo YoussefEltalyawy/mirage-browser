@@ -353,7 +353,16 @@ function makeEgo(pipe, currentTask, snapCdp) {
       });
       return;
     }
-    pipe.notify("cdp", currentTask.value, { msg: message });
+    let outgoing = message;
+    try {
+      const cdp = JSON.parse(message);
+      const decoded = decodeSnapshotBackendNodeId(cdp?.params?.backendNodeId);
+      if (decoded) {
+        cdp.params.backendNodeId = decoded.backendNodeId;
+        outgoing = JSON.stringify(cdp);
+      }
+    } catch {}
+    pipe.notify("cdp", currentTask.value, { msg: outgoing });
   };
 
   ego.snapshot = (options) => snapshotImpl(pipe, currentTask, snapCdp, options);
@@ -755,8 +764,9 @@ function buildFrameNodes(axNodes, ctx) {
     const role = snapshotRole(ax.role, tmpCtx);
     if (role === "skip") return null;
 
-    // Ignored nodes: presentational — promote children (returns an array).
-    if (ax.ignored === true && role !== "root") {
+    // Presentational nodes: promote children (returns an array).
+    if ((ax.ignored === true && role !== "root")
+      || (roleRaw === "LabelText" && (ax.childIds?.length ?? 0) > 0)) {
       const kids = [];
       for (const cid of ax.childIds ?? []) {
         const c = convert(cid);
@@ -852,7 +862,7 @@ function buildFrameNodes(axNodes, ctx) {
  * Uses DOM.getFrameOwner; falls back to pairing iframe nodes and child frames
  * in document order.
  */
-async function graftIframes(frameCtxs, cdp, sessionOffsets) {
+async function graftIframes(frameCtxs, cdp, frameOffsets) {
   // frameCtxs: Map<frameId, {frame, roots, sessionId, domMap, url}>
   const byParent = new Map(); // parentFrameId -> [childCtx]
   for (const ctx of frameCtxs.values()) {
@@ -905,13 +915,9 @@ async function graftIframes(frameCtxs, cdp, sessionOffsets) {
       node.iframeRoots = child.roots;
       node.iframeCtx = child;
 
-      // OOPIF sessions have their own coordinate space: content origin =
-      // the iframe element's absolute position on the page.
-      if (child.sessionId && child.sessionId !== parentCtx.sessionId) {
-        const b = parentCtx.domMap.get(node.backendNodeId)?.bounds;
-        const poff = sessionOffsets.get(parentCtx.sessionId) ?? { x: 0, y: 0 };
-        if (b) sessionOffsets.set(child.sessionId, { x: b[0] + poff.x, y: b[1] + poff.y });
-      }
+      const b = parentCtx.domMap.get(node.backendNodeId)?.bounds;
+      const poff = frameOffsets.get(parentCtx.frame.frameId) ?? { x: 0, y: 0 };
+      if (b) frameOffsets.set(child.frame.frameId, { x: b[0] + poff.x, y: b[1] + poff.y });
     }
   }
 }
@@ -981,29 +987,76 @@ function filterInteractive(nodes, isTop = false) {
 function collectByBackend(node, bid, out) {
   if (node.backendNodeId === bid) out.push(node);
   for (const c of node.children) collectByBackend(c, bid, out);
-  if (node.iframeRoots) for (const r of node.iframeRoots) collectByBackend(r, bid, out);
 }
 
 // ----- refs & locators -------------------------------------------------------------
+
+const BACKEND_NODE_ID_RANGE = 0x80000000;
+const BACKEND_NODE_FRAME_MASK = 0x3fffff;
+
+function snapshotFrameKey(frameId) {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < frameId.length; i++) {
+    hash = Math.imul(hash ^ frameId.charCodeAt(i), 0x01000193);
+  }
+  return ((hash >>> 0) % BACKEND_NODE_FRAME_MASK) + 1;
+}
+
+function encodeSnapshotBackendNodeId(frameId, backendNodeId) {
+  if (
+    typeof frameId !== "string" ||
+    !Number.isSafeInteger(backendNodeId) ||
+    backendNodeId <= 0 ||
+    backendNodeId >= BACKEND_NODE_ID_RANGE
+  ) {
+    return backendNodeId;
+  }
+  return snapshotFrameKey(frameId) * BACKEND_NODE_ID_RANGE + backendNodeId;
+}
+
+function decodeSnapshotBackendNodeId(value) {
+  if (!Number.isSafeInteger(value) || value < BACKEND_NODE_ID_RANGE) return null;
+  const frameKey = Math.floor(value / BACKEND_NODE_ID_RANGE);
+  const backendNodeId = value % BACKEND_NODE_ID_RANGE;
+  if (frameKey <= 0 || frameKey > BACKEND_NODE_FRAME_MASK || backendNodeId <= 0) return null;
+  return { frameKey, backendNodeId };
+}
 
 function assignRefs(nodes, includeStableLocator) {
   const refs = [];
   let nextRef = 1;
   const locNodes = [];
+  const backendFrames = new Map();
+
+  function collectBackendFrames(node) {
+    if (node.backendNodeId != null) {
+      const frameId = node.frame?.frame?.frameId ?? "";
+      let frameIds = backendFrames.get(node.backendNodeId);
+      if (!frameIds) backendFrames.set(node.backendNodeId, frameIds = new Set());
+      frameIds.add(frameId);
+    }
+    for (const c of node.children) collectBackendFrames(c);
+    for (const c of iframeKids(node)) collectBackendFrames(c);
+  }
+  for (const n of nodes) collectBackendFrames(n);
 
   function visit(node) {
     if (isActionable(node) && node.backendNodeId != null) {
       node.ref = nextRef++;
+      const frame = node.frame?.frame;
+      const frameCollision = (backendFrames.get(node.backendNodeId)?.size ?? 0) > 1;
       const ref = {
         refId: node.ref,
-        backendNodeId: node.backendNodeId,
+        backendNodeId: frameCollision
+          ? encodeSnapshotBackendNodeId(frame?.frameId, node.backendNodeId)
+          : node.backendNodeId,
         role: node.role,
         name: node.axName || "",
       };
-      if (node.frame && !node.frame.isRoot) ref.frameId = node.frame.frameId;
+      if (frame && !frame.isRoot) ref.frameId = frame.frameId;
       node._refObj = ref;
       refs.push(ref);
-      if (includeStableLocator) locNodes.push({ node, ref });
+      if (includeStableLocator) locNodes.push({ node, ref, frameCollision });
     }
     for (const c of node.children) visit(c);
     for (const c of iframeKids(node)) visit(c);
@@ -1012,6 +1065,12 @@ function assignRefs(nodes, includeStableLocator) {
 
   if (includeStableLocator && locNodes.length) {
     assignLocators(locNodes);
+    for (const { node, ref, frameCollision } of locNodes) {
+      if (frameCollision && ref.loc) {
+        delete ref.loc;
+        node.loc = null;
+      }
+    }
   }
   return refs;
 }
@@ -1145,7 +1204,7 @@ function serializeRoots(nodes, interactiveOnly) {
 
 // ----- viewport filtering -------------------------------------------------------------
 
-function filterViewport(nodes, viewport, sessionOffsets) {
+function filterViewport(nodes, viewport, frameOffsets) {
   const { x, y, w, h } = viewport;
   const vx2 = x + w;
   const vy2 = y + h;
@@ -1153,7 +1212,7 @@ function filterViewport(nodes, viewport, sessionOffsets) {
   function absBounds(node) {
     const b = node.backendNodeId != null ? node.frame?.domMap?.get(node.backendNodeId)?.bounds : null;
     if (!b) return null;
-    const off = sessionOffsets.get(node.frame?.sessionId) ?? { x: 0, y: 0 };
+    const off = frameOffsets.get(node.frame?.frame?.frameId) ?? { x: 0, y: 0 };
     return [b[0] + off.x, b[1] + off.y, b[2], b[3]];
   }
   function visible(node) {
@@ -1163,18 +1222,15 @@ function filterViewport(nodes, viewport, sessionOffsets) {
   }
   // Keep a node iff it is visible or has a kept descendant; prune the rest.
   function keep(node) {
-    if (node.iframeRoots) node.iframeRoots = node.iframeRoots.filter(keep);
+    const nodeVisible = visible(node);
+    if (node.iframeRoots) {
+      node.iframeRoots = nodeVisible ? node.iframeRoots.filter(keep) : [];
+    }
     node.children = node.children.filter(keep);
-    if (visible(node)) return true;
+    if (nodeVisible) return true;
     return node.children.length > 0 || (node.iframeRoots && node.iframeRoots.length > 0);
   }
-  const out = [];
-  for (const r of nodes) {
-    if (r.iframeRoots) r.iframeRoots = r.iframeRoots.filter(keep);
-    r.children = r.children.filter(keep);
-    out.push(r);
-  }
-  return out;
+  return nodes.filter(keep);
 }
 
 // ----- top-level snapshot --------------------------------------------------------------
@@ -1290,7 +1346,7 @@ async function snapshotImpl(pipe, currentTask, cdp, options = {}) {
 
     // Viewport metrics.
     let viewport = null;
-    const sessionOffsets = new Map([[pageSession, { x: 0, y: 0 }]]);
+    const frameOffsets = new Map([[rootFrameId, { x: 0, y: 0 }]]);
     if (scope === "only_within_viewport") {
       try {
         const lm = await cdp.send("Page.getLayoutMetrics", {}, pageSession);
@@ -1304,8 +1360,7 @@ async function snapshotImpl(pipe, currentTask, cdp, options = {}) {
       } catch { /* ignore */ }
     }
 
-    // Graft iframe children (also derives OOPIF session coordinate offsets).
-    await graftIframes(frameCtxs, cdp, sessionOffsets);
+    await graftIframes(frameCtxs, cdp, frameOffsets);
 
     // Top-level forest = root frame's roots.
     const rootCtx = frameCtxs.get(rootFrameId) ?? [...frameCtxs.values()].find((c) => c.frame.isRoot);
@@ -1317,43 +1372,29 @@ async function snapshotImpl(pipe, currentTask, cdp, options = {}) {
       if (typeof rootBid !== "number") {
         throw snapError("subtree scope requires a numeric root backendNodeId", "EGO_INVALID_ARGUMENT");
       }
+      const rootIdentity = decodeSnapshotBackendNodeId(rootBid);
+      const backendNodeId = rootIdentity?.backendNodeId ?? rootBid;
       const matches = [];
-      for (const ctx of frameCtxs.values()) {
-        for (const r of ctx.roots ?? []) collectByBackend(r, rootBid, matches);
+      const rootContexts = rootIdentity
+        ? [...frameCtxs.values()].filter((ctx) => snapshotFrameKey(ctx.frame.frameId) === rootIdentity.frameKey)
+        : [...frameCtxs.values()];
+      if (rootIdentity && rootContexts.length === 0) {
+        throw snapError(`subtree root frame not found: ${rootBid}`, "EGO_SNAPSHOT_FAILED");
+      }
+      for (const ctx of rootContexts) {
+        for (const r of ctx.roots ?? []) collectByBackend(r, backendNodeId, matches);
       }
       if (matches.length === 0) throw snapError(`subtree root not found: ${rootBid}`, "EGO_SNAPSHOT_FAILED");
       if (matches.length > 1) throw snapError(`subtree root is ambiguous across frames: ${rootBid}`, "EGO_SNAPSHOT_FAILED");
       const target = matches[0];
-      // Renumber refs inside this subtree.
-      const subRefs = [];
-      const locEntries = [];
-      let n = 1;
-      (function number(node) {
-        if (isActionable(node) && node.backendNodeId != null) {
-          node.ref = n++;
-          node._refObj = {
-            refId: node.ref,
-            backendNodeId: node.backendNodeId,
-            role: node.role,
-            name: node.axName || "",
-            ...(node.frame && !node.frame.isRoot ? { frameId: node.frame.frameId } : {}),
-          };
-          subRefs.push(node._refObj);
-          locEntries.push({ node, ref: node._refObj });
-        }
-        for (const c of node.children) number(c);
-        for (const c of iframeKids(node)) number(c);
-      })(target);
-      if (includeStableLocator) {
-        assignLocators(locEntries);
-      }
+      const subRefs = assignRefs([target], includeStableLocator);
       const content = serializeRoots([target], interactiveOnly);
       return { content, refs: subRefs };
     }
 
     // full_page / viewport
     if (scope === "only_within_viewport" && viewport) {
-      forest = filterViewport(forest, viewport, sessionOffsets);
+      forest = filterViewport(forest, viewport, frameOffsets);
     }
     forest = compactNodes(forest);
     let emitForest = forest;
