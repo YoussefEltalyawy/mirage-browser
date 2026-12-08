@@ -1,6 +1,7 @@
 node_modules/
 dist/
 target/
+agent/runtime/
 src-tauri/gen/schemas/
 .shots/
 *.log

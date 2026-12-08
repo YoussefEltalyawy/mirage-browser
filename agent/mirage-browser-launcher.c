@@ -5,7 +5,14 @@
 #include <windows.h>
 #include <stdio.h>
 
-static int find_node(wchar_t *out, DWORD cap) {
+static int find_node(wchar_t *out, DWORD cap, const wchar_t *self) {
+    wchar_t bundled[MAX_PATH * 2];
+    _snwprintf_s(bundled, MAX_PATH * 2, _TRUNCATE, L"%sruntime\\node.exe", self);
+    DWORD attributes = GetFileAttributesW(bundled);
+    if (attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        wcsncpy_s(out, cap, bundled, _TRUNCATE);
+        return 2;
+    }
     // 1) PATH
     if (SearchPathW(NULL, L"node.exe", NULL, cap, out, NULL)) return 1;
     // 2) common dev locations on this machine
@@ -39,14 +46,19 @@ int wmain(int argc, wchar_t **argv) {
     }
 
     wchar_t node[MAX_PATH * 2];
-    if (!find_node(node, MAX_PATH * 2)) {
-        fwprintf(stderr, L"mirage-browser needs Node.js 22+ (https://nodejs.org)\n");
+    int node_source = find_node(node, MAX_PATH * 2, self);
+    if (!node_source) {
+        fwprintf(stderr,
+            L"mirage-browser could not find its bundled Node runtime "
+            L"(agent\\runtime\\node.exe). Reinstall Mirage, or install "
+            L"Node.js 22+ from https://nodejs.org\n");
         return 2;
     }
 
     // Version gate: the SDK needs Node 22+. Probe with a hidden `node -e`
-    // that exits non-zero on older majors (no stdout capture needed).
-    {
+    // that exits non-zero on older majors (no stdout capture needed). The
+    // bundled runtime is pinned and does not need the probe.
+    if (node_source != 2) {
         wchar_t probe[600];
         _snwprintf_s(probe, 600, _TRUNCATE,
             L"\"%s\" -e \"process.exit(Number(process.versions.node.split('.')[0]) < 22 ? 1 : 0)\"", node);
@@ -64,7 +76,10 @@ int wmain(int argc, wchar_t **argv) {
             CloseHandle(ppi.hProcess);
             CloseHandle(ppi.hThread);
             if (pcode != 0) {
-                fwprintf(stderr, L"mirage-browser needs Node.js 22+ (https://nodejs.org)\n");
+                fwprintf(stderr,
+                    L"mirage-browser could not find its bundled Node runtime "
+                    L"(agent\\runtime\\node.exe). Reinstall Mirage, or install "
+                    L"Node.js 22+ from https://nodejs.org\n");
                 return 2;
             }
         }

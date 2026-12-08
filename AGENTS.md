@@ -131,8 +131,9 @@ repo under `docs/`.
     `window.print()` remains on WebView2's path.
   - The `edge:` scheme is not an omnibox scheme; Edge main-frame and
     new-window navigations are canceled.
-- **CLI (`agent/`):** `mirage-browser.mjs` (Node 22+, zero deps) + spawnable
-  `mirage-browser.exe` launcher + `.cmd`/bash shims. `sdk/` is the vendored
+- **CLI (`agent/`):** `mirage-browser.exe` and `.cmd`/bash shims prefer bundled
+  Node 24 at `agent/runtime/node.exe`, with system Node 22+ as a fallback;
+  `mirage-browser.mjs` has zero deps. `sdk/` is the vendored
   ego SDK (`vendor-sdk.mjs` rebuilds it and re-applies the
   `MIRAGE_EGO_INSTANCE_ID` patch to `runtimeInstanceId` — `process.ppid`
   changes per CLI spawn, which would scope the page ledger per invocation).
