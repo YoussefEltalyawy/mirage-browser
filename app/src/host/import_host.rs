@@ -36,6 +36,10 @@ impl Host {
     }
 
     fn run_import(&mut self, w: crate::state::WindowId, msg: &Value) {
+        if self.is_private_window(w) {
+            self.send_import_result(w, None, None, None, vec!["Import is unavailable in private windows".into()]);
+            return;
+        }
         if self.import_running {
             self.send_import_result(w, None, None, None, vec!["Import already running".into()]);
             return;

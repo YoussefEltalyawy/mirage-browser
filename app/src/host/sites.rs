@@ -536,6 +536,10 @@ impl BrowserHost {
         if !self.wins.contains_key(&window) || self.profile_key_for_window(window) != profile {
             return;
         }
+        if self.is_private_window(window) {
+            self.send_to(window, json!({ "kind": "sites", "zoom": [], "permissions": [] }));
+            return;
+        }
         let profile = self.profile_key_for_window(window);
         let zoom: Vec<_> = self
             .site_zoom
@@ -560,6 +564,10 @@ impl BrowserHost {
     }
 
     pub fn emit_sites_for_window(&mut self, window: crate::state::WindowId) {
+        if self.is_private_window(window) {
+            self.send_to(window, json!({ "kind": "sites", "zoom": [], "permissions": [] }));
+            return;
+        }
         let profile = self.profile_key_for_window(window);
         self.refresh_sites_for_profile(profile);
     }
@@ -708,6 +716,10 @@ impl BrowserHost {
     }
 
     pub fn on_sites_message(&mut self, window: crate::state::WindowId, message: &Value) {
+        if self.is_private_window(window) {
+            self.send_to(window, json!({ "kind": "sites", "zoom": [], "permissions": [] }));
+            return;
+        }
         let profile = self.profile_key_for_window(window);
         match message["op"].as_str() {
             Some("list") => self.emit_sites_for_window(window),
@@ -756,7 +768,7 @@ impl BrowserHost {
         let hwnd = self.focused().hwnd;
         let name = profile.to_owned();
         let named = (!name.is_empty()).then_some(name.as_str());
-        let created = view::create(&environment, hwnd, named, move |result| {
+        let created = view::create(&environment, hwnd, named, false, move |result| {
             defer(move |host| {
                 let Ok(composition) = result else { return };
                 unsafe {
@@ -786,7 +798,7 @@ impl BrowserHost {
     }
 
     pub fn apply_stored_site_zoom(&mut self, tab: crate::state::TabId, url: &str) {
-        if self.is_agent_profile_tab(tab) {
+        if self.is_private_tab(tab) || self.is_agent_profile_tab(tab) {
             return;
         }
         let Some(host) = super::site_zoom::host_for_url(url) else {
@@ -798,7 +810,7 @@ impl BrowserHost {
     }
 
     pub fn remember_user_site_zoom(&mut self, tab: crate::state::TabId, factor: f64) {
-        if self.is_agent_profile_tab(tab) {
+        if self.is_private_tab(tab) || self.is_agent_profile_tab(tab) {
             return;
         }
         let Some(url) = self.state.tab(tab).map(|tab| tab.url.clone()) else {
@@ -827,7 +839,7 @@ impl BrowserHost {
     pub fn apply_site_zoom_to_host(&mut self, profile: &str, host: &str, factor: f64) {
         let tabs: Vec<_> = self.views.keys().copied().collect();
         for tab in tabs {
-            if self.is_agent_profile_tab(tab) || self.pw_key_tab(tab) != profile {
+            if self.is_private_tab(tab) || self.is_agent_profile_tab(tab) || self.pw_key_tab(tab) != profile {
                 continue;
             }
             let tab_host = self

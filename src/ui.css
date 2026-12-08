@@ -1512,6 +1512,8 @@
   box-shadow: 0 0 0 2px color-mix(in oklch, oklch(0.65 0.15 var(--hue)) 45%, transparent);
 }
 .ov-card.current:hover .ov-thumb { box-shadow: 0 0 0 2px oklch(0.65 0.15 var(--hue)); }
+.ov-card.private .ov-thumb { background: color-mix(in srgb, var(--m-text) 7%, var(--m-bg)); }
+.ov-card.private .ov-name::before { background: var(--m-text-3); }
 .ov-name { display: flex; align-items: center; gap: 7px; }
 .ov-name::before {
   content: "";

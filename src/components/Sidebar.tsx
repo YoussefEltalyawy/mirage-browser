@@ -1,6 +1,6 @@
 import { Show } from "solid-js";
 import { act } from "../ipc";
-import { setSettingsOpen, settingsOpen, state } from "../store";
+import { currentSpace, setSettingsOpen, settingsOpen, state } from "../store";
 import { IconGear, IconMirage, IconSearch, IconSidebar } from "./icons";
 import ExtensionsButton from "./Extensions";
 import NavButtons from "./NavButtons";
@@ -46,7 +46,9 @@ export default function Sidebar() {
           <ExtensionsButton />
         </div>
       </Show>
-      <EssentialGrid />
+      <Show when={!currentSpace()?.private}>
+        <EssentialGrid />
+      </Show>
       <SpaceHeader />
       <TabList />
       <div class="sidebar-fill" data-drag />

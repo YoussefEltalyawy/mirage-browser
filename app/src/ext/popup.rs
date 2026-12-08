@@ -68,7 +68,7 @@ impl Host {
         let target = self.visible_tab(w).and_then(|id| self.state.tab(id)).map(|t| t.url.clone()).unwrap_or_default();
         let key = self.state.current_profile().unwrap_or_default();
         let named = (!key.is_empty()).then_some(key.as_str());
-        let res = view::create(&env, hwnd, named, move |res| {
+        let res = view::create(&env, hwnd, named, false, move |res| {
             defer(move |h| match res {
                 Ok(comp) => h.popup_created(w, token, comp, ext, url, target, (x, y)),
                 Err(e) => eprintln!("[mirage] popup failed: {e}"),

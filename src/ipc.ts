@@ -41,6 +41,7 @@ export interface Space {
   active: number | null;
   /** WebView2 profile for this space's tabs; absent/null = personal. */
   profile?: string | null;
+  private?: boolean;
   /** Set while an agent owns this space as a task space. */
   agent?: AgentSpace | null;
 }
@@ -278,6 +279,7 @@ export type Action =
   | { type: "swapSplit"; id?: number | null }
   | { type: "setSplitRatio"; ratio: number }
   | { type: "newWindow" }
+  | { type: "newPrivateWindow" }
   | { type: "quit" }
   | { type: "detachTab"; id: number };
 

@@ -30,6 +30,7 @@ export function shortcut(e: KeyboardEvent): Action | null {
   const digit = /^Digit([1-9])$/.exec(e.code);
   if (e.shiftKey) {
     if (digit) return { type: "switchSpaceIndex", index: Number(digit[1]) - 1 };
+    if (e.code === "KeyN") return { type: "newPrivateWindow" };
     if (e.code === "KeyC") return { type: "copyUrl" };
     if (e.code === "KeyD") return { type: "toggleEssential" };
     if (e.code === "KeyS") return { type: "screenshot", mode: "region" };

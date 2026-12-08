@@ -361,6 +361,17 @@ pub struct Host {
 }
 
 impl Host {
+    pub fn is_private_tab(&self, tab: TabId) -> bool {
+        self.state
+            .tab(tab)
+            .and_then(|tab| self.state.space(tab.space))
+            .is_some_and(crate::state::Space::is_private)
+    }
+
+    pub fn is_private_window(&self, window: WindowId) -> bool {
+        self.state.space(self.state.space_of(window)).is_some_and(crate::state::Space::is_private)
+    }
+
     pub fn win(&self, id: WindowId) -> Option<&Win> {
         self.wins.get(&id)
     }
@@ -739,6 +750,11 @@ impl Host {
     }
 
     pub fn record_history_visit(&mut self, tab: TabId, source: &str) {
+        if self.is_private_tab(tab) {
+            self.history_typed.remove(&tab);
+            self.history_last_visit.remove(&tab);
+            return;
+        }
         let is_error_page = self.tab_errors.contains_key(&tab);
         let agent_space = self
             .state
@@ -763,6 +779,9 @@ impl Host {
     }
 
     pub fn record_history_title(&self, tab: TabId, source: &str, title: &str) {
+        if self.is_private_tab(tab) {
+            return;
+        }
         let is_error_page = self.tab_errors.contains_key(&tab);
         let agent_space = self
             .state
@@ -865,7 +884,9 @@ impl Host {
             for effect in &fx {
                 match effect {
                     Effect::Create(id, _) | Effect::Navigate(id, _) => {
-                        self.history_typed.insert(*id);
+                        if !self.is_private_tab(*id) {
+                            self.history_typed.insert(*id);
+                        }
                     }
                     _ => {}
                 }
@@ -891,7 +912,7 @@ impl Host {
         self.apply_all(rest);
         self.emit_state();
         if persist {
-            self.writer.save(&self.state);
+            self.writer.save(&self.state.persistable());
         }
         self.apply_all(ui);
         if agent_spaces_changed {
@@ -1358,7 +1379,7 @@ impl Host {
     }
 
     pub fn shutdown(&mut self) {
-        self.writer.flush(&self.state);
+        self.writer.flush(&self.state.persistable());
         let views = std::mem::take(&mut self.views);
         for (_, v) in views {
             if let Some(win) = self.win(v.win) {

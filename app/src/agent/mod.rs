@@ -323,7 +323,9 @@ fn needs_approval(h: &Host, conn: u64, op: &str, task: Option<SpaceId>, args: &[
             else { return false };
             // Any Space on the personal profile needs approval — including one
             // another agent already claimed (profile, not ownership, is the risk).
-            h.state.space(space).is_some_and(|s| !crate::state::is_agent_profile(&s.profile))
+            h.state
+                .space(space)
+                .is_some_and(|s| !s.is_private() && !crate::state::is_agent_profile(&s.profile))
         }
         _ => false,
     }
@@ -393,7 +395,7 @@ fn space_entry(h: &Host, s: &crate::state::Space) -> Value {
 }
 
 fn list_task_spaces(h: &Host) -> Value {
-    json!({"taskSpaces": h.state.spaces.iter().map(|s| space_entry(h, s)).collect::<Vec<_>>()})
+    json!({"taskSpaces": h.state.spaces.iter().filter(|space| !space.is_private()).map(|s| space_entry(h, s)).collect::<Vec<_>>()})
 }
 
 // ---------- task-space ops ----------
@@ -435,7 +437,7 @@ fn claim_task_space(h: &mut Host, conn: u64, args: &[Value]) -> Result<Value, (S
         return Err(("id must be a number".into(), "EGO_INVALID_ARGUMENT".into()));
     };
     let name = args.get(1).and_then(|v| v.as_str()).map(str::to_string);
-    if h.state.space(id).is_none() {
+    if h.state.space(id).is_none_or(|space| space.is_private()) {
         return Ok(json!({"error": format!("Task space not found: {id}"), "error_code": "EGO_TASK_SPACE_NOT_FOUND"}));
     }
     let agent_name = h.agent.conns.get(&conn).map(|c| c.agent.clone()).unwrap_or_else(|| "Agent".into());

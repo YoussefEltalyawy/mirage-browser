@@ -30,6 +30,7 @@ pub fn create(
     env: &ICoreWebView2Environment,
     hwnd: HWND,
     profile: Option<&str>,
+    private: bool,
     done: impl FnOnce(Result<ICoreWebView2CompositionController>) + 'static,
 ) -> Result<()> {
     let mut done = Some(done);
@@ -42,6 +43,9 @@ pub fn create(
     unsafe {
         let env10: ICoreWebView2Environment10 = env.cast()?;
         let opts = env10.CreateCoreWebView2ControllerOptions()?;
+        if private {
+            opts.SetIsInPrivateModeEnabled(true)?;
+        }
         if let Some(name) = profile {
             opts.SetProfileName(&HSTRING::from(name))?;
         }

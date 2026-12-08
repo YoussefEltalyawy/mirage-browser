@@ -205,6 +205,8 @@ pub struct Space {
     /// WebView2 profile name for this space's tabs; None = the personal profile.
     #[serde(default)]
     pub profile: Option<String>,
+    #[serde(default)]
+    pub private: bool,
     /// Set while an agent owns this space as a task space; None = user space.
     #[serde(default)]
     pub agent: Option<AgentSpace>,
@@ -356,6 +358,7 @@ impl Default for State {
                 hue: HUES[0],
                 active: None,
                 profile: None,
+                private: false,
                 agent: None,
                 finished_at: None,
             }],
@@ -379,6 +382,10 @@ pub fn is_agent_profile(p: &Option<String>) -> bool {
 }
 
 impl Space {
+    pub fn is_private(&self) -> bool {
+        self.private
+    }
+
     /// Agent-owned or agent-profiled space: hidden from the user's space bar, automation-driven.
     pub fn is_agent(&self) -> bool {
         self.agent.is_some() || is_agent_profile(&self.profile)
@@ -491,6 +498,7 @@ pub enum Action {
     SetSplitRatio { ratio: f64 },
     /// Ctrl+N: open a new window.
     NewWindow,
+    NewPrivateWindow,
     Quit,
     OpenWindow {
         #[serde(default)]
@@ -575,8 +583,35 @@ pub fn now_ms() -> u64 {
 impl State {
     /// Normalizes a state loaded from disk: nothing is live yet, ids are consistent.
     pub fn restored(mut self) -> Self {
+        let private_spaces: std::collections::HashSet<SpaceId> =
+            self.spaces.iter().filter(|space| space.is_private()).map(|space| space.id).collect();
+        if !private_spaces.is_empty() {
+            let private_tabs: std::collections::HashSet<TabId> = self
+                .tabs
+                .iter()
+                .filter(|tab| private_spaces.contains(&tab.space))
+                .map(|tab| tab.id)
+                .collect();
+            self.spaces.retain(|space| !private_spaces.contains(&space.id));
+            self.tabs.retain(|tab| !private_spaces.contains(&tab.space));
+            self.windows.retain(|window| !private_spaces.contains(&window.space));
+            self.closed.retain(|closed| !private_spaces.contains(&closed.space));
+            self.splits.retain(|split| !private_tabs.contains(&split.left) && !private_tabs.contains(&split.right));
+        }
         if self.spaces.is_empty() {
-            return Self::default();
+            let id = self.next_id.max(1);
+            self.next_id = id + 1;
+            self.spaces.push(Space {
+                id,
+                name: "Personal".into(),
+                hue: HUES[0],
+                active: None,
+                profile: None,
+                private: false,
+                agent: None,
+                finished_at: None,
+            });
+            self.current_space = id;
         }
         let spaces: Vec<SpaceId> = self.spaces.iter().map(|s| s.id).collect();
         let now = now_ms();
@@ -711,6 +746,66 @@ impl State {
         }
     }
 
+    pub fn persistable(&self) -> Self {
+        let mut state = self.clone();
+        let private_spaces: std::collections::HashSet<SpaceId> =
+            state.spaces.iter().filter(|space| space.is_private()).map(|space| space.id).collect();
+        let private_tabs: std::collections::HashSet<TabId> = state
+            .tabs
+            .iter()
+            .filter(|tab| private_spaces.contains(&tab.space))
+            .map(|tab| tab.id)
+            .collect();
+        state.spaces.retain(|space| !private_spaces.contains(&space.id));
+        state.tabs.retain(|tab| !private_spaces.contains(&tab.space));
+        state.windows.retain(|window| !private_spaces.contains(&window.space));
+        state.closed.retain(|closed| !private_spaces.contains(&closed.space));
+        state.splits.retain(|split| !private_tabs.contains(&split.left) && !private_tabs.contains(&split.right));
+        if state.spaces.is_empty() {
+            let max_id = state
+                .tabs
+                .iter()
+                .map(|tab| tab.id)
+                .chain(state.windows.iter().map(|window| window.id))
+                .max()
+                .unwrap_or(0);
+            let id = state.next_id.max(max_id + 1).max(1);
+            state.next_id = id + 1;
+            state.spaces.push(Space {
+                id,
+                name: "Personal".into(),
+                hue: HUES[0],
+                active: None,
+                profile: None,
+                private: false,
+                agent: None,
+                finished_at: None,
+            });
+        }
+        if state.windows.is_empty() {
+            let max_id = state
+                .tabs
+                .iter()
+                .map(|tab| tab.id)
+                .chain(state.spaces.iter().map(|space| space.id))
+                .max()
+                .unwrap_or(0);
+            state.next_id = state.next_id.max(max_id + 1);
+            state.current_space = state.spaces[0].id;
+            state.focused_window = state.next_id;
+        } else {
+            let focus = state
+                .windows
+                .iter()
+                .find(|window| window.id == state.focused_window)
+                .unwrap_or(&state.windows[0]);
+            state.focused_window = focus.id;
+            state.current_space = focus.space;
+            state.sidebar_collapsed = focus.sidebar_collapsed;
+        }
+        state
+    }
+
     /// The profile of the current Space (None = Personal).
     pub fn current_profile(&self) -> Option<String> {
         self.space(self.current_space).and_then(|s| s.profile.clone())
@@ -726,7 +821,7 @@ impl State {
     /// Whether two spaces share a WebView2 profile (tabs may only move between them).
     fn same_profile(&self, a: SpaceId, b: SpaceId) -> bool {
         match (self.space(a), self.space(b)) {
-            (Some(x), Some(y)) => x.profile == y.profile,
+            (Some(x), Some(y)) => x.profile == y.profile && x.private == y.private,
             _ => false,
         }
     }
@@ -755,7 +850,19 @@ impl State {
     }
 
     pub fn spaces_shown_elsewhere(&self, id: WindowId) -> Vec<SpaceId> {
-        self.windows.iter().filter(|window| window.id != id).map(|window| window.space).collect()
+        if self
+            .windows
+            .iter()
+            .find(|window| window.id == id)
+            .is_some_and(|window| self.space(window.space).is_some_and(Space::is_private))
+        {
+            return Vec::new();
+        }
+        self.windows
+            .iter()
+            .filter(|window| window.id != id && !self.space(window.space).is_some_and(Space::is_private))
+            .map(|window| window.space)
+            .collect()
     }
 
     pub fn focus_window(&mut self, id: WindowId) -> bool {
@@ -1014,7 +1121,7 @@ impl State {
                     .unwrap_or_else(|| "Personal".into()),
             };
             let hue = HUES[self.spaces.len() % HUES.len()];
-            self.spaces.push(Space { id, name, hue, active: None, profile: target, agent: None, finished_at: None });
+        self.spaces.push(Space { id, name, hue, active: None, profile: target, private: false, agent: None, finished_at: None });
             self.switch_space(id, fx);
         }
     }
@@ -1278,6 +1385,9 @@ impl State {
     }
 
     fn remember(&mut self, tab: Tab) {
+        if self.space(tab.space).is_some_and(Space::is_private) {
+            return;
+        }
         self.closed.push(Closed { url: tab.url, title: tab.title, favicon: tab.favicon, space: tab.space });
         let excess = self.closed.len().saturating_sub(MAX_CLOSED);
         self.closed.drain(..excess);
@@ -1295,6 +1405,12 @@ impl State {
     }
 
     fn place(&mut self, id: TabId, before: Option<TabId>, pinned: bool, essential: bool) {
+        if essential
+            && (self.space(self.current_space).is_some_and(Space::is_private)
+                || self.tab(id).is_some_and(|tab| !tab.essential && self.space(tab.space).is_some_and(Space::is_private)))
+        {
+            return;
+        }
         let Some(i) = self.index_of(id) else { return };
         let mut tab = self.tabs.remove(i);
         if essential {
@@ -1350,6 +1466,9 @@ impl State {
 
     fn switch_space(&mut self, id: SpaceId, fx: &mut Vec<Effect>) {
         if id == self.current_space || !self.spaces.iter().any(|s| s.id == id) {
+            return;
+        }
+        if self.space(self.current_space).is_some_and(Space::is_private) || self.space(id).is_some_and(Space::is_private) {
             return;
         }
         if let Some(window) = self.window_of_space(id) {
@@ -1567,6 +1686,9 @@ impl State {
                 }
             }
             Action::ToggleEssential { id } => {
+                if self.space(self.current_space).is_some_and(Space::is_private) {
+                    return;
+                }
                 if let Some(t) = id.or(self.active()).and_then(|id| self.tab(id)) {
                     let (id, make_essential) = (t.id, !t.essential);
                     let space = self.current_space;
@@ -1601,11 +1723,15 @@ impl State {
                 // Tabs carry their space's WebView2 profile; never move across profiles.
                 let src = self.tab(id).map(|t| if t.essential { self.current_space } else { t.space });
                 let cross_profile = src.is_some_and(|s| !self.same_profile(s, space));
+                let private_mismatch = src.is_some_and(|source| {
+                    self.space(source).is_some_and(Space::is_private) != self.space(space).is_some_and(Space::is_private)
+                });
                 let agent_involved = self.space(space).is_some_and(|s| s.is_agent())
                     || src.is_some_and(|s| self.space(s).is_some_and(|sp| sp.is_agent()));
                 let valid = self.spaces.iter().any(|s| s.id == space)
                     && self.tab(id).is_some_and(|t| t.essential || t.space != space)
-                    && !agent_involved;
+                    && !agent_involved
+                    && !private_mismatch;
                 if valid {
                     if self.remove_splits_for(&[id]) {
                         fx.push(Effect::Relayout);
@@ -1640,6 +1766,9 @@ impl State {
                 }
             }
             Action::ReopenClosed => {
+                if self.space(self.current_space).is_some_and(Space::is_private) {
+                    return;
+                }
                 if let Some(c) = self.closed.pop() {
                     if self.spaces.iter().any(|s| s.id == c.space) && c.space != self.current_space {
                         self.hide_active(fx);
@@ -1665,6 +1794,9 @@ impl State {
                 self.remove_tabs(&ids, fx);
             }
             Action::NewSpace { name, profile } => {
+                if self.space(self.current_space).is_some_and(Space::is_private) {
+                    return;
+                }
                 let id = self.next_id();
                 let hue = HUES[self.spaces.len() % HUES.len()];
                 let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("Space {}", self.spaces.len() + 1));
@@ -1685,16 +1817,19 @@ impl State {
                         .filter(|s| !s.is_agent())
                         .and_then(|s| s.profile.clone())
                 });
-                self.spaces.push(Space { id, name, hue, active: None, profile, agent: None, finished_at: None });
+                self.spaces.push(Space { id, name, hue, active: None, profile, private: false, agent: None, finished_at: None });
                 self.switch_space(id, fx);
             }
             Action::SwitchSpace { id } => self.switch_space(id, fx),
             Action::SwitchSpaceIndex { index } => {
+                if self.space(self.current_space).is_some_and(Space::is_private) {
+                    return;
+                }
                 // Ctrl+Shift+1..9 indexes personal spaces only, matching the SpaceBar.
                 let personal: Vec<SpaceId> = self
                     .spaces
                     .iter()
-                    .filter(|s| !s.is_agent())
+                    .filter(|s| !s.is_agent() && !s.is_private())
                     .map(|s| s.id)
                     .collect();
                 if let Some(id) = personal.get(index).copied() {
@@ -1703,6 +1838,9 @@ impl State {
             }
             Action::UpdateSpace { id, name, hue } => {
                 if let Some(s) = self.space_mut(id) {
+                    if s.is_private() {
+                        return;
+                    }
                     if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
                         s.name = name.trim().chars().take(40).collect();
                     }
@@ -1712,7 +1850,7 @@ impl State {
                 }
             }
             Action::DeleteSpace { id } => {
-                if self.spaces.len() > 1 && self.spaces.iter().any(|s| s.id == id) {
+                if self.spaces.len() > 1 && self.space(id).is_some_and(|space| !space.is_private()) {
                     self.delete_space(id, fx);
                 }
             }
@@ -1842,7 +1980,7 @@ impl State {
                 }
                 self.profiles.push(UserProfile { id: id.clone(), name });
                 if let Some(space) = move_space {
-                    if self.space(space).is_some_and(|s| !s.is_agent() && s.profile.as_ref() != Some(&id)) {
+                    if self.space(space).is_some_and(|s| !s.is_agent() && !s.is_private() && s.profile.as_ref() != Some(&id)) {
                         if let Some(s) = self.space_mut(space) {
                             s.profile = Some(id);
                         }
@@ -1893,7 +2031,7 @@ impl State {
                 fx.push(Effect::DeleteProfileData(id));
             }
             Action::SetSpaceProfile { space, profile } => {
-                let ok = self.space(space).is_some_and(|s| !s.is_agent())
+                let ok = self.space(space).is_some_and(|s| !s.is_agent() && !s.is_private())
                     && match &profile {
                         None => true,
                         Some(p) => !p.starts_with("agent-") && p != "mirage-ui" && self.profiles.iter().any(|x| &x.id == p),
@@ -1911,7 +2049,7 @@ impl State {
                 self.recreate_space_tabs(space, fx);
             }
             Action::ImportBookmarks { name, profile, items } => {
-                if !items.is_empty() {
+                if !self.space(self.current_space).is_some_and(Space::is_private) && !items.is_empty() {
                     let space = self.next_id();
                     let hue = HUES[self.spaces.len() % HUES.len()];
                     self.spaces.push(Space {
@@ -1920,6 +2058,7 @@ impl State {
                         hue,
                         active: None,
                         profile,
+                        private: false,
                         agent: None,
                         finished_at: None,
                     });
@@ -2113,9 +2252,10 @@ impl State {
                     }
                 }
             }
-            Action::NewWindow => self.open_window(None, fx),
+            Action::NewWindow => self.open_window(None, false, fx),
+            Action::NewPrivateWindow => self.open_window(None, true, fx),
             Action::Quit => fx.push(Effect::Quit),
-            Action::OpenWindow { placement } => self.open_window(placement, fx),
+            Action::OpenWindow { placement } => self.open_window(placement, false, fx),
             Action::MoveTabToNewWindow { id, placement } => self.move_tab_to_new_window(id, placement, fx),
             Action::CloseWindow { id } => self.close_window(id, fx),
             Action::SetWindowPlacement { id, placement } => {
@@ -2125,7 +2265,8 @@ impl State {
             }
             Action::DetachTab { id } => {
                 let pinned_or_essential = self.tab(id).is_some_and(|t| t.pinned || t.essential);
-                if pinned_or_essential || !self.tabs.iter().any(|t| t.id == id) {
+                let private = self.tab(id).is_some_and(|t| self.space(t.space).is_some_and(Space::is_private));
+                if pinned_or_essential || private || !self.tabs.iter().any(|t| t.id == id) {
                     return;
                 }
                 // Dissolve any split the tab was in; the partner or neighbor takes over.
@@ -2161,11 +2302,15 @@ impl State {
                     hue,
                     active: None,
                     profile,
+                    private: false,
                     agent: Some(AgentSpace { agent, ..Default::default() }),
                     finished_at: None,
                 });
             }
             Action::AgentClaimSpace { agent, id, name } => {
+                if self.space(id).is_some_and(Space::is_private) {
+                    return;
+                }
                 if let Some(s) = self.space_mut(id) {
                     s.finished_at = None;
                     match s.agent.as_mut() {
@@ -2214,6 +2359,7 @@ impl State {
                         hue: HUES[0],
                         active: None,
                         profile: None,
+                        private: false,
                         agent: None,
                         finished_at: None,
                     });
@@ -2354,17 +2500,22 @@ impl State {
         }
     }
 
-    fn open_window(&mut self, placement: Option<Placement>, fx: &mut Vec<Effect>) {
+    fn open_window(&mut self, placement: Option<Placement>, private: bool, fx: &mut Vec<Effect>) {
         let space_id = self.next_id();
-        let name = format!("Space {}", self.spaces.len() + 1);
-        let hue = HUES[self.spaces.len() % HUES.len()];
-        let profile = self.space(self.current_space).filter(|space| !space.is_agent()).and_then(|space| space.profile.clone());
+        let name = if private { "Private".into() } else { format!("Space {}", self.spaces.len() + 1) };
+        let hue = if private { 0 } else { HUES[self.spaces.len() % HUES.len()] };
+        let profile = if private {
+            None
+        } else {
+            self.space(self.current_space).filter(|space| !space.is_agent()).and_then(|space| space.profile.clone())
+        };
         self.spaces.push(Space {
             id: space_id,
             name,
             hue,
             active: None,
             profile,
+            private,
             agent: None,
             finished_at: None,
         });
@@ -2381,6 +2532,9 @@ impl State {
 
     fn move_tab_to_new_window(&mut self, id: TabId, placement: Option<Placement>, fx: &mut Vec<Effect>) {
         let Some(tab) = self.tab(id).cloned() else { return };
+        if self.space(tab.space).is_some_and(Space::is_private) {
+            return;
+        }
         if tab.pinned || tab.essential || internal_root(&tab.url) == "mirage://split" {
             return;
         }
@@ -2413,6 +2567,7 @@ impl State {
             hue,
             active: Some(id),
             profile,
+            private: false,
             agent: None,
             finished_at: None,
         });
@@ -2437,6 +2592,7 @@ impl State {
         let Some(index) = self.windows.iter().position(|window| window.id == id) else { return };
         let was_focused = id == self.focused_window;
         let space = if was_focused { self.current_space } else { self.windows[index].space };
+        let private = self.space(space).is_some_and(Space::is_private);
         let visible = self.visible_tabs_in(space);
         self.windows.remove(index);
         for tab in visible {
@@ -2451,6 +2607,9 @@ impl State {
             self.focus_window(next);
             fx.push(Effect::FocusWindow(next));
         }
+        if private {
+            self.delete_space(space, fx);
+        }
     }
 
     /// Removes a space and its non-essential tabs (shared by user delete and agent close).
@@ -2458,12 +2617,13 @@ impl State {
         if self.spaces.len() <= 1 || !self.spaces.iter().any(|space| space.id == id) {
             return;
         }
+        let private = self.space(id).is_some_and(Space::is_private);
         let owner = self.window_of_space(id);
         let mut replacement = owner.and_then(|_| {
             self.spaces
                 .iter()
                 .filter(|space| space.id != id)
-                .find(|space| self.window_of_space(space.id).is_none())
+                .find(|space| !space.is_private() && self.window_of_space(space.id).is_none())
                 .map(|space| space.id)
         });
         if owner.is_some() && replacement.is_none() {
@@ -2476,6 +2636,7 @@ impl State {
                 hue,
                 active: None,
                 profile: None,
+                private: false,
                 agent: None,
                 finished_at: None,
             });
@@ -2490,6 +2651,9 @@ impl State {
         }
         let ids: Vec<TabId> = self.tabs.iter().filter(|t| !t.essential && t.space == id).map(|t| t.id).collect();
         self.remove_tabs(&ids, fx);
+        if private {
+            self.closed.retain(|closed| closed.space != id);
+        }
         self.spaces.retain(|s| s.id != id);
     }
 
@@ -2575,6 +2739,7 @@ mod tests {
             hue: HUES[s.spaces.len() % HUES.len()],
             active,
             profile: None,
+            private: false,
             agent: None,
             finished_at: None,
         });
@@ -3957,6 +4122,135 @@ mod tests {
         add_window(&mut s, 20, 10, false);
         assert_eq!(s.spaces_shown_elsewhere(1), vec![10]);
         assert_eq!(s.spaces_shown_elsewhere(20), vec![1]);
+    }
+
+    #[test]
+    fn private_window_has_one_neutral_space_and_cannot_switch_spaces() {
+        let mut s = with(1);
+        let normal_space = s.current_space;
+        let effects = s.reduce(Action::NewPrivateWindow);
+        let private_window = s.focused_window;
+        let private_space = s.current_space;
+        let space = s.space(private_space).unwrap();
+        assert_eq!(effects, vec![Effect::OpenWindow(private_window)]);
+        assert_eq!(space.name, "Private");
+        assert_eq!(space.profile, None);
+        assert!(space.is_private());
+        assert_eq!(space.hue, 0);
+        assert!(s.spaces_shown_elsewhere(1).is_empty());
+        assert!(s.spaces_shown_elsewhere(private_window).is_empty());
+        assert!(s.reduce(Action::SwitchSpace { id: normal_space }).is_empty());
+        assert!(s.reduce(Action::SwitchSpaceIndex { index: 0 }).is_empty());
+        assert_eq!(s.current_space, private_space);
+        assert!(s.focus_window(1));
+        assert!(s.reduce(Action::SwitchSpace { id: private_space }).is_empty());
+        assert_eq!(s.current_space, normal_space);
+        let old: Space = serde_json::from_value(serde_json::json!({"id": 3, "name": "Old", "hue": 1})).unwrap();
+        assert!(!old.private);
+    }
+
+    #[test]
+    fn closing_private_window_removes_its_tabs_without_reopen_records() {
+        let mut s = with(1);
+        s.closed.clear();
+        s.reduce(Action::NewPrivateWindow);
+        let private_space = s.current_space;
+        let private_window = s.focused_window;
+        s.reduce(Action::NewTab { url: Some("https://private.example".into()) });
+        let private_tab = s.active().unwrap();
+        assert!(s.tab(private_tab).is_some_and(|tab| tab.space == private_space));
+        s.reduce(Action::CloseWindow { id: private_window });
+        assert!(s.space(private_space).is_none());
+        assert!(s.tab(private_tab).is_none());
+        assert!(s.closed.iter().all(|closed| closed.space != private_space));
+        assert_eq!(s.windows.len(), 1);
+        assert_eq!(s.current_space, 1);
+    }
+
+    #[test]
+    fn private_reducer_guards_block_moves_import_and_essentials() {
+        let mut s = with(1);
+        let normal_space = s.current_space;
+        let normal_tab = s.active().unwrap();
+        s.reduce(Action::NewPrivateWindow);
+        let private_space = s.current_space;
+        s.reduce(Action::NewTab { url: Some("https://private.example".into()) });
+        let private_tab = s.active().unwrap();
+        let windows = s.windows.clone();
+
+        assert!(s.reduce(Action::MoveToSpace { id: normal_tab, space: private_space }).is_empty());
+        assert!(s.reduce(Action::MoveToSpace { id: private_tab, space: normal_space }).is_empty());
+        assert!(s.reduce(Action::ToggleEssential { id: Some(private_tab) }).is_empty());
+        assert!(s
+            .reduce(Action::Move { id: normal_tab, before: None, pinned: false, essential: true })
+            .is_empty());
+        assert!(s.reduce(Action::DetachTab { id: private_tab }).is_empty());
+        assert!(s.reduce(Action::MoveTabToNewWindow { id: private_tab, placement: None }).is_empty());
+        assert!(s.reduce(Action::SetSpaceProfile { space: private_space, profile: Some("work".into()) }).is_empty());
+        assert!(s.reduce(Action::UpdateSpace { id: private_space, name: Some("Changed".into()), hue: Some(20) }).is_empty());
+        assert!(s.reduce(Action::DeleteSpace { id: private_space }).is_empty());
+        assert!(s.reduce(Action::NewSpace { name: Some("New".into()), profile: None }).is_empty());
+        assert!(s
+            .reduce(Action::ImportBookmarks {
+                name: "Imported".into(),
+                profile: None,
+                items: vec![("Imported".into(), "https://imported.example".into())],
+            })
+            .is_empty());
+        assert!(s.reduce(Action::AgentClaimSpace { agent: "qa-agent".into(), id: private_space, name: None }).is_empty());
+        assert_eq!(s.windows, windows);
+        assert_eq!(s.tab(normal_tab).unwrap().space, normal_space);
+        assert_eq!(s.tab(private_tab).unwrap().space, private_space);
+        assert!(!s.tab(private_tab).unwrap().essential);
+        assert_eq!(s.space(private_space).unwrap().profile, None);
+        assert_eq!(s.space(private_space).unwrap().name, "Private");
+        assert_eq!(s.spaces.len(), 2);
+    }
+
+    #[test]
+    fn persistence_and_restore_remove_private_state_and_recover_a_normal_window() {
+        let mut s = with(1);
+        let normal_tab = s.active().unwrap();
+        s.reduce(Action::NewPrivateWindow);
+        let private_space = s.current_space;
+        s.reduce(Action::NewTab { url: Some("https://private.example".into()) });
+        let private_tab = s.active().unwrap();
+        s.closed.push(Closed {
+            url: "https://closed-private.example".into(),
+            title: String::new(),
+            favicon: None,
+            space: private_space,
+        });
+        s.splits.push(Split { left: normal_tab, right: private_tab, ratio: 0.5 });
+
+        let persisted = s.persistable();
+        assert!(persisted.spaces.iter().all(|space| !space.is_private()));
+        assert!(persisted.tabs.iter().all(|tab| tab.space != private_space));
+        assert!(persisted.windows.iter().all(|window| window.space != private_space));
+        assert!(persisted.closed.iter().all(|closed| closed.space != private_space));
+        assert!(persisted.splits.is_empty());
+        assert!(persisted.tab(normal_tab).is_some());
+
+        let restored = s.clone().restored();
+        assert!(restored.spaces.iter().all(|space| !space.is_private()));
+        assert!(restored.tabs.iter().all(|tab| tab.space != private_space));
+        assert!(restored.windows.iter().all(|window| window.space != private_space));
+        assert!(restored.closed.iter().all(|closed| closed.space != private_space));
+        assert!(restored.splits.is_empty());
+
+        let mut only_private = State::default();
+        let only_private_id = only_private.current_space;
+        only_private.space_mut(only_private_id).unwrap().private = true;
+        only_private.space_mut(only_private_id).unwrap().name = "Private".into();
+        let saved = only_private.persistable();
+        assert!(saved.windows.is_empty());
+        assert!(saved.spaces.iter().all(|space| !space.is_private()));
+        assert_eq!(saved.current_space, saved.spaces[0].id);
+        let recovered = saved.restored();
+        assert_eq!(recovered.windows.len(), 1);
+        assert_eq!(recovered.focused_window, recovered.windows[0].id);
+        assert_eq!(recovered.current_space, recovered.windows[0].space);
+        assert!(!recovered.space(recovered.current_space).unwrap().is_private());
     }
 
     #[test]

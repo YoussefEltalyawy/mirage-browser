@@ -1,7 +1,7 @@
 import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { act, type Space } from "../ipc";
 import { currentSpace, moveSpaceToProfile, state } from "../store";
-import { IconBot, IconPlus } from "./icons";
+import { IconBot, IconMask, IconPlus } from "./icons";
 import { showToast } from "../toast";
 import { openMenu, closeMenu, reopenMenu, type MenuItem } from "./Menu";
 
@@ -10,6 +10,7 @@ const HUES = [262, 200, 152, 24, 340, 46, 0, 180];
 const [renaming, setRenaming] = createSignal<number | null>(null);
 
 function startRename(s: Space) {
+  if (s.private) return;
   if (s.id !== state.currentSpace) act({ type: "switchSpace", id: s.id });
   setRenaming(s.id);
 }
@@ -20,6 +21,7 @@ function moveToast(spaceName: string, profileName: string) {
 }
 
 function spaceMenu(s: Space): MenuItem[] {
+  if (s.private) return [];
   const count = state.tabs.filter((t) => t.space === s.id).length;
   const agentSpace = !!s.agent || (s.profile ?? "").startsWith("agent-");
   const profiles = state.profiles ?? [];
@@ -108,7 +110,7 @@ function spaceMenu(s: Space): MenuItem[] {
     {
       label: "Delete space…",
       danger: true,
-      disabled: state.spaces.length < 2,
+      disabled: state.spaces.filter((sp) => !sp.private).length < 2,
       onSelect: () =>
         reopenMenu([
           { heading: `Delete “${s.name}”${count ? ` and its ${count} tab${count > 1 ? "s" : ""}` : ""}?` },
@@ -155,18 +157,18 @@ export function SpaceHeader() {
   return (
     <Show when={currentSpace()}>
       {(s) => (
-        <div class="space-header" onContextMenu={(e) => openMenu(e, spaceMenu(s()))}>
+        <div class="space-header" onContextMenu={(e) => !s().private && openMenu(e, spaceMenu(s()))}>
           <Show
             when={renaming() === s().id}
             fallback={
               <>
-                <span class="space-name" onDblClick={() => setRenaming(s().id)}>{s().name}</span>
+                <span class="space-name" onDblClick={() => !s().private && setRenaming(s().id)}>{s().name}</span>
                 <Show when={s().agent || (s().profile ?? "").startsWith("agent-")}>
                   <button
                     class="space-back-personal"
                     title="Back to Personal"
                     onClick={() => {
-                      const personal = state.spaces.find((sp) => !sp.agent && !sp.profile);
+                      const personal = state.spaces.find((sp) => !sp.private && !sp.agent && !sp.profile);
                       if (personal) act({ type: "switchSpace", id: personal.id });
                     }}
                   >
@@ -186,6 +188,9 @@ export function SpaceHeader() {
                     </span>
                   )}
                 </Show>
+                <Show when={s().private}>
+                  <span class="private-space-label"><IconMask /> Private</span>
+                </Show>
               </>
             }
           >
@@ -203,13 +208,20 @@ export function SpaceHeader() {
 export function SpaceBar() {
   let dots: HTMLDivElement | undefined;
   const [edges, setEdges] = createSignal({ l: false, r: false });
+  const privateWindow = () => currentSpace()?.private ?? false;
+  const visibleSpaces = () =>
+    state.spaces.filter((sp) =>
+      !sp.agent &&
+      !(sp.profile ?? "").startsWith("agent-") &&
+      (privateWindow() ? sp.id === state.currentSpace : !sp.private),
+    );
   const measure = () => {
     const el = dots;
     if (!el) return;
     setEdges({ l: el.scrollLeft > 1, r: el.scrollLeft + el.clientWidth < el.scrollWidth - 1 });
   };
   createEffect(() => {
-    state.spaces.length;
+    visibleSpaces().length;
     state.currentSpace;
     requestAnimationFrame(() => {
       measure();
@@ -230,11 +242,11 @@ export function SpaceBar() {
   return (
     <div class="spacebar">
       <div class="space-dots" classList={{ clipL: edges().l, clipR: edges().r }} ref={dots}>
-        <For each={state.spaces.filter((sp) => !sp.agent && !(sp.profile ?? "").startsWith("agent-"))}>
+        <For each={visibleSpaces()}>
           {(s, i) => (
             <button
               class="space-dot"
-              classList={{ active: s.id === state.currentSpace, agent: !!s.agent, "other-window": state.otherWindowSpaces.includes(s.id) }}
+              classList={{ active: s.id === state.currentSpace, agent: !!s.agent, private: !!s.private, "other-window": state.otherWindowSpaces.includes(s.id) }}
               style={{ "--h": s.hue }}
               title={state.otherWindowSpaces.includes(s.id) ? "Open in another window" : (() => {
                 const prof = s.profile ? (state.profiles ?? []).find((p) => p.id === s.profile)?.name : null;
@@ -242,12 +254,12 @@ export function SpaceBar() {
                 return s.agent
                   ? `${s.name} — ${s.agent.agent}${s.agent.status ? ` · ${s.agent.status}` : ""}${i() < 9 ? `  (Ctrl+Shift+${i() + 1})` : ""}`
                   : i() < 9
-                    ? `${base}  (Ctrl+Shift+${i() + 1})`
+                    ? `${base}${s.private ? "" : `  (Ctrl+Shift+${i() + 1})`}`
                     : base;
               })()}
               onClick={() => act({ type: "switchSpace", id: s.id })}
               onDblClick={() => startRename(s)}
-              onContextMenu={(e) => openMenu(e, spaceMenu(s))}
+              onContextMenu={(e) => !s.private && openMenu(e, spaceMenu(s))}
             >
               {s.name.trim().charAt(0).toUpperCase()}
               <Show when={s.agent}>
@@ -257,22 +269,24 @@ export function SpaceBar() {
           )}
         </For>
       </div>
-      <button
-        class="space-add"
-        title="New space"
-        onClick={() => act({ type: "newSpace" })}
-        onContextMenu={(e) =>
-          openMenu(e, [
-            { heading: "New space in…" },
-            { label: "Personal", onSelect: () => act({ type: "newSpace", profile: "" }) },
-            ...(state.profiles ?? []).map(
-              (p): MenuItem => ({ label: p.name, onSelect: () => act({ type: "newSpace", profile: p.id }) }),
-            ),
-          ])
-        }
-      >
-        <IconPlus />
-      </button>
+      <Show when={!privateWindow()}>
+        <button
+          class="space-add"
+          title="New space"
+          onClick={() => act({ type: "newSpace" })}
+          onContextMenu={(e) =>
+            openMenu(e, [
+              { heading: "New space in…" },
+              { label: "Personal", onSelect: () => act({ type: "newSpace", profile: "" }) },
+              ...(state.profiles ?? []).map(
+                (p): MenuItem => ({ label: p.name, onSelect: () => act({ type: "newSpace", profile: p.id }) }),
+              ),
+            ])
+          }
+        >
+          <IconPlus />
+        </button>
+      </Show>
     </div>
   );
 }

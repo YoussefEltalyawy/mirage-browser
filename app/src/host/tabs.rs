@@ -216,7 +216,8 @@ impl Host {
         self.creating.insert(id, (url, w));
         // Tabs live in their effective profile: essentials carry their own.
         let profile = self.state.tab(id).and_then(|t| self.state.tab_profile(t));
-        let res = view::create(&env, hwnd, profile.as_deref(), move |res| {
+        let private = self.is_private_tab(id);
+        let res = view::create(&env, hwnd, profile.as_deref(), private, move |res| {
             defer(move |h| match res {
                 Ok(comp) => h.tab_created(id, comp),
                 Err(e) => {
@@ -265,6 +266,7 @@ impl Host {
             .tab(id)
             .and_then(|t| self.state.space(t.space))
             .is_some_and(|s| s.is_agent());
+        let private_tab = self.is_private_tab(id);
         let visible = self.state.window_of_tab(id) == Some(w);
         v.set_rect(self.tab_rect(w, id), self.radius(w));
         if !visible && self.bg_render(id) {
@@ -298,8 +300,10 @@ impl Host {
         }
         let first = self.views.is_empty();
         self.views.insert(id, v);
-        self.apply_stored_site_zoom(id, &site_url);
-        if !agent_tab {
+        if !private_tab {
+            self.apply_stored_site_zoom(id, &site_url);
+        }
+        if !agent_tab && !private_tab {
             self.ensure_profile_extensions(id);
         }
         if first {
@@ -327,7 +331,7 @@ impl Host {
         self.adopt.insert(id, (args, deferral));
         self.apply_all(fx);
         self.emit_state();
-        self.writer.save(&self.state);
+        self.writer.save(&self.state.persistable());
     }
 
     pub fn update_tab(&mut self, id: TabId, f: impl FnOnce(&mut crate::state::Tab) -> bool) {
@@ -335,7 +339,7 @@ impl Host {
         if changed {
             crate::agent::cdp::tab_changed(self, id);
             self.emit_tab(id);
-            self.writer.save(&self.state);
+            self.writer.save(&self.state.persistable());
         }
     }
 

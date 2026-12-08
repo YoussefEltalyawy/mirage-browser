@@ -34,7 +34,8 @@ function moveMenuItems(s: { id: number; profile?: string | null; name: string })
 }
 
 function requestThumbs() {
-  const ids = state.spaces.map((s) => s.id);
+  const current = state.spaces.find((s) => s.id === state.currentSpace);
+  const ids = current?.private ? [current.id] : state.spaces.filter((s) => !s.private).map((s) => s.id);
   if (ids.length) send({ kind: "thumbnails", spaces: ids });
 }
 
@@ -84,7 +85,7 @@ function SpaceCard(p: { id: number; index: number }) {
   };
   const draggable = () => {
     const sp = s();
-    return !!sp && !sp.agent && !(sp.profile ?? "").startsWith("agent-");
+    return !!sp && !sp.private && !sp.agent && !(sp.profile ?? "").startsWith("agent-");
   };
   const onPointerDown = (e: PointerEvent) => {
     if (!draggable() || e.button !== 0) return;
@@ -120,7 +121,7 @@ function SpaceCard(p: { id: number; index: number }) {
     <button
       type="button"
       class="ov-card"
-      classList={{ current: s()?.id === state.currentSpace, "drag-src": drag()?.id === p.id }}
+      classList={{ current: s()?.id === state.currentSpace, private: !!s()?.private, "drag-src": drag()?.id === p.id }}
       style={{ "animation-delay": `${p.index * 16}ms`, "--hue": s()?.hue ?? 262 }}
       onClick={open}
       onPointerDown={onPointerDown}
@@ -207,11 +208,13 @@ function ProfileGroup(p: { label: string; profileKey: string | null; spaces: { i
 }
 
 export default function SpacesOverview() {
-  const userSpace = (s: { agent?: unknown; profile?: string | null }) => !s.agent && !(s.profile ?? "").startsWith("agent-");
-  const personal = () => state.spaces.filter((s) => userSpace(s) && !s.profile);
+  const privateWindow = () => !!state.spaces.find((s) => s.id === state.currentSpace)?.private;
+  const privateSpaces = () => state.spaces.filter((s) => s.private && s.id === state.currentSpace);
+  const userSpace = (s: { agent?: unknown; profile?: string | null; private?: boolean }) => !s.private && !s.agent && !(s.profile ?? "").startsWith("agent-");
+  const personal = () => state.spaces.filter((s) => !privateWindow() && userSpace(s) && !s.profile);
   const profileGroups = () =>
-    (state.profiles ?? []).map((p) => ({ profile: p, spaces: state.spaces.filter((s) => userSpace(s) && s.profile === p.id) }));
-  const agentSpaces = () => state.spaces.filter((s) => !userSpace(s));
+    privateWindow() ? [] : (state.profiles ?? []).map((p) => ({ profile: p, spaces: state.spaces.filter((s) => userSpace(s) && s.profile === p.id) }));
+  const agentSpaces = () => state.spaces.filter((s) => !s.private && !userSpace(s));
 
   // keep mounted through the 120ms exit fade
   const [closing, setClosing] = createSignal(false);
@@ -244,30 +247,44 @@ export default function SpacesOverview() {
         <div class="ov-col">
           <div class="ov-head">
             <h1 class="ov-title">Spaces</h1>
-            <Button
-              icon={<IconPlus />}
-              onClick={() => {
-                act({ type: "newSpace" });
-                setOverviewOpen(false);
-              }}
-            >
-              New space
-            </Button>
+            <Show when={!privateWindow()}>
+              <Button
+                icon={<IconPlus />}
+                onClick={() => {
+                  act({ type: "newSpace" });
+                  setOverviewOpen(false);
+                }}
+              >
+                New space
+              </Button>
+            </Show>
             <IconButton title="Close (Esc)" onClick={() => setOverviewOpen(false)}>
               <IconClose />
             </IconButton>
           </div>
 
-          <ProfileGroup label="Personal" profileKey={null} spaces={personal()} indexOffset={0} />
+          <Show
+            when={privateWindow()}
+            fallback={
+              <>
+                <ProfileGroup label="Personal" profileKey={null} spaces={personal()} indexOffset={0} />
 
-          <For each={profileGroups()}>
-            {(g) => <ProfileGroup label={g.profile.name} profileKey={g.profile.id} spaces={g.spaces} indexOffset={0} />}
-          </For>
+                <For each={profileGroups()}>
+                  {(g) => <ProfileGroup label={g.profile.name} profileKey={g.profile.id} spaces={g.spaces} indexOffset={0} />}
+                </For>
 
-          <Show when={agentSpaces().length > 0}>
-            <div class="ov-group-label">Agents</div>
+                <Show when={agentSpaces().length > 0}>
+                  <div class="ov-group-label">Agents</div>
+                  <div class="ov-grid">
+                    <For each={agentSpaces()}>{(sp, i) => <SpaceCard id={sp.id} index={i() + personal().length} />}</For>
+                  </div>
+                </Show>
+              </>
+            }
+          >
+            <div class="ov-group-label">Private</div>
             <div class="ov-grid">
-              <For each={agentSpaces()}>{(sp, i) => <SpaceCard id={sp.id} index={i() + personal().length} />}</For>
+              <For each={privateSpaces()}>{(sp, i) => <SpaceCard id={sp.id} index={i()} />}</For>
             </div>
           </Show>
         </div>

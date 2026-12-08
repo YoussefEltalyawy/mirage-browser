@@ -267,20 +267,22 @@ impl Host {
         let profile = self.pw_key_tab(tab);
         let origin_key = super::site_permissions::origin_key(&origin);
         let permission_name = permission_name(permission);
-        if let Some(allow) = origin_key
-            .as_deref()
-            .and_then(|origin| self.site_permissions.get(&profile, origin, permission_name))
-        {
-            unsafe {
-                let state = if allow {
-                    COREWEBVIEW2_PERMISSION_STATE_ALLOW
-                } else {
-                    COREWEBVIEW2_PERMISSION_STATE_DENY
-                };
-                let _ = args.SetState(state);
-                let _ = deferral.Complete();
+        if !self.is_private_tab(tab) {
+            if let Some(allow) = origin_key
+                .as_deref()
+                .and_then(|origin| self.site_permissions.get(&profile, origin, permission_name))
+            {
+                unsafe {
+                    let state = if allow {
+                        COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                    } else {
+                        COREWEBVIEW2_PERMISSION_STATE_DENY
+                    };
+                    let _ = args.SetState(state);
+                    let _ = deferral.Complete();
+                }
+                return;
             }
-            return;
         }
         let mut user_initiated = windows::core::BOOL(0);
         let _ = unsafe { args.IsUserInitiated(&mut user_initiated) };
@@ -405,10 +407,15 @@ impl Host {
             } => (args, deferral, profile, origin, permission),
             _ => unreachable!(),
         };
-        let refresh_sites = if let Some(origin) = origin {
-            self.site_permissions.set(&profile, &origin, &permission, allow);
-            self.site_permissions.save();
-            true
+        let private = self.is_private_tab(tab);
+        let refresh_sites = if !private {
+            if let Some(origin) = origin {
+                self.site_permissions.set(&profile, &origin, &permission, allow);
+                self.site_permissions.save();
+                true
+            } else {
+                false
+            }
         } else {
             false
         };

@@ -15,14 +15,15 @@ function tabTitle(t: Tab): string {
 }
 
 function tabMenu(t: Tab): MenuItem[] {
-  const others = state.spaces.filter((s) => s.id !== t.space || t.essential);
+  const privateTab = !!state.spaces.find((s) => s.id === t.space)?.private;
+  const others = state.spaces.filter((s) => (s.id !== t.space || t.essential) && !!s.private === privateTab);
   const persistent = t.essential || t.pinned;
   return [
-    {
+    ...(!privateTab ? [{
       label: t.essential ? "Remove from Essentials" : "Add to Essentials",
       hint: "Ctrl+Shift+D",
       onSelect: () => act({ type: "toggleEssential", id: t.id }),
-    },
+    } as MenuItem] : []),
     { label: t.pinned ? "Unpin" : "Pin to space", hint: "Ctrl+D", onSelect: () => act({ type: "togglePin", id: t.id }) },
     { label: "Duplicate", onSelect: () => act({ type: "duplicate", id: t.id }) },
     {
@@ -49,7 +50,7 @@ function tabMenu(t: Tab): MenuItem[] {
           ...(splitOf(t.id) ? [{ label: "Unsplit tabs", onSelect: () => act({ type: "unsplit", id: t.id }) } as MenuItem] : []),
         ] as MenuItem[])
       : []),
-    ...(t.url !== "mirage://split"
+    ...(!privateTab && t.url !== "mirage://split"
       ? [
           {
             // Pinned/essential tabs stay in this window (DetachTab no-ops): the new
@@ -213,6 +214,7 @@ function siblingOffset(tab: Tab): number {
 
 function attachDrag(e: PointerEvent, tab: Tab, el: HTMLElement, axis: "xy" | "y") {
   if (e.button !== 0 || (e.target as HTMLElement).closest(".tab-close, .tab-audio, .essential-audio")) return;
+  const privateTab = !!state.spaces.find((s) => s.id === tab.space)?.private;
   const start = { x: e.clientX, y: e.clientY };
   el.setPointerCapture(e.pointerId);
   const move = (ev: PointerEvent) => {
@@ -228,6 +230,7 @@ function attachDrag(e: PointerEvent, tab: Tab, el: HTMLElement, axis: "xy" | "y"
     // Torn out of the sidebar strip (or the window entirely): tear off into a new window.
     const sb = document.querySelector<HTMLElement>(".sidebar")?.getBoundingClientRect();
     const torn =
+      !privateTab &&
       !tab.pinned &&
       !tab.essential &&
       ((sb != null && ev.clientX > sb.right + 72) ||
