@@ -55,6 +55,7 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Action> {
         (0x4F, false) => Action::OpenPdf,
         (0x4F, true) => Action::SpacesOverview,
         (0x4A, false) => Action::DownloadsPage,
+        (0x48, false) => Action::OpenInternal { url: "mirage://history".into() },
         (0xBC, false) => Action::OpenSettings,
         (0x43, true) => Action::CopyUrl,
         (0x53, true) => Action::Screenshot { mode: "region".into() },
@@ -111,5 +112,10 @@ mod tests {
         assert!(matches!(shortcut(0x6D, true, false, false), Some(Action::ZoomOut)));
         assert!(matches!(shortcut(0x30, true, false, false), Some(Action::ZoomReset)));
         assert!(matches!(shortcut(0x60, true, false, false), Some(Action::ZoomReset)));
+    }
+
+    #[test]
+    fn history_chord_opens_history_page() {
+        assert!(matches!(shortcut(0x48, true, false, false), Some(Action::OpenInternal { url }) if url == "mirage://history"));
     }
 }

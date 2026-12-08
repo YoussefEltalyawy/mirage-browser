@@ -51,6 +51,7 @@ const SHORTCUTS: [string, string][] = [
   ["Copy page link", "Ctrl + Shift + C"],
   ["Open & Edit PDF", "Ctrl + O"],
   ["Downloads", "Ctrl + J"],
+  ["History", "Ctrl + H"],
   ["Spaces overview", "Ctrl + Shift + O"],
   ["Split View", "Ctrl + \\"],
   ["Swap split panes", "Ctrl + Shift + \\"],
@@ -505,6 +506,9 @@ function SectionBody(p: { sec: SettingsSection }) {
               ]}
               onChange={(v) => set({ search: v })}
             />
+          </Row>
+          <Row label="Search suggestions" desc="Share your query with the selected search engine while typing.">
+            <Switch checked={state.settings.searchSuggestions} onChange={(v) => set({ searchSuggestions: v })} label="Search suggestions" />
           </Row>
         </Group>
         <Group title="Interface">

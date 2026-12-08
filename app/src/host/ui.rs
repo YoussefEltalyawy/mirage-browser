@@ -6,6 +6,7 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::thread;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
 use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
@@ -158,7 +159,18 @@ impl Host {
                 }
             }
             Some("action") => match Action::deserialize(&msg["action"]) {
-                Ok(action) => self.dispatch(action),
+                Ok(action) => {
+                    let typed = msg["typed"].as_bool().unwrap_or(false) && match &action {
+                        Action::Navigate { input } => !input.trim().is_empty(),
+                        Action::NewTab { url: Some(url) } => !url.trim().is_empty(),
+                        _ => false,
+                    };
+                    if typed {
+                        self.dispatch_typed(action);
+                    } else {
+                        self.dispatch(action);
+                    }
+                }
                 Err(e) => eprintln!("[mirage] bad action from UI: {e}"),
             },
             Some("find") => {
@@ -236,6 +248,7 @@ impl Host {
                 }
             }
             Some("download") => self.on_download_message(w, &msg),
+            Some("history") => self.on_history_message(w, &msg),
             Some("thumbnails") => self.on_thumbnails(w, &msg),
             Some("password") => self.on_password_ui_message(w, &msg),
             Some("screenshot") => match msg["op"].as_str() {
@@ -275,6 +288,89 @@ impl Host {
             }
             Some("openPdf") => self.open_pdf_dialog(w),
             Some("setPeek") => self.set_peek(w, msg["on"].as_bool().unwrap_or(false)),
+            _ => {}
+        }
+    }
+
+    fn on_history_message(&mut self, w: crate::state::WindowId, msg: &Value) {
+        let space_id = self.state.space_of(w);
+        let Some(space) = self.state.space(space_id) else { return };
+        let profile = space.profile.clone().unwrap_or_default();
+        let agent_space = space.is_agent();
+        match msg["op"].as_str() {
+            Some("suggest") => {
+                let Some(req_id) = msg["reqId"].as_u64() else { return };
+                let q = msg["q"].as_str().unwrap_or_default().to_string();
+                let engine = self.state.settings.search.clone();
+                let send_search = crate::history::should_send_search_suggestions(
+                    &q,
+                    self.state.settings.search_suggestions,
+                    agent_space,
+                    &engine,
+                );
+                self.history.suggest(profile, q.clone(), 8, move |host, hits| {
+                    let inline = hits.iter().find_map(|hit| hit.inline.clone());
+                    let history = hits
+                        .into_iter()
+                        .map(|hit| json!({ "url": hit.url, "title": hit.title }))
+                        .collect::<Vec<_>>();
+                    host.send_to(w, json!({ "kind": "suggest", "reqId": req_id, "history": history, "inline": inline }));
+                });
+                if send_search {
+                    thread::spawn(move || {
+                        let search = crate::history::search_suggestion_url(&engine, &q)
+                            .and_then(|url| crate::net::get(&url, 64 * 1024, 2_000).ok())
+                            .map(|body| crate::history::parse_search_suggestions(&body))
+                            .unwrap_or_default();
+                        crate::host::post(move |host| {
+                            host.send_to(w, json!({ "kind": "suggest", "reqId": req_id, "search": search }));
+                        });
+                    });
+                }
+            }
+            Some("list") => {
+                let Some(req_id) = msg["reqId"].as_u64() else { return };
+                let q = msg["q"].as_str().unwrap_or_default().to_string();
+                let before = msg["before"].as_i64();
+                self.history.list(profile, q, before, 50, move |host, page| {
+                    let items = page
+                        .items
+                        .into_iter()
+                        .map(|item| json!({ "url": item.url, "title": item.title, "time": item.time }))
+                        .collect::<Vec<_>>();
+                    host.send_to(w, json!({ "kind": "historyList", "reqId": req_id, "items": items, "more": page.more }));
+                });
+            }
+            Some("delete") => {
+                if let Some(url) = msg["url"].as_str() {
+                    let url = url.to_string();
+                    self.history_last_visit.retain(|_, (key, last_url, _)| key != &profile || last_url != &url);
+                    self.history.delete(profile, url);
+                }
+            }
+            Some("clear") => {
+                let now = crate::state::now_ms() as i64;
+                let since = match msg["range"].as_str() {
+                    Some("hour") => Some(now - 60 * 60 * 1000),
+                    Some("day") => Some(now - 24 * 60 * 60 * 1000),
+                    Some("week") => Some(now - 7 * 24 * 60 * 60 * 1000),
+                    Some("all") => None,
+                    _ => return,
+                };
+                self.history_last_visit.retain(|_, (key, _, _)| key != &profile);
+                self.history.clear(profile, since);
+            }
+            Some("open") => {
+                let Some(url) = msg["url"].as_str().filter(|url| !url.trim().is_empty()) else { return };
+                if let Some(tab) = self.visible_tab(w) {
+                    self.history_typed.remove(&tab);
+                }
+                if msg["newTab"].as_bool().unwrap_or(false) {
+                    self.dispatch(Action::NewTab { url: Some(url.to_string()) });
+                } else {
+                    self.dispatch(Action::Navigate { input: url.to_string() });
+                }
+            }
             _ => {}
         }
     }
@@ -435,6 +531,12 @@ impl Host {
     /// Clear or delete a WebView2 profile's data. Uses a live tab's webview
     /// when one exists, else a temporary hidden controller for that profile.
     pub fn profile_data(&mut self, profile: String, delete: bool) {
+        self.history_last_visit.retain(|_, (key, _, _)| key != &profile);
+        if delete {
+            self.history.delete_profile(profile.clone());
+        } else {
+            self.history.clear(profile.clone(), None);
+        }
         let core = self.views.iter().find_map(|(tab, v)| {
             let t = self.state.tab(*tab)?;
             let key = self.state.tab_profile(t).unwrap_or_default();

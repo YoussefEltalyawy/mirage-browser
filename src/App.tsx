@@ -18,6 +18,7 @@ import {
   isInternalTab,
   isSettingsTab,
   isDownloadsTab,
+  isHistoryTab,
 } from "./store";
 import SplitView, { splitHasWebview } from "./components/SplitView";
 import { TearOffGhost } from "./components/TabList";
@@ -37,6 +38,7 @@ import ZoomPill from "./components/ZoomPill";
 import { Kbd } from "./components/ui";
 import { IconMirage } from "./components/icons";
 import { DownloadsPage, useDownloadEvents } from "./components/Downloads";
+import HistoryPage from "./components/History";
 import PagePrompts, { pagePromptsOpen, usePagePromptEvents } from "./components/PagePrompts";
 
 export default function App() {
@@ -118,6 +120,9 @@ export default function App() {
         </Show>
         <Show when={!activeSplit() && isDownloadsTab()}>
           <DownloadsPage />
+        </Show>
+        <Show when={!activeSplit() && isHistoryTab()}>
+          <HistoryPage />
         </Show>
         <Show when={!activeTab()}>
           <div class="empty">

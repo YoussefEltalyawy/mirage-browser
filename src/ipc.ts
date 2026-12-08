@@ -71,6 +71,7 @@ export interface Settings {
   navStyle: "framed" | "adaptive";
   tint: number;
   search: "google" | "bing" | "duckduckgo" | "brave";
+  searchSuggestions: boolean;
   savePasswords: boolean;
   screenshotAction: ScreenshotAction;
   screenshotDir: string;
@@ -114,6 +115,17 @@ export interface SavedCredential {
 export interface PasswordVaultState {
   items: SavedCredential[];
   neverSave: string[];
+}
+
+export interface HistoryHit {
+  url: string;
+  title: string;
+}
+
+export interface HistoryVisit {
+  url: string;
+  title: string;
+  time: number;
 }
 
 export interface AutofillState {
@@ -247,6 +259,8 @@ export interface HostMessages {
   findState: { tab: number; count: number; index: number };
   zoom: { tab: number; percent: number };
   downloads: { list: DownloadEntry[]; dir: string };
+  suggest: { reqId: number; history?: HistoryHit[]; inline?: string | null; search?: string[] };
+  historyList: { reqId: number; items: HistoryVisit[]; more: boolean };
   screenshot: { path?: string | null; copied?: boolean; thumb?: string; error?: string };
   screenshotInfo: { defaultDir: string };
   pdfSaved: { path?: string; name?: string; error?: string };
@@ -330,6 +344,7 @@ export function send(msg: { kind: string; [k: string]: unknown }) {
 }
 
 export const act = (action: Action) => send({ kind: "action", action });
+export const actTyped = (action: Action) => send({ kind: "action", action, typed: true });
 export const windowOp = (op: "minimize" | "toggleMaximize" | "close") => send({ kind: "window", op });
 export const extensionOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "extension", op, ...extra });
 export const passwordOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "password", op, ...extra });
@@ -337,6 +352,10 @@ export const screenshotOp = (op: "pickDir" | "openDir") => send({ kind: "screens
 export const agentSettingsOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "agentSettings", op, ...extra });
 export const downloadOp = (op: "pause" | "resume" | "cancel" | "retry" | "open" | "showInFolder" | "remove" | "clearCompleted" | "clearAll" | "pickDir" | "openDir" | "list", id?: number) =>
   send({ kind: "download", op, ...(id != null ? { id } : {}) });
+
+let nextHistoryRequest = 0;
+export const nextHistoryRequestId = () => ++nextHistoryRequest;
+export const historyOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "history", op, ...extra });
 
 // ---------------------------------------------------------------- in-browser mock
 
@@ -354,7 +373,7 @@ const tabs = demo
 const mockState: Snapshot = {
   spaces: [{ id: 1, name: "Personal", hue: 262, active: tabs[4]?.id ?? null }, ...(demo ? [{ id: 2, name: "Work", hue: 200, active: null }] : [])],
   currentSpace: 1, windowId: 1, focused: true, otherWindowSpaces: [], tabs, sidebarCollapsed: false, closed: [],
-  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false, externalLinkProfile: "current" },
+  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", searchSuggestions: true, savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false, externalLinkProfile: "current" },
 };
 
 function mock(msg: { kind: string; [k: string]: unknown }) {

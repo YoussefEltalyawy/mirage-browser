@@ -242,7 +242,6 @@ pub struct Win {
     pub id: crate::state::WindowId,
     pub hwnd: HWND,
     pub _target: IDCompositionTarget,
-    pub root: IDCompositionVisual2,
     pub tabs_layer: IDCompositionVisual2,
     pub ui_layer: IDCompositionVisual2,
     pub popup_layer: IDCompositionVisual2,
@@ -273,7 +272,6 @@ impl Win {
                 id,
                 hwnd,
                 _target: target,
-                root,
                 tabs_layer,
                 ui_layer,
                 popup_layer,
@@ -324,6 +322,9 @@ pub struct Host {
     pub pdf_fetch_seq: u64,
     pub state: State,
     pub writer: Writer,
+    history: crate::history::History,
+    history_last_visit: HashMap<TabId, (String, String, u64)>,
+    history_typed: HashSet<TabId>,
     pub ext: Extensions,
     pub vaults: std::collections::HashMap<String, crate::passwords::PasswordVault>,
     pub popup_seq: u64,
@@ -361,10 +362,6 @@ impl Host {
 
     pub fn focused(&self) -> &Win {
         self.win(self.state.focused_window).expect("focused window exists")
-    }
-
-    pub fn focused_mut(&mut self) -> &mut Win {
-        self.win_mut(self.state.focused_window).expect("focused window exists")
     }
 
     pub fn win_of_hwnd(&self, hwnd: HWND) -> Option<WindowId> {
@@ -421,6 +418,9 @@ impl Host {
                 pdf_fetch_seq: 0,
                 state,
                 writer,
+                history: crate::history::History::start(crate::session::data_dir().join("history.sqlite")),
+                history_last_visit: HashMap::new(),
+                history_typed: HashSet::new(),
                 ext: Extensions::load(),
                 vaults: std::collections::HashMap::new(),
                 popup_seq: 0,
@@ -697,6 +697,43 @@ impl Host {
         self.state.tab(tab).and_then(|t| self.state.tab_profile(t)).unwrap_or_default()
     }
 
+    pub fn record_history_visit(&mut self, tab: TabId, source: &str) {
+        let is_error_page = self.tab_errors.contains_key(&tab);
+        let agent_space = self
+            .state
+            .tab(tab)
+            .and_then(|t| self.state.space(t.space))
+            .is_some_and(|space| space.is_agent());
+        let profile = self.pw_key_tab(tab);
+        let Some(url) = crate::history::recordable(source, is_error_page, &profile, agent_space) else {
+            return;
+        };
+        let now = crate::state::now_ms();
+        let last = self.history_last_visit.get(&tab).and_then(|(last_profile, last_url, last_time)| {
+            (last_profile == &profile).then_some((last_url.as_str(), *last_time))
+        });
+        if crate::history::duplicate_visit(last, &url, now) {
+            return;
+        }
+        let typed = self.history_typed.remove(&tab);
+        let title = self.state.tab(tab).map(|t| t.title.clone()).unwrap_or_default();
+        self.history.visit(profile.clone(), url.clone(), title, now as i64, typed);
+        self.history_last_visit.insert(tab, (profile, url, now));
+    }
+
+    pub fn record_history_title(&self, tab: TabId, source: &str, title: &str) {
+        let is_error_page = self.tab_errors.contains_key(&tab);
+        let agent_space = self
+            .state
+            .tab(tab)
+            .and_then(|t| self.state.space(t.space))
+            .is_some_and(|space| space.is_agent());
+        let profile = self.pw_key_tab(tab);
+        if let Some(url) = crate::history::recordable(source, is_error_page, &profile, agent_space) {
+            self.history.title(profile, url, title.to_string());
+        }
+    }
+
     /// The vault of a profile, loaded lazily.
     pub fn vault(&mut self, key: &str) -> &mut crate::passwords::PasswordVault {
         self.vaults.entry(key.to_string()).or_insert_with(|| crate::passwords::PasswordVault::load_key(key))
@@ -724,6 +761,14 @@ impl Host {
     }
 
     pub fn dispatch(&mut self, action: Action) {
+        self.dispatch_inner(action, false);
+    }
+
+    pub fn dispatch_typed(&mut self, action: Action) {
+        self.dispatch_inner(action, true);
+    }
+
+    fn dispatch_inner(&mut self, action: Action, typed: bool) {
         let profile_before = self.state.current_profile();
         let focused_before = self.state.focused_window;
         let visible_before = self.visible_tab(focused_before);
@@ -749,6 +794,16 @@ impl Host {
         );
         self.dismiss_autofill(focused_before);
         let fx = self.state.reduce(action);
+        if typed {
+            for effect in &fx {
+                match effect {
+                    Effect::Create(id, _) | Effect::Navigate(id, _) => {
+                        self.history_typed.insert(*id);
+                    }
+                    _ => {}
+                }
+            }
+        }
         if let Some(id) = visible_before.filter(|id| self.visible_tab(self.state.focused_window) != Some(*id)) {
             self.stop_find(id);
         }
@@ -890,6 +945,8 @@ impl Host {
             Effect::Close(id) => {
                 self.dismiss_page_prompts_for_tab(id);
                 self.tab_errors.remove(&id);
+                self.history_last_visit.remove(&id);
+                self.history_typed.remove(&id);
                 self.creating.remove(&id);
                 self.pw_identifiers.remove(&id);
                 self.stop_find(id);
