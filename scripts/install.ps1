@@ -40,6 +40,11 @@ if (Test-Path $agentSrc) {
     $s = Join-Path $agentSrc $sub
     if (Test-Path $s) { Copy-Item $s (Join-Path $agentDst $sub) -Recurse -Force }
   }
+  try {
+    & (Join-Path $PSScriptRoot "fetch-node.ps1") -Destination (Join-Path $agentDst "runtime")
+  } catch {
+    Write-Warning "Bundled Node runtime could not be installed; agents will use system Node.js 22+ if installed. $($_.Exception.Message)"
+  }
   if (-not $TestOnly) {
     # Agent CLI on the user PATH (idempotent).
     $agentPath = $agentDst

@@ -1,2 +1,6 @@
 #!/usr/bin/env bash
-exec node "$(dirname "$0")/mirage-browser.mjs" "$@"
+dir="$(dirname "$0")"
+if [[ -x "$dir/runtime/node.exe" ]]; then
+  exec "$dir/runtime/node.exe" "$dir/mirage-browser.mjs" "$@"
+fi
+exec node "$dir/mirage-browser.mjs" "$@"

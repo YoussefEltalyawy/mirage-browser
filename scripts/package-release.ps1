@@ -6,6 +6,7 @@ param(
   [string]$MirageExe = "target\release\mirage.exe",
   [string]$Notes = "",
   [string]$Published = "",
+  [string]$NodeRuntimeDir = "",
   [Parameter(Mandatory)][string]$SigningKeyPath
 )
 
@@ -52,6 +53,28 @@ foreach ($directory in @("sdk", "skill")) {
   if (Test-Path -LiteralPath $source -PathType Container) {
     Copy-Item -LiteralPath $source -Destination (Join-Path $agentDestination $directory) -Recurse
   }
+}
+
+$runtimeDestination = Join-Path $agentDestination "runtime"
+if ([string]::IsNullOrWhiteSpace($NodeRuntimeDir)) {
+  & (Join-Path $PSScriptRoot "fetch-node.ps1") -Destination $runtimeDestination
+} else {
+  $runtimeSource = (Resolve-Path -LiteralPath $NodeRuntimeDir).Path
+  foreach ($file in @("node.exe", "LICENSE")) {
+    if (-not (Test-Path -LiteralPath (Join-Path $runtimeSource $file) -PathType Leaf)) {
+      throw "The Node runtime source is missing $file."
+    }
+  }
+  New-Item -ItemType Directory -Force -Path $runtimeDestination | Out-Null
+  foreach ($file in @("node.exe", "LICENSE")) {
+    Copy-Item -LiteralPath (Join-Path $runtimeSource $file) -Destination (Join-Path $runtimeDestination $file)
+  }
+}
+if (-not (Test-Path -LiteralPath (Join-Path $runtimeDestination "node.exe") -PathType Leaf)) {
+  throw "The bundled Node runtime was not found."
+}
+if (-not (Test-Path -LiteralPath (Join-Path $runtimeDestination "LICENSE") -PathType Leaf)) {
+  throw "The bundled Node runtime license was not found."
 }
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem

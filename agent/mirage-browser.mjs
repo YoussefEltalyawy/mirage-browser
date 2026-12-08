@@ -21,7 +21,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const VERSION = "0.1.0";
 
 if (Number(process.versions.node.split(".")[0]) < 22) {
-  process.stderr.write("mirage-browser needs Node.js 22+ (https://nodejs.org)\n");
+  process.stderr.write("mirage-browser could not find its bundled Node runtime (agent\\runtime\\node.exe). Reinstall Mirage, or install Node.js 22+ from https://nodejs.org\n");
   process.exit(2);
 }
 
