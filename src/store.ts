@@ -9,6 +9,8 @@ import {
   type AppUpdateState,
   type Extension,
   type ExtensionUpdateState,
+  type ImportResult,
+  type ImportSource,
   type PasswordVaultState,
   type PwPromptState,
   type SavedCredential,
@@ -78,6 +80,10 @@ export interface AgentsInfo {
 
 export const [agentsInfo, setAgentsInfo] = createSignal<AgentsInfo | null>(null);
 export const [defaultScreenshotDir, setDefaultScreenshotDir] = createSignal("Pictures\\Mirage");
+export const [importSources, setImportSources] = createSignal<ImportSource[]>([]);
+export const [importSourcesReady, setImportSourcesReady] = createSignal(false);
+export const [importRunning, setImportRunning] = createSignal(false);
+export const [importResult, setImportResult] = createSignal<ImportResult | null>(null);
 
 export const currentSpace = (): Space | undefined => state.spaces.find((s) => s.id === state.currentSpace);
 
@@ -234,6 +240,14 @@ export function initStore() {
   on("passwords", (m) => {
     setVault(m.vault);
     if (m.profileName) setVaultProfileName(m.profileName);
+  });
+  on("importSources", (m) => {
+    setImportSources(m.sources);
+    setImportSourcesReady(true);
+  });
+  on("importResult", (m) => {
+    setImportRunning(false);
+    setImportResult(m);
   });
   on("autofill", (m) => setAutofill(m.open ? m : null));
   on("pwPrompt", (m) => setPwPrompt(m.open ? m : null));

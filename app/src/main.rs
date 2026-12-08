@@ -7,6 +7,7 @@ mod downloads;
 mod ext;
 mod host;
 mod history;
+mod import;
 mod net;
 mod omnibox;
 mod passwords;

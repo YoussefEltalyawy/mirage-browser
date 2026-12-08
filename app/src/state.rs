@@ -502,6 +502,8 @@ pub enum Action {
     RenameProfile { id: String, name: String },
     DeleteProfile { id: String },
     SetSpaceProfile { space: SpaceId, profile: Option<String> },
+    #[serde(skip)]
+    ImportBookmarks { name: String, profile: Option<String>, items: Vec<(String, String)> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1885,6 +1887,44 @@ impl State {
                 }
                 self.recreate_space_tabs(space, fx);
             }
+            Action::ImportBookmarks { name, profile, items } => {
+                if !items.is_empty() {
+                    let space = self.next_id();
+                    let hue = HUES[self.spaces.len() % HUES.len()];
+                    self.spaces.push(Space {
+                        id: space,
+                        name,
+                        hue,
+                        active: None,
+                        profile,
+                        agent: None,
+                    });
+                    for (url, title) in items {
+                        let id = self.next_id();
+                        self.tabs.push(Tab {
+                            id,
+                            space,
+                            essential: false,
+                            pinned: true,
+                            pinned_url: Some(url.clone()),
+                            url,
+                            title,
+                            favicon: None,
+                            theme_color: None,
+                            loading: false,
+                            can_go_back: false,
+                            can_go_forward: false,
+                            audible: false,
+                            muted: false,
+                            life: Life::Discarded,
+                            last_active: now_ms(),
+                            keep_awake: false,
+                            opener: None,
+                            essential_profile: None,
+                        });
+                    }
+                }
+            }
             Action::SplitView => {
                 if self.active_split().is_some() {
                     self.unsplit_inner(None, fx);
@@ -3066,6 +3106,45 @@ mod tests {
         s.reduce(Action::SetSpaceProfile { space: 1, profile: Some(work.clone()) });
         s.reduce(Action::NewSpace { name: None, profile: None });
         assert_eq!(s.spaces.last().unwrap().profile.as_deref(), Some(work.as_str()));
+    }
+
+    #[test]
+    fn imported_bookmarks_create_pinned_discarded_tabs_without_switching_space() {
+        let mut s = State::default();
+        s.spaces[0].profile = Some("work".into());
+        let original_space = s.current_space;
+        assert!(s
+            .reduce(Action::ImportBookmarks {
+                name: "Edge bookmarks".into(),
+                profile: Some("work".into()),
+                items: vec![("https://example.test/".into(), "Example".into())],
+            })
+            .is_empty());
+        let imported_space = s.spaces.last().unwrap();
+        assert_eq!(imported_space.name, "Edge bookmarks");
+        assert_eq!(imported_space.profile.as_deref(), Some("work"));
+        assert_eq!(s.current_space, original_space);
+        let tab = s.tabs.last().unwrap();
+        assert_eq!(tab.space, imported_space.id);
+        assert!(tab.pinned);
+        assert_eq!(tab.pinned_url.as_deref(), Some("https://example.test/"));
+        assert_eq!(tab.url, "https://example.test/");
+        assert_eq!(tab.life, Life::Discarded);
+        let tab_count = s.tabs.len();
+        assert!(s.reduce(Action::ImportBookmarks { name: "Empty".into(), profile: None, items: Vec::new() }).is_empty());
+        assert_eq!(s.spaces.len(), 2);
+        assert_eq!(s.tabs.len(), tab_count);
+    }
+
+    #[test]
+    fn imported_bookmarks_action_cannot_be_deserialized_from_ui_json() {
+        let action = serde_json::json!({
+            "type": "importBookmarks",
+            "name": "Imported",
+            "profile": null,
+            "items": [["https://example.test/", "Example"]],
+        });
+        assert!(serde_json::from_value::<Action>(action).is_err());
     }
 
     #[test]
