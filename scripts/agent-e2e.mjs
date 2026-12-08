@@ -168,7 +168,8 @@ async function main() {
         MIRAGE_UI: "embedded",
       },
       stdio: ["ignore", logFd, logFd],
-      windowsHide: true,
+      // A hidden window stops WebView2 rendering, so input and screenshots never complete.
+      windowsHide: false,
     });
     mirage.spawnError = null;
     mirage.once("error", (error) => {
