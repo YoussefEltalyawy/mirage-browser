@@ -399,6 +399,51 @@ impl PasswordVault {
         self.save();
     }
 
+    pub fn import_entries(&mut self, rows: Vec<(String, String, String)>) -> (usize, usize) {
+        let mut added = 0;
+        let mut existing = 0;
+        let now = crate::state::now_ms();
+        for (site, username, mut password) in rows {
+            if password.is_empty() {
+                continue;
+            }
+            let Some((origin, host)) = normalize_site(&site) else {
+                zeroize_secret(&mut password);
+                continue;
+            };
+            let username = username.trim().to_string();
+            if self
+                .data
+                .entries
+                .iter()
+                .any(|entry| entry.host.eq_ignore_ascii_case(&host) && entry.username.eq_ignore_ascii_case(&username))
+            {
+                existing += 1;
+                zeroize_secret(&mut password);
+                continue;
+            }
+            let id = self.alloc_id();
+            self.data.entries.insert(
+                0,
+                Credential {
+                    id,
+                    origin,
+                    host,
+                    username,
+                    password,
+                    created_at: now,
+                    updated_at: now,
+                    last_used: now,
+                },
+            );
+            added += 1;
+        }
+        if added > 0 {
+            self.save();
+        }
+        (added, existing)
+    }
+
     /// Imports a Chrome / Edge / Bitwarden compatible CSV (`name,url,username,password` or `url,username,password`).
     pub fn import_csv(&mut self, csv_text: &str) -> usize {
         let rows = parse_csv(csv_text);
@@ -444,6 +489,13 @@ impl PasswordVault {
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+fn zeroize_secret(secret: &mut String) {
+    unsafe {
+        secret.as_bytes_mut().fill(0);
+    }
+    secret.clear();
 }
 
 fn parse_csv(text: &str) -> Vec<Vec<String>> {
@@ -572,6 +624,24 @@ mod tests {
         assert!(pw.bytes().any(|b| b.is_ascii_lowercase()));
         assert!(pw.bytes().any(|b| b.is_ascii_uppercase()));
         assert!(pw.bytes().any(|b| b.is_ascii_digit()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn imported_entries_do_not_overwrite_matching_credentials() {
+        let dir = std::env::temp_dir().join(format!("mirage-pw-import-test-{}", crate::state::now_ms()));
+        let mut vault = PasswordVault::load_from(dir.join("pw.dat"));
+        let existing_id = vault.upsert("https://www.example.test/login", "Alice", "original").unwrap();
+        let (added, existing) = vault.import_entries(vec![
+            ("http://example.test/".into(), "alice".into(), "replacement".into()),
+            ("https://new.example.test/".into(), "Bob".into(), "first".into()),
+            ("https://NEW.example.test/".into(), "BOB".into(), "second".into()),
+            ("chrome://settings/".into(), "internal".into(), "ignored".into()),
+            ("https://empty.example/".into(), "empty".into(), String::new()),
+        ]);
+        assert_eq!((added, existing), (1, 2));
+        assert_eq!(vault.get(existing_id).unwrap().password, "original");
+        assert_eq!(vault.data.entries.iter().find(|entry| entry.host == "new.example.test").unwrap().password, "first");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -196,6 +196,25 @@ export interface AppUpdateState {
   configured: boolean;
 }
 
+export interface ImportSource {
+  id: string;
+  browser: string;
+  profileName: string;
+}
+
+export interface ImportPasswordResult {
+  added: number;
+  existing: number;
+  skipped: number;
+}
+
+export interface ImportResult {
+  history: number | null;
+  passwords: ImportPasswordResult | null;
+  bookmarks: number | null;
+  errors: string[];
+}
+
 export type Action =
   | { type: "newTab"; url?: string | null }
   | { type: "navigate"; input: string }
@@ -290,6 +309,8 @@ export interface HostMessages {
   };
   appUpdate: AppUpdateState;
   appUpdateNotice: { version: string };
+  importSources: { sources: ImportSource[] };
+  importResult: ImportResult;
   install: { phase: "loading" | "confirm" | "installing" | "done" | "error" | "cancelled"; id?: string; name?: string; icon?: string | null; permissions?: string[]; update?: boolean; error?: string };
   popup: { rect: [number, number, number, number] | null };
   passwords: { vault: PasswordVaultState; profile?: string; profileName?: string };
@@ -361,6 +382,7 @@ export const actTyped = (action: Action) => send({ kind: "action", action, typed
 export const windowOp = (op: "minimize" | "toggleMaximize" | "close") => send({ kind: "window", op });
 export const extensionOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "extension", op, ...extra });
 export const appUpdateOp = (op: "check" | "restart") => send({ kind: "appUpdate", op });
+export const importOp = (op: "detect" | "run", extra: Record<string, unknown> = {}) => send({ kind: "import", op, ...extra });
 export const passwordOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "password", op, ...extra });
 export const screenshotOp = (op: "pickDir" | "openDir") => send({ kind: "screenshot", op });
 export const agentSettingsOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "agentSettings", op, ...extra });

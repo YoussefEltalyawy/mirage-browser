@@ -1,11 +1,18 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import { act, appUpdateOp, downloadOp, extensionOp, on, screenshotOp, send, type Settings as S } from "../ipc";
+import { act, appUpdateOp, downloadOp, extensionOp, importOp, on, screenshotOp, send, type Settings as S } from "../ipc";
 import { currentSpace,
   appUpdate,
   defaultScreenshotDir,
   downloadsDir,
   extensions,
   extensionUpdate,
+  importResult,
+  importRunning,
+  importSources,
+  importSourcesReady,
+  setImportResult,
+  setImportRunning,
+  setImportSourcesReady,
   setSettingsSection,
   settingsSection,
   state,
@@ -50,6 +57,108 @@ const appUpdateLabel = () => {
     default: return "Not checked yet";
   }
 };
+
+function BrowserImportSettings() {
+  const [selected, setSelected] = createSignal("");
+  const [history, setHistory] = createSignal(true);
+  const [passwords, setPasswords] = createSignal(true);
+  const [bookmarks, setBookmarks] = createSignal(false);
+  const agentSpace = () => !!currentSpace()?.agent || (currentSpace()?.profile ?? "").startsWith("agent-");
+  const label = (source: { browser: string; profileName: string }) => `${source.browser} — ${source.profileName}`;
+  const selectedLabel = () => {
+    const source = importSources().find((item) => item.id === selected());
+    return source ? label(source) : "Select profile";
+  };
+
+  createEffect(() => {
+    setImportSourcesReady(false);
+    importOp("detect");
+  });
+  createEffect(() => {
+    const sources = importSources();
+    if (!sources.some((source) => source.id === selected())) setSelected(sources[0]?.id ?? "");
+  });
+
+  const selectSource = (e: MouseEvent) => {
+    openMenu(
+      e,
+      importSources().map((source) => ({
+        label: label(source),
+        checked: source.id === selected(),
+        onSelect: () => setSelected(source.id),
+      })),
+    );
+  };
+  const startImport = () => {
+    if (importRunning() || agentSpace() || !selected()) return;
+    setImportRunning(true);
+    setImportResult(null);
+    importOp("run", { source: selected(), history: history(), passwords: passwords(), bookmarks: bookmarks() });
+  };
+  const resultLine = () => {
+    const result = importResult();
+    if (!result) return "";
+    const format = (count: number) => new Intl.NumberFormat().format(count);
+    const parts = [];
+    if (result.history != null) parts.push(`${format(result.history)} sites`);
+    if (result.passwords) {
+      const { added, existing, skipped } = result.passwords;
+      parts.push(
+        `${format(added)} passwords (${format(existing)} already saved, ${format(skipped)} couldn't be decrypted — export a CSV from that browser and use Passwords → Import CSV)`,
+      );
+    }
+    if (result.bookmarks != null) parts.push(`${format(result.bookmarks)} bookmarks`);
+    return parts.length ? `Imported ${parts.join(", ")}.` : "Nothing was imported.";
+  };
+
+  return (
+    <Group title="Import from another browser">
+      <Show when={importSourcesReady() && importSources().length === 0}>
+        <p class="m-group-note">No Chrome, Edge or Brave profiles found.</p>
+      </Show>
+      <Show when={importSources().length > 0}>
+        <Row label="Browser profile">
+          <Show
+            when={importSources().length <= 3}
+            fallback={
+              <Button variant="ghost" disabled={agentSpace() || importRunning()} onClick={selectSource}>
+                {selectedLabel()} ▾
+              </Button>
+            }
+          >
+            <Segmented
+              value={selected()}
+              options={importSources().map((source) => ({ value: source.id, label: label(source) }))}
+              onChange={setSelected}
+              disabled={agentSpace() || importRunning()}
+            />
+          </Show>
+        </Row>
+        <Row label="History">
+          <Switch checked={history()} onChange={setHistory} label="History" disabled={agentSpace() || importRunning()} />
+        </Row>
+        <Row label="Passwords">
+          <Switch checked={passwords()} onChange={setPasswords} label="Passwords" disabled={agentSpace() || importRunning()} />
+        </Row>
+        <Row label="Bookmarks bar as pinned tabs in a new Space">
+          <Switch checked={bookmarks()} onChange={setBookmarks} label="Bookmarks bar as pinned tabs in a new Space" disabled={agentSpace() || importRunning()} />
+        </Row>
+        <Row label="Import">
+          <Button variant="primary" disabled={agentSpace() || importRunning() || !selected()} onClick={startImport}>
+            {importRunning() ? "Importing…" : "Import"}
+          </Button>
+        </Row>
+      </Show>
+      <Show when={agentSpace()}>
+        <p class="m-group-note">Switch to a personal Space to import.</p>
+      </Show>
+      <Show when={importResult()}>
+        <p class="m-group-note">{resultLine()}</p>
+        <For each={importResult()?.errors ?? []}>{(error) => <p class="m-group-note">{error}</p>}</For>
+      </Show>
+    </Group>
+  );
+}
 
 const SHORTCUTS: [string, string][] = [
   ["Command bar / New tab", "Ctrl + T / Ctrl + K"],
@@ -525,6 +634,7 @@ function SectionBody(p: { sec: SettingsSection }) {
             <Switch checked={state.settings.searchSuggestions} onChange={(v) => set({ searchSuggestions: v })} label="Search suggestions" />
           </Row>
         </Group>
+        <BrowserImportSettings />
         <Group title="Mirage updates">
           <Row
             label={appUpdate().version ? `Mirage ${appUpdate().version}` : "Mirage"}

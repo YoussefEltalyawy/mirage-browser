@@ -8,6 +8,7 @@
 pub mod downloads_host;
 pub mod app_update;
 pub mod recover;
+pub mod import_host;
 pub mod errorpage;
 pub mod input;
 pub mod passwords_host;
@@ -324,6 +325,7 @@ pub struct Host {
     pub state: State,
     pub writer: Writer,
     pub app_update: crate::update::RuntimeState,
+    import_running: bool,
     history: crate::history::History,
     history_last_visit: HashMap<TabId, (String, String, u64)>,
     history_typed: HashSet<TabId>,
@@ -421,6 +423,7 @@ impl Host {
                 state,
                 writer,
                 app_update: crate::update::RuntimeState::load(),
+                import_running: false,
                 history: crate::history::History::start(crate::session::data_dir().join("history.sqlite")),
                 history_last_visit: HashMap::new(),
                 history_typed: HashSet::new(),

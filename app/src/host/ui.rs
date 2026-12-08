@@ -252,6 +252,7 @@ impl Host {
             }
             Some("download") => self.on_download_message(w, &msg),
             Some("history") => self.on_history_message(w, &msg),
+            Some("import") => self.on_import_message(w, &msg),
             Some("thumbnails") => self.on_thumbnails(w, &msg),
             Some("password") => self.on_password_ui_message(w, &msg),
             Some("screenshot") => match msg["op"].as_str() {

@@ -8,6 +8,7 @@ use serde_json::Value;
 use url::Url;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+pub(crate) const RETENTION_MS: i64 = 90 * DAY_MS;
 const MAX_CANDIDATES: usize = 200;
 const MAX_SEARCH_SUGGESTIONS: usize = 5;
 const LIST_LIMIT: usize = 50;
@@ -34,6 +35,7 @@ pub struct VisitPage {
 
 type SuggestReply = Box<dyn FnOnce(&mut crate::host::Host, Vec<Hit>) + Send>;
 type ListReply = Box<dyn FnOnce(&mut crate::host::Host, VisitPage) + Send>;
+type ImportReply = Box<dyn FnOnce(&mut crate::host::Host, usize) + Send>;
 
 enum Cmd {
     Visit { profile: String, url: String, title: String, time: i64, typed: bool },
@@ -43,6 +45,7 @@ enum Cmd {
     Delete { profile: String, url: String },
     Clear { profile: String, since: Option<i64> },
     DeleteProfile { profile: String },
+    Import { profile: String, urls: Vec<crate::import::ImportedUrl>, reply: ImportReply },
 }
 
 pub struct History {
@@ -97,6 +100,15 @@ impl History {
 
     pub fn delete_profile(&self, profile: String) {
         let _ = self.tx.send(Cmd::DeleteProfile { profile });
+    }
+
+    pub fn import(
+        &self,
+        profile: String,
+        urls: Vec<crate::import::ImportedUrl>,
+        reply: impl FnOnce(&mut crate::host::Host, usize) + Send + 'static,
+    ) {
+        let _ = self.tx.send(Cmd::Import { profile, urls, reply: Box::new(reply) });
     }
 }
 
@@ -166,6 +178,17 @@ fn run(path: PathBuf, rx: mpsc::Receiver<Cmd>) {
                         eprintln!("[history] profile delete failed: {error}");
                     }
                 }
+            }
+            Cmd::Import { profile, urls, reply } => {
+                let count = match db.as_mut().map(|db| db.import(&profile, &urls)) {
+                    Some(Ok(count)) => count,
+                    Some(Err(error)) => {
+                        eprintln!("[history] import failed: {error}");
+                        0
+                    }
+                    None => 0,
+                };
+                crate::host::post(move |host| reply(host, count));
             }
         }
     }
@@ -336,8 +359,38 @@ impl Database {
         tx.commit().map_err(|error| error.to_string())
     }
 
+    fn import(&mut self, profile: &str, urls: &[crate::import::ImportedUrl]) -> Result<usize, String> {
+        let tx = self.conn.transaction().map_err(|error| error.to_string())?;
+        for item in urls {
+            tx.execute(
+                "INSERT INTO urls(profile, url, title, visit_count, typed_count, last_visit)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(profile, url) DO UPDATE SET
+                     visit_count = max(visit_count, excluded.visit_count),
+                     typed_count = max(typed_count, excluded.typed_count),
+                     last_visit = max(last_visit, excluded.last_visit),
+                     title = CASE WHEN title = '' THEN excluded.title ELSE title END",
+                params![profile, item.url, item.title, item.visit_count, item.typed_count, item.last_visit_ms],
+            )
+            .map_err(|error| error.to_string())?;
+            for time in &item.visits {
+                tx.execute(
+                    "INSERT INTO visits(profile, url, title, time)
+                     SELECT ?1, ?2, ?3, ?4
+                     WHERE NOT EXISTS (
+                         SELECT 1 FROM visits WHERE profile = ?1 AND url = ?2 AND time = ?4
+                     )",
+                    params![profile, item.url, item.title, time],
+                )
+                .map_err(|error| error.to_string())?;
+            }
+        }
+        tx.commit().map_err(|error| error.to_string())?;
+        Ok(urls.len())
+    }
+
     fn prune_old(&self, now: i64) -> Result<(), String> {
-        let cutoff = now.saturating_sub(90 * DAY_MS);
+        let cutoff = now.saturating_sub(RETENTION_MS);
         let tx = self.conn.unchecked_transaction().map_err(|error| error.to_string())?;
         tx.execute("DELETE FROM visits WHERE time < ?1", [cutoff]).map_err(|error| error.to_string())?;
         tx.execute(
@@ -780,6 +833,37 @@ mod tests {
         db.delete_profile("work").unwrap();
         let work_count: i64 = db.conn.query_row("SELECT COUNT(*) FROM urls WHERE profile = 'work'", [], |row| row.get(0)).unwrap();
         assert_eq!(work_count, 0);
+        drop(db);
+        remove_db(&path);
+    }
+
+    #[test]
+    fn import_is_idempotent_for_url_and_visit_rows() {
+        let path = temp_path("import");
+        let mut db = Database::open(&path).unwrap();
+        db.visit("work", "https://import.example/", "", 15, true).unwrap();
+        let urls = vec![crate::import::ImportedUrl {
+            url: "https://import.example/".into(),
+            title: "Imported".into(),
+            visit_count: 4,
+            typed_count: 2,
+            last_visit_ms: 20,
+            visits: vec![10, 20, 20],
+        }];
+        assert_eq!(db.import("work", &urls).unwrap(), 1);
+        db.title("work", "https://import.example/", "Saved title").unwrap();
+        assert_eq!(db.import("work", &urls).unwrap(), 1);
+        let url_counts: (i64, i64, i64, i64, String) = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*), visit_count, typed_count, last_visit, title FROM urls WHERE profile = 'work'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )
+            .unwrap();
+        let visit_count: i64 = db.conn.query_row("SELECT COUNT(*) FROM visits WHERE profile = 'work'", [], |row| row.get(0)).unwrap();
+        assert_eq!(url_counts, (1, 4, 2, 20, "Saved title".into()));
+        assert_eq!(visit_count, 3);
         drop(db);
         remove_db(&path);
     }
