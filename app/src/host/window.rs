@@ -322,7 +322,7 @@ impl Host {
         for id in self.state.visible_tabs_in(self.state.space_of(w)) {
             self.move_view(id, w);
             if self.views.get(&id).is_some_and(|v| !v.visible) {
-                let rect = self.tab_rect(w, id);
+                let rect = self.tab_view_rect(w, id);
                 let radius = self.radius(w);
                 if let Some(v) = self.views.get_mut(&id) {
                     v.set_rect(rect, radius);

@@ -151,12 +151,15 @@ repo under `docs/`.
 - **Known limitations:** WV2's native PDF embed exposes no `cr-icon-button#save`
   through page DOM/CDP, so agent automation cannot trigger its viewer download;
   some CDP methods WV2 rejects outright (`0x80070057`: load-state extras);
-  hit-target JSON key order is
-  WV2-side; concurrent cross-Space page sessions can lose events (session
-  churn edge); snapshot text misses some label roles.
+  hit-target JSON key order is WV2-side.
+- In-repo `v2 cross-space routing`, `target-scoped event isolation`, and
+  `Concurrent TaskSpace downloads` cases pass; no cross-Space event loss has
+  been reproduced.
 - **Wheel input:** baseline QA confirmed CDP `Input.dispatchMouseEvent`
   `mouseWheel` events scroll in both visible and background agent Spaces, so
-  no native `SendMouseInput` fallback is needed.
+  no native `SendMouseInput` fallback is needed. Off-screen `bg_render` agent
+  views expand controller bounds to an active device-metrics override while
+  keeping the tab's origin.
 - **QA/e2e:** run `npm run build`, `cargo build -p mirage`, then
   `npm run e2e:agent`. The driver uses `target/debug/mirage.exe` by default;
   set `MIRAGE_EXE` to select another executable. Set

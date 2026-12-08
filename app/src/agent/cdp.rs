@@ -529,6 +529,13 @@ pub fn handle(h: &mut Host, conn: u64, task: Option<SpaceId>, msg: &str) {
                 return;
             }
             let tab = binding.tab();
+            let metrics_update = match (&binding, method.as_str()) {
+                (Binding::Page(_), "Emulation.setDeviceMetricsOverride") => {
+                    parse_metrics_override(&params).map(Some)
+                }
+                (Binding::Page(_), "Emulation.clearDeviceMetricsOverride") => Some(None),
+                _ => None,
+            };
             // Surface the agent's pointer to the UI: page-session mouse events
             // only (OOPIF child coords are frame-local). Moves are throttled.
             if method == "Input.dispatchMouseEvent" && matches!(binding, Binding::Page(_)) {
@@ -565,7 +572,17 @@ pub fn handle(h: &mut Host, conn: u64, task: Option<SpaceId>, msg: &str) {
             let method2 = method.clone();
             wv2_send(h, tab, child.as_deref(), &method, &params_json, move |res| {
                 defer(move |h| match res {
-                    Ok(j) => forward_response(h, conn2, id, Some(sid2.clone()), j),
+                    Ok(j) => {
+                        let succeeded = serde_json::from_str::<Value>(&j)
+                            .ok()
+                            .is_some_and(|response| response.get("error").is_none());
+                        if succeeded {
+                            if let Some(size) = metrics_update {
+                                h.set_agent_metrics_override(tab, size);
+                            }
+                        }
+                        forward_response(h, conn2, id, Some(sid2.clone()), j);
+                    }
                     // Echo the method name: callers distinguish unsupported
                     // methods from transport failures by the message text.
                     Err(e) => respond_err(h, conn2, id, Some(sid2.clone()), &format!("{method2}: {e}")),
@@ -573,6 +590,12 @@ pub fn handle(h: &mut Host, conn: u64, task: Option<SpaceId>, msg: &str) {
             });
         }
     }
+}
+
+fn parse_metrics_override(params: &Value) -> Option<(u32, u32)> {
+    let width = u32::try_from(params["width"].as_u64()?).ok()?;
+    let height = u32::try_from(params["height"].as_u64()?).ok()?;
+    (width > 0 && height > 0).then_some((width, height))
 }
 
 fn ego_automated_response(method: &str) -> Option<Value> {

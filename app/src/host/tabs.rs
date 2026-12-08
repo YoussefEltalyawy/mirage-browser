@@ -268,7 +268,7 @@ impl Host {
         // Agent-profile tabs: emulate JS dialogs and downloads over CDP.
         let private_tab = self.is_private_tab(id);
         let visible = self.state.window_of_tab(id) == Some(w);
-        v.set_rect(self.tab_rect(w, id), self.radius(w));
+        v.set_rect(self.tab_view_rect(w, id), self.radius(w));
         if !visible && self.bg_render(id) {
             // Off-screen agent tab: keep the WebView2 visible so the page keeps
             // running; only detach the DComp visual.

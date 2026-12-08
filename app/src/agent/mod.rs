@@ -22,6 +22,7 @@ pub type Sink = Sender<String>;
 pub struct AgentState {
     pub conns: HashMap<u64, Conn>,
     pub child_targets: HashMap<(TabId, String), cdp::Iframe>,
+    pub metrics_override: HashMap<TabId, (u32, u32)>,
     /// Last request time for each task space.
     pub last_activity: HashMap<SpaceId, u64>,
     /// Personal-profile approval prompts: id -> pending request.
