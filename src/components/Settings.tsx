@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import { act, downloadOp, extensionOp, on, screenshotOp, send, type Settings as S } from "../ipc";
+import { act, appUpdateOp, downloadOp, extensionOp, on, screenshotOp, send, type Settings as S } from "../ipc";
 import { currentSpace,
+  appUpdate,
   defaultScreenshotDir,
   downloadsDir,
   extensions,
@@ -35,6 +36,19 @@ const extensionUpdateLabel = () => {
 const lastExtensionCheck = () => {
   const timestamp = extensionUpdate().lastUpdateCheck;
   return timestamp ? new Date(timestamp).toLocaleString() : "Not checked yet";
+};
+
+const appUpdateLabel = () => {
+  const update = appUpdate();
+  switch (update.status) {
+    case "notInstalled": return "Updates apply to installed builds only.";
+    case "unconfigured": return "Updates aren't configured for this build.";
+    case "checking": return "Checking…";
+    case "upToDate": return "Up to date";
+    case "ready": return `Ready to install ${update.staged ?? ""}`;
+    case "error": return update.error ?? "Update check failed";
+    default: return "Not checked yet";
+  }
 };
 
 const SHORTCUTS: [string, string][] = [
@@ -509,6 +523,25 @@ function SectionBody(p: { sec: SettingsSection }) {
           </Row>
           <Row label="Search suggestions" desc="Share your query with the selected search engine while typing.">
             <Switch checked={state.settings.searchSuggestions} onChange={(v) => set({ searchSuggestions: v })} label="Search suggestions" />
+          </Row>
+        </Group>
+        <Group title="Mirage updates">
+          <Row
+            label={appUpdate().version ? `Mirage ${appUpdate().version}` : "Mirage"}
+            desc={appUpdateLabel()}
+          >
+            <Button
+              variant="ghost"
+              disabled={!appUpdate().installed || !appUpdate().configured || appUpdate().status === "checking" || appUpdate().status === "ready"}
+              onClick={() => appUpdateOp("check")}
+            >
+              Check for updates
+            </Button>
+            <Show when={appUpdate().status === "ready"}>
+              <Button variant="primary" onClick={() => appUpdateOp("restart")}>
+                Restart to update
+              </Button>
+            </Show>
           </Row>
         </Group>
         <Group title="Interface">

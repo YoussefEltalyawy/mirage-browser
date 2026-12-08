@@ -1,0 +1,181 @@
+use super::{post, Host};
+use crate::state::Action;
+use crate::update::{self, RuntimeState};
+use serde_json::{json, Value};
+use std::process::Command;
+use std::thread;
+use std::time::Duration;
+
+const CHECK_INTERVAL_MS: u32 = 12 * 60 * 60 * 1000;
+
+impl Host {
+    fn app_update_message(&self) -> Value {
+        json!({
+            "kind": "appUpdate",
+            "status": self.app_update.status(),
+            "version": env!("CARGO_PKG_VERSION"),
+            "staged": self.app_update.persisted.staged.as_deref(),
+            "error": self.app_update.persisted.error.as_deref(),
+            "checkedAt": self.app_update.persisted.checked_at,
+            "installed": self.app_update.installed,
+            "configured": self.app_update.configured,
+        })
+    }
+
+    pub fn emit_app_update_to(&self, window: crate::state::WindowId) {
+        self.send_to(window, self.app_update_message());
+    }
+
+    fn emit_app_update(&self) {
+        self.broadcast(self.app_update_message());
+    }
+
+    pub fn schedule_app_update_check(&mut self, delay_ms: u32) {
+        if !self.app_update.installed
+            || !self.app_update.configured
+            || self.app_update.status() == "ready"
+        {
+            return;
+        }
+        self.after(delay_ms, |host| {
+            host.check_app_update();
+            host.schedule_app_update_check(CHECK_INTERVAL_MS);
+        });
+    }
+
+    pub fn check_app_update(&mut self) {
+        if !self.app_update.installed
+            || !self.app_update.configured
+            || self.app_update.checking
+            || self.app_update.status() == "ready"
+        {
+            self.emit_app_update();
+            return;
+        }
+        self.app_update.checking = true;
+        self.emit_app_update();
+        thread::spawn(|| {
+            let result = update::check_and_stage();
+            post(move |host| host.finish_app_update_check(result));
+        });
+    }
+
+    fn finish_app_update_check(
+        &mut self,
+        result: Result<Option<(String, std::path::PathBuf)>, String>,
+    ) {
+        self.app_update.checking = false;
+        self.app_update.persisted.checked_at = Some(crate::state::now_ms());
+        let notice = match result {
+            Ok(Some((version, dir))) => {
+                self.app_update.persisted.staged = Some(version.clone());
+                self.app_update.persisted.dir = Some(dir);
+                self.app_update.persisted.error = None;
+                Some(version)
+            }
+            Ok(None) => {
+                self.app_update.persisted.error = None;
+                None
+            }
+            Err(error) => {
+                self.app_update.persisted.error = Some(error);
+                None
+            }
+        };
+        if let Err(error) = update::save_state(&self.app_update.persisted) {
+            self.app_update.persisted.error = Some(error);
+        }
+        self.emit_app_update();
+        if let Some(version) = notice {
+            self.send_to(
+                self.state.focused_window,
+                json!({ "kind": "appUpdateNotice", "version": version }),
+            );
+        }
+    }
+
+    pub fn on_app_update_message(&mut self, message: &Value) {
+        match message["op"].as_str() {
+            Some("check") => self.check_app_update(),
+            Some("restart") => self.restart_for_app_update(),
+            _ => {}
+        }
+    }
+
+    fn restart_for_app_update(&mut self) {
+        let Some(install_dir) = update::installed_dir() else {
+            return;
+        };
+        let Some(staged_dir) = self.app_update.persisted.dir.as_ref() else {
+            return;
+        };
+        let Some(version) = self.app_update.persisted.staged.as_deref() else {
+            return;
+        };
+        let staged_exe = staged_dir.join("Mirage.exe");
+        if !update::is_installed()
+            || !update::staged_update_matches(&install_dir, staged_dir, version)
+            || !staged_exe.is_file()
+        {
+            self.set_app_update_error("The staged update is unavailable.");
+            return;
+        }
+        let result = Command::new(staged_exe)
+            .arg("--apply-update")
+            .arg(install_dir)
+            .arg("--wait-pid")
+            .arg(std::process::id().to_string())
+            .spawn();
+        if let Err(error) = result {
+            self.set_app_update_error(&format!("Could not start the update: {error}"));
+            return;
+        }
+        self.dispatch(Action::Quit);
+    }
+
+    fn set_app_update_error(&mut self, error: &str) {
+        self.app_update.persisted.error = Some(error.to_string());
+        self.app_update.persisted.checked_at = Some(crate::state::now_ms());
+        if let Err(save_error) = update::save_state(&self.app_update.persisted) {
+            self.app_update.persisted.error = Some(save_error);
+        }
+        self.emit_app_update();
+    }
+
+    pub fn schedule_update_cleanup(&mut self) {
+        if self.app_update.cleanup_scheduled
+            || !self.app_update.installed
+            || self.app_update.persisted.staged.as_deref() != Some(env!("CARGO_PKG_VERSION"))
+        {
+            return;
+        }
+        let Some(install_dir) = update::installed_dir() else {
+            return;
+        };
+        if !install_dir.join("Mirage.old.exe").is_file() {
+            return;
+        }
+        self.app_update.cleanup_scheduled = true;
+        let epoch = super::recover::restart_epoch();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(30));
+            if super::recover::restart_epoch() == epoch {
+                post(move |host| host.complete_app_update_cleanup(epoch));
+            }
+        });
+    }
+
+    fn complete_app_update_cleanup(&mut self, epoch: u64) {
+        if super::recover::restart_epoch() != epoch {
+            return;
+        }
+        match update::complete_after_stable_startup() {
+            Ok(true) => {
+                self.app_update = RuntimeState::load();
+                self.emit_app_update();
+            }
+            Ok(false) => {}
+            Err(error) => self.set_app_update_error(&error),
+        }
+    }
+}

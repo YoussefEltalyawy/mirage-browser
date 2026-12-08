@@ -1,0 +1,93 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing v-prefixed tag to build and release
+        required: true
+        type: string
+      notes:
+        description: Release notes (leave empty for an empty release body)
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Package and publish release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+      - run: npm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p mirage --locked
+
+      - name: Package and sign update
+        shell: pwsh
+        env:
+          MIRAGE_UPDATE_SIGNING_KEY: ${{ secrets.MIRAGE_UPDATE_SIGNING_KEY }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:MIRAGE_UPDATE_SIGNING_KEY)) {
+            throw "Missing MIRAGE_UPDATE_SIGNING_KEY repository secret. Run scripts/new-update-key.ps1 first."
+          }
+          $manifest = Get-Content -Raw "app/Cargo.toml"
+          $match = [regex]::Match($manifest, '(?m)^\s*version\s*=\s*"([^"]+)"')
+          if (-not $match.Success) { throw "Could not read app/Cargo.toml version." }
+          $version = $match.Groups[1].Value
+          if ($env:RELEASE_TAG -ne "v$version") {
+            throw "Release tag $($env:RELEASE_TAG) does not match app version v$version."
+          }
+          $keyFile = Join-Path $env:RUNNER_TEMP ("mirage-update-signing-" + [guid]::NewGuid() + ".pem")
+          try {
+            [IO.File]::WriteAllText($keyFile, $env:MIRAGE_UPDATE_SIGNING_KEY, [Text.UTF8Encoding]::new($false))
+            $published = [DateTimeOffset]::UtcNow.ToString("o")
+            & "$env:GITHUB_WORKSPACE/scripts/package-release.ps1" `
+              -Version $version `
+              -Notes $env:RELEASE_NOTES `
+              -Published $published `
+              -SigningKeyPath $keyFile
+            if (-not $?) { throw "Release packaging or signing failed." }
+          }
+          finally {
+            Remove-Item -LiteralPath $keyFile -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+        run: |
+          $manifest = Get-Content -Raw "app/Cargo.toml"
+          $match = [regex]::Match($manifest, '(?m)^\s*version\s*=\s*"([^"]+)"')
+          if (-not $match.Success) { throw "Could not read app/Cargo.toml version." }
+          $version = $match.Groups[1].Value
+          $output = Join-Path $env:GITHUB_WORKSPACE "target/release-package"
+          & gh release create $env:RELEASE_TAG `
+            (Join-Path $output "Mirage-$version-x64.zip") `
+            (Join-Path $output "mirage-update.json") `
+            (Join-Path $output "mirage-update.json.sig") `
+            --title "Mirage $version" `
+            --notes $env:RELEASE_NOTES
+          if ($LASTEXITCODE -ne 0) { throw "Could not publish the GitHub Release." }

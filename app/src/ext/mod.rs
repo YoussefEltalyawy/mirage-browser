@@ -7,7 +7,7 @@
 
 pub mod crx;
 pub mod popup;
-mod update;
+pub(crate) mod update;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

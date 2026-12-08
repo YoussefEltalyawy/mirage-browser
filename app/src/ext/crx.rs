@@ -70,7 +70,7 @@ const MAX_CRX: usize = 200 * 1024 * 1024;
 const MAX_UNPACKED: u64 = 1024 * 1024 * 1024;
 
 /// RSASSA-PKCS1-v1_5 / SHA-256 signature check with the Windows crypto API.
-fn verify_rsa_sha256(spki: &[u8], message: &[u8], signature: &[u8]) -> bool {
+pub(crate) fn verify_rsa_sha256(spki: &[u8], message: &[u8], signature: &[u8]) -> bool {
     use windows::Win32::Foundation::{LocalFree, HLOCAL};
     use windows::Win32::Security::Cryptography::*;
     let digest = Sha256::digest(message);
