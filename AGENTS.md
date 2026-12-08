@@ -69,9 +69,10 @@ repo under `docs/`.
   `{cdp}`/`{cdpError}` pushes. `hello {agent}` resolves/creates the agent's
   profile (`agents.rs`, registry `<data>/agents.json`, profile id
   `agent-<slug>`); the reply carries `instanceId` (`mirage-<hash>-<pid>`).
-- **Approval:** using the `personal` profile always requires UI approval
-  (`agentPrompt` card in `src/components/AgentUi.tsx`); approval is an internal
-  dispatch flag — client JSON can never carry `approved`.
+- **Approval:** using the `personal` profile requires UI approval
+  (`agentPrompt` card in `src/components/AgentUi.tsx`), except in debug builds
+  with `MIRAGE_AGENT_AUTO_APPROVE=1`; approval is an internal dispatch flag —
+  client JSON can never carry `approved`.
 - **Profiles/Spaces:** `Space.profile` (None = personal) + `Space.agent`
   (AgentSpace: agent name, ownership, reason, status) in the pure reducer.
   Script dialogs are disabled and handled centrally for every tab; agent-profile
@@ -91,6 +92,8 @@ repo under `docs/`.
   `Target.attachToTarget` mints synthetic sessionIds →
   `CallDevToolsProtocolMethod`; child (OOPIF/worker) sessions →
   `CallDevToolsProtocolMethodForSession`. `essential` tabs are never exposed.
+  `egoAutomated.ping/enable/disable` are emulated per session; console events
+  are hidden by default.
   Page-level events are scoped by session binding (one conn can hold sessions
   in several Spaces); browser-level events by the conn's current task space.
 - **WebView2 quirks discovered (do not regress):**
@@ -147,8 +150,8 @@ repo under `docs/`.
   viewer; normal user Spaces use Mirage's PDF editor.
 - **Known limitations:** WV2's native PDF embed exposes no `cr-icon-button#save`
   through page DOM/CDP, so agent automation cannot trigger its viewer download;
-  some CDP methods WV2 rejects outright (`0x80070057`: automation hooks,
-  load-state extras); hit-target JSON key order is
+  some CDP methods WV2 rejects outright (`0x80070057`: load-state extras);
+  hit-target JSON key order is
   WV2-side; concurrent cross-Space page sessions can lose events (session
   churn edge); snapshot text misses some label roles.
 - **Wheel input:** baseline QA confirmed CDP `Input.dispatchMouseEvent`
