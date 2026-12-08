@@ -3,6 +3,7 @@
 
 pub mod cdp;
 pub mod activity;
+pub mod setup;
 mod pipe;
 
 use serde_json::{json, Value};

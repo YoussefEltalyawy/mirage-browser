@@ -46,6 +46,15 @@ export interface Space {
   agent?: AgentSpace | null;
 }
 
+export type AgentSkillState = "installed" | "outdated" | "missing" | "userOwned" | "appAbsent";
+
+export interface AgentSetupStatus {
+  cli: { ok: boolean; detail: string };
+  onPath: { ok: boolean; detail: string };
+  runtime: { ok: boolean; detail: string };
+  skills: { app: string; dir: string; state: AgentSkillState }[];
+}
+
 export interface UserProfile {
   id: string;
   name: string;
@@ -363,8 +372,7 @@ export interface HostMessages {
     profiles: { id: string; name: string; createdBy: string; createdAt: number; spaces: number }[];
     spaces: { id: number; name: string; agent: string; status: string; ownership: string; activityCount: number }[];
     past: { id: number; name: string; profile: string; profileName: string; tabs: number; finishedAt: number; activityCount: number }[];
-    cliInstalled: boolean;
-    skillInstalled: boolean;
+    setup: AgentSetupStatus | null;
   };
   agentActivity: { space: number; entries: AgentActivityEntry[] };
 }
@@ -438,7 +446,26 @@ function mock(msg: { kind: string; [k: string]: unknown }) {
     emit();
     dispatch({ kind: "window", maximized: false, fullscreen: false } as never);
     dispatch({ kind: "extensions", list: demo ? [{ id: "ddkjiahejlhfcafbddmgiahcphecmpfh", name: "uBlock Origin Lite", icon: null, enabled: true, popup: true, options: true }] : [] } as never);
-    dispatch({ kind: "agents", enabled: true, profiles: [], spaces: [], cliInstalled: false, skillInstalled: false } as never);
+    dispatch({ kind: "agents", enabled: true, profiles: [], spaces: [], past: [], setup: null } as never);
+    return;
+  }
+  if (msg.kind === "agentSettings" && (msg.op === "recheck" || msg.op === "refresh")) {
+    dispatch({
+      kind: "agents",
+      enabled: true,
+      profiles: [],
+      spaces: [],
+      past: [],
+      setup: {
+        cli: { ok: false, detail: "Agent CLI not found" },
+        onPath: { ok: false, detail: "Agent directory is not in the user PATH" },
+        runtime: { ok: false, detail: "Bundled Node runtime not found" },
+        skills: [
+          { app: "Codex, Cursor, Gemini CLI, Copilot", dir: "~/.agents/skills/mirage-browser", state: "missing" },
+          { app: "Claude Code", dir: "~/.claude/skills/mirage-browser", state: "appAbsent" },
+        ],
+      },
+    } as never);
     return;
   }
   if (msg.kind !== "action") return;

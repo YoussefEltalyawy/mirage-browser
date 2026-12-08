@@ -42,7 +42,7 @@ export function AgentsSettings() {
   const pastClearArmed = () => cf.armedKey() === pastClearKey;
   const [activitySpace, setActivitySpace] = createSignal<number | null>(null);
 
-  onMount(() => agentSettingsOp("refresh"));
+  onMount(() => agentSettingsOp("recheck"));
 
   const createProfile = () => {
     const name = newName().trim();
@@ -75,20 +75,93 @@ export function AgentsSettings() {
         </Row>
       </Group>
 
-      <Group title="Setup" note="What agents need on this machine to drive Mirage.">
-        <Row label="mirage-browser CLI" desc={info()?.cliInstalled ? "Installed next to Mirage" : "Not found — reinstall Mirage to get it"}>
-          <Show when={info()?.cliInstalled} fallback={<StatusText tone="warn">Missing</StatusText>}>
-            <StatusText tone="ok">Installed</StatusText>
-          </Show>
-        </Row>
-        <Row label="Agent skill" desc={info()?.skillInstalled ? "Installed in ~/.agents/skills/mirage-browser" : "Not installed for your agents yet"}>
-          <Show
-            when={info()?.skillInstalled}
-            fallback={<Button variant="primary" onClick={() => agentSettingsOp("installSkill")}>Install</Button>}
-          >
-            <StatusText tone="ok">Installed</StatusText>
-          </Show>
-        </Row>
+      <Group
+        title="Setup"
+        note="What agents need on this machine to drive Mirage."
+        actions={<Button variant="ghost" onClick={() => agentSettingsOp("recheck")}>Recheck</Button>}
+      >
+        <Show when={info()?.setup} fallback={<Row label="Checking…" />}>
+          {(setup) => (
+            <>
+              <Row
+                label="mirage-browser CLI"
+                desc={setup().cli.ok ? "Installed next to Mirage" : "Not found — reinstall Mirage to get it"}
+              >
+                <Show
+                  when={setup().cli.ok}
+                  fallback={
+                    <>
+                      <StatusText tone="warn">Missing</StatusText>
+                      <Button variant="primary" onClick={() => agentSettingsOp("getLatestMirage")}>Reinstall Mirage</Button>
+                    </>
+                  }
+                >
+                  <StatusText tone="ok">Installed</StatusText>
+                </Show>
+              </Row>
+              <Row
+                label="On PATH"
+                desc={setup().onPath.ok
+                  ? "New terminals can find mirage-browser."
+                  : setup().onPath.detail.startsWith("Could not read")
+                    ? setup().onPath.detail
+                    : "Agents can't find mirage-browser in new terminals."}
+              >
+                <Show
+                  when={setup().onPath.ok}
+                  fallback={
+                    <>
+                      <StatusText tone="warn">Missing</StatusText>
+                      <Button variant="primary" onClick={() => agentSettingsOp("fixPath")}>Fix</Button>
+                    </>
+                  }
+                >
+                  <StatusText tone="ok">OK</StatusText>
+                </Show>
+              </Row>
+              <Row
+                label="Bundled Node runtime"
+                desc={setup().runtime.ok ? `Node ${setup().runtime.detail}` : "Reinstall Mirage or wait for the next update"}
+              >
+                <Show
+                  when={setup().runtime.ok}
+                  fallback={
+                    <>
+                      <StatusText tone="warn">Broken</StatusText>
+                      <Button variant="primary" onClick={() => agentSettingsOp("getLatestMirage")}>Get latest Mirage</Button>
+                    </>
+                  }
+                >
+                  <StatusText tone="ok">OK</StatusText>
+                </Show>
+              </Row>
+              <For each={setup().skills}>
+                {(skill) => (
+                  <Row label={`Skill for ${skill.app}`} desc={skill.dir}>
+                    <Show when={skill.state === "installed"}>
+                      <StatusText tone="ok">Installed</StatusText>
+                    </Show>
+                    <Show when={skill.state === "outdated"}>
+                      <StatusText tone="warn">Update available</StatusText>
+                      <Button onClick={() => agentSettingsOp("installSkill", { target: skill.app === "Claude Code" ? "claude" : "agents" })}>Update</Button>
+                    </Show>
+                    <Show when={skill.state === "missing"}>
+                      <StatusText tone="warn">Not installed</StatusText>
+                      <Button variant="primary" onClick={() => agentSettingsOp("installSkill", { target: skill.app === "Claude Code" ? "claude" : "agents" })}>Install</Button>
+                    </Show>
+                    <Show when={skill.state === "userOwned"}>
+                      <StatusText tone="dim">Your own copy, left as is</StatusText>
+                    </Show>
+                    <Show when={skill.state === "appAbsent"}>
+                      <StatusText tone="dim">Claude Code not found</StatusText>
+                      <Button onClick={() => agentSettingsOp("installSkill", { target: "claude" })}>Install anyway</Button>
+                    </Show>
+                  </Row>
+                )}
+              </For>
+            </>
+          )}
+        </Show>
         <Row label="Connect an agent" desc={<code class="m-mono-val" style={{ "white-space": "normal" }}>{HINT}</code>}>
           <IconButton title="Copy hint" onClick={() => navigator.clipboard.writeText(HINT).then(() => showToast("Hint copied"))}>
             <IconCopy />

@@ -4,6 +4,7 @@ import { createStore, reconcile } from "solid-js/store";
 import {
   act,
   type AgentActivityEntry,
+  type AgentSetupStatus,
   on,
   send,
   type AutofillState,
@@ -76,8 +77,7 @@ export interface AgentsInfo {
   profiles: { id: string; name: string; createdBy: string; createdAt: number; spaces: number }[];
   spaces: { id: number; name: string; agent: string; status: string; ownership: string; activityCount: number }[];
   past: { id: number; name: string; profile: string; profileName: string; tabs: number; finishedAt: number; activityCount: number }[];
-  cliInstalled: boolean;
-  skillInstalled: boolean;
+  setup: AgentSetupStatus | null;
 }
 
 export const [agentsInfo, setAgentsInfo] = createSignal<AgentsInfo | null>(null);

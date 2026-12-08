@@ -6,11 +6,13 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::thread;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
-use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::UI::Shell::{ShellExecuteW, SHCreateMemStream};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use super::screenshot::thumbnail_any;
 use super::tabs::read_stream;
@@ -149,6 +151,7 @@ impl Host {
                 self.emit_passwords();
                 self.emit_screenshot_info();
                 self.emit_agents();
+                self.schedule_agent_setup_auto_refresh();
                 self.emit_downloads();
                 self.schedule_update_cleanup();
                 self.replay_page_prompts(w);
@@ -504,29 +507,34 @@ impl Host {
                 })
             })
             .collect();
-        let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
-        let cli_installed = exe_dir
-            .as_ref()
-            .map(|d| d.join("agent").join("mirage-browser.exe").exists() || d.join("agent").join("mirage-browser.cmd").exists())
-            .unwrap_or(false);
-        let home = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from);
-        let skill_installed = home
-            .as_ref()
-            .map(|h| h.join(".agents").join("skills").join("mirage-browser").join("SKILL.md").exists())
-            .unwrap_or(false);
         self.broadcast(json!({
             "kind": "agents",
             "enabled": self.state.settings.agents_enabled,
             "profiles": profiles,
             "spaces": spaces,
             "past": past,
-            "cliInstalled": cli_installed,
-            "skillInstalled": skill_installed,
+            "setup": self.agent_setup.as_ref(),
         }));
     }
 
     fn on_agent_settings(&mut self, msg: &Value) {
         match msg["op"].as_str() {
+            Some("recheck" | "refresh") => {
+                self.recheck_agent_setup();
+                return;
+            }
+            Some("fixPath") => {
+                self.fix_agent_path();
+                return;
+            }
+            Some("installSkill") => {
+                self.install_agent_skill(msg["target"].as_str().map(str::to_owned));
+                return;
+            }
+            Some("getLatestMirage") => {
+                self.open_agent_release_page();
+                return;
+            }
             Some("create") => {
                 if let Some(name) = msg["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
                     crate::agents::create(name, "user");
@@ -557,7 +565,6 @@ impl Host {
                     crate::agents::delete(&id);
                 }
             }
-            Some("installSkill") => self.install_agent_skill(),
             _ => {}
         }
         self.emit_agents();
@@ -775,27 +782,216 @@ impl Host {
         });
     }
 
-    /// Install the bundled entry skill into ~/.agents/skills (and ~/.claude
-    /// when present), only over missing or Mirage-managed copies.
-    fn install_agent_skill(&self) {
-        let Some(exe_dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) else { return };
-        let src = exe_dir.join("agent").join("skill").join("mirage-browser").join("SKILL.md");
-        let Ok(text) = std::fs::read_to_string(&src) else { return };
-        let Some(home) = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from) else { return };
-        let mut roots = vec![home.join(".agents").join("skills")];
-        if home.join(".claude").exists() {
-            roots.push(home.join(".claude").join("skills"));
+    fn setup_inputs() -> std::result::Result<(PathBuf, PathBuf), String> {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(PathBuf::from))
+            .ok_or_else(|| "Mirage executable location is unavailable".to_owned())?;
+        let home = std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .ok_or_else(|| "USERPROFILE is not set".to_owned())?;
+        Ok((exe_dir, home))
+    }
+
+    fn begin_agent_setup_job(&mut self) -> u64 {
+        self.agent_setup_generation = self.agent_setup_generation.wrapping_add(1);
+        self.emit_agents();
+        self.agent_setup_generation
+    }
+
+    fn finish_agent_setup_job(
+        &mut self,
+        generation: u64,
+        status: crate::agent::setup::SetupStatus,
+        toast: Option<String>,
+    ) {
+        if generation != self.agent_setup_generation {
+            return;
         }
-        for root in roots {
-            let dst = root.join("mirage-browser");
-            let existing = dst.join("SKILL.md");
-            let managed = dst.join(".mirage-managed");
-            if existing.exists() && !managed.exists() {
-                continue; // user-modified copy: leave it alone
+        self.agent_setup = Some(status);
+        self.emit_agents();
+        if let Some(text) = toast {
+            self.broadcast(json!({"kind": "toast", "text": text}));
+        }
+    }
+
+    fn report_agent_setup_error(&self, generation: u64, error: String) {
+        if generation == self.agent_setup_generation {
+            self.broadcast(json!({"kind": "toast", "text": error}));
+        }
+    }
+
+    fn recheck_agent_setup(&mut self) {
+        let generation = self.begin_agent_setup_job();
+        let inputs = Self::setup_inputs();
+        thread::spawn(move || {
+            let status = match inputs {
+                Ok((exe_dir, home)) => crate::agent::setup::check(&exe_dir, &home),
+                Err(error) => {
+                    crate::host::post(move |host| host.report_agent_setup_error(generation, error));
+                    return;
+                }
+            };
+            crate::host::post(move |host| {
+                host.finish_agent_setup_job(generation, status, None);
+            });
+        });
+    }
+
+    fn schedule_agent_setup_auto_refresh(&mut self) {
+        if self.agent_setup_auto_refresh_started {
+            return;
+        }
+        self.agent_setup_auto_refresh_started = true;
+        self.after(5000, |host| host.refresh_outdated_agent_skills());
+    }
+
+    fn refresh_outdated_agent_skills(&mut self) {
+        let generation = self.begin_agent_setup_job();
+        let inputs = Self::setup_inputs();
+        thread::spawn(move || {
+            let (exe_dir, home) = match inputs {
+                Ok(inputs) => inputs,
+                Err(error) => {
+                    eprintln!("[mirage] agent setup auto-refresh failed: {error}");
+                    return;
+                }
+            };
+            let before = crate::agent::setup::check(&exe_dir, &home);
+            let agent_dir = crate::agent::setup::resolve_agent_dir(&exe_dir);
+            let bundled = agent_dir.map(|dir| dir.join("skill").join("mirage-browser"));
+            let mut refreshed = 0;
+            let mut failure = None;
+            if let Some(bundled) = bundled {
+                for target in before
+                    .skills
+                    .iter()
+                    .filter(|target| target.state == crate::agent::setup::SkillState::Outdated)
+                {
+                    let root = if target.app == "Claude Code" {
+                        home.join(".claude").join("skills")
+                    } else {
+                        home.join(".agents").join("skills")
+                    };
+                    match crate::agent::setup::install_skill(&bundled, &root) {
+                        Ok(()) => refreshed += 1,
+                        Err(error) => failure = Some(error.to_string()),
+                    }
+                }
             }
-            let _ = std::fs::create_dir_all(&dst);
-            let _ = std::fs::write(&existing, &text);
-            let _ = std::fs::write(&managed, "installed by Mirage");
+            eprintln!(
+                "[mirage] agent setup auto-refresh: refreshed {refreshed} managed skill(s){}",
+                failure.map(|error| format!("; {error}")).unwrap_or_default()
+            );
+            let status = crate::agent::setup::check(&exe_dir, &home);
+            crate::host::post(move |host| {
+                host.finish_agent_setup_job(generation, status, None);
+            });
+        });
+    }
+
+    fn fix_agent_path(&mut self) {
+        let generation = self.begin_agent_setup_job();
+        let inputs = Self::setup_inputs();
+        let fallback = inputs.as_ref().ok().cloned();
+        thread::spawn(move || {
+            let result = inputs.and_then(|(exe_dir, home)| {
+                let agent_dir = crate::agent::setup::resolve_agent_dir(&exe_dir)
+                    .ok_or_else(|| "Agent directory not found".to_owned())?;
+                let changed = crate::agent::setup::fix_path(&agent_dir)?;
+                let toast = if changed {
+                    "Added to PATH"
+                } else {
+                    "PATH already configured"
+                };
+                Ok((crate::agent::setup::check(&exe_dir, &home), toast.to_owned()))
+            });
+            match result {
+                Ok((status, toast)) => crate::host::post(move |host| {
+                    host.finish_agent_setup_job(generation, status, Some(toast));
+                }),
+                Err(error) => {
+                    if let Some((exe_dir, home)) = fallback {
+                        let status = crate::agent::setup::check(&exe_dir, &home);
+                        crate::host::post(move |host| {
+                            host.finish_agent_setup_job(generation, status, Some(error));
+                        });
+                    } else {
+                        crate::host::post(move |host| {
+                            host.report_agent_setup_error(generation, error);
+                        });
+                    }
+                }
+            }
+        });
+    }
+
+    fn install_agent_skill(&mut self, target: Option<String>) {
+        let generation = self.begin_agent_setup_job();
+        let inputs = Self::setup_inputs();
+        let fallback = inputs.as_ref().ok().cloned();
+        thread::spawn(move || {
+            let result = inputs.and_then(|(exe_dir, home)| {
+                let agent_dir = crate::agent::setup::resolve_agent_dir(&exe_dir)
+                    .ok_or_else(|| "Agent directory not found".to_owned())?;
+                let bundled = agent_dir.join("skill").join("mirage-browser");
+                let targets = crate::agent::setup::check(&exe_dir, &home).skills;
+                let mut installed = 0usize;
+                if let Some(target) = target.as_deref() {
+                    let root = match target {
+                        "agents" => home.join(".agents").join("skills"),
+                        "claude" => home.join(".claude").join("skills"),
+                        _ => return Err("Unknown skill target".to_owned()),
+                    };
+                    crate::agent::setup::install_skill(&bundled, &root)
+                        .map_err(|error| error.to_string())?;
+                    installed += 1;
+                } else {
+                    installed = crate::agent::setup::install_eligible_skills(
+                        &bundled,
+                        &home,
+                        &targets,
+                    )
+                    .map_err(|error| error.to_string())?;
+                }
+                let toast = if installed == 0 {
+                    "Skills are already up to date".to_owned()
+                } else {
+                    "Skill installed".to_owned()
+                };
+                Ok((crate::agent::setup::check(&exe_dir, &home), toast))
+            });
+            match result {
+                Ok((status, toast)) => crate::host::post(move |host| {
+                    host.finish_agent_setup_job(generation, status, Some(toast));
+                }),
+                Err(error) => {
+                    if let Some((exe_dir, home)) = fallback {
+                        let status = crate::agent::setup::check(&exe_dir, &home);
+                        crate::host::post(move |host| {
+                            host.finish_agent_setup_job(generation, status, Some(error));
+                        });
+                    } else {
+                        crate::host::post(move |host| {
+                            host.report_agent_setup_error(generation, error);
+                        });
+                    }
+                }
+            }
+        });
+    }
+
+    fn open_agent_release_page(&self) {
+        let url = HSTRING::from("https://github.com/YoussefEltalyawy/mirage-browser/releases/latest");
+        unsafe {
+            let _ = ShellExecuteW(
+                None,
+                w!("open"),
+                &url,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
         }
     }
 }
