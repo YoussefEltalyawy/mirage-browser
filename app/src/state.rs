@@ -386,6 +386,7 @@ pub enum Action {
     FindNext,
     FindPrev,
     Print,
+    ToggleFullscreen,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -528,6 +529,7 @@ pub enum Effect {
     Theme,
     OpenPdf,
     Print,
+    ToggleFullscreen,
     Screenshot(TabId, String),
     /// UI-only action, forwarded to the chrome webview (focusing it first).
     Ui(&'static str),
@@ -1696,6 +1698,7 @@ impl State {
             Action::FindNext => fx.push(Effect::Ui("find-next")),
             Action::FindPrev => fx.push(Effect::Ui("find-prev")),
             Action::Print => fx.push(Effect::Print),
+            Action::ToggleFullscreen => fx.push(Effect::ToggleFullscreen),
             Action::ZoomIn => self.push_zoom(ZoomStep::In, fx),
             Action::ZoomOut => self.push_zoom(ZoomStep::Out, fx),
             Action::ZoomReset => self.push_zoom(ZoomStep::Reset, fx),
@@ -2712,6 +2715,14 @@ mod tests {
         assert_eq!(s.reduce(Action::FindNext), vec![Effect::Ui("find-next")]);
         assert_eq!(s.reduce(Action::FindPrev), vec![Effect::Ui("find-prev")]);
         assert_eq!(s.reduce(Action::Print), vec![Effect::Print]);
+    }
+
+    #[test]
+    fn fullscreen_toggle_emits_effect_without_changing_state() {
+        let mut s = with(2);
+        let before = serde_json::to_value(&s).unwrap();
+        assert_eq!(s.reduce(Action::ToggleFullscreen), vec![Effect::ToggleFullscreen]);
+        assert_eq!(serde_json::to_value(&s).unwrap(), before);
     }
 
     #[test]

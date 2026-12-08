@@ -58,7 +58,7 @@ export default function App() {
   const onKey = (e: KeyboardEvent) => {
     // Fullscreen escape hatch: when the fullscreen tab is gone or we switched away,
     // the page can't exit fullscreen itself — ask the host to.
-    if (fullscreen() && !regionPicking() && !commandOpen() && !installOpen() && !overviewOpen() && (e.key === "Escape" || e.key === "F11")) {
+    if (fullscreen() && !regionPicking() && !commandOpen() && !installOpen() && !overviewOpen() && e.key === "Escape") {
       e.preventDefault();
       send({ kind: "window", op: "exitFullscreen" });
       return;

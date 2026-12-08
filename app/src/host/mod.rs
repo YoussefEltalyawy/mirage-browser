@@ -30,6 +30,7 @@ use windows::core::Interface;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ext::Extensions;
@@ -733,6 +734,7 @@ impl Host {
                 | Action::FindNext
                 | Action::FindPrev
                 | Action::Print
+                | Action::ToggleFullscreen
                 | Action::ZoomIn
                 | Action::ZoomOut
                 | Action::ZoomReset
@@ -744,11 +746,11 @@ impl Host {
                 | Action::Stop
                 | Action::Sweep { .. }
         );
+        self.dismiss_autofill(focused_before);
         let fx = self.state.reduce(action);
         if let Some(id) = visible_before.filter(|id| self.visible_tab(self.state.focused_window) != Some(*id)) {
             self.stop_find(id);
         }
-        self.dismiss_autofill(focused_before);
         // Fullscreen trap guard: switching/closing/opening tabs while in fullscreen
         // must leave fullscreen first (the incoming page has no fullscreenElement,
         // so Escape would do nothing and the chrome UI would stay hidden).
@@ -1062,15 +1064,40 @@ impl Host {
                 self.delete_profile_data(&id);
             }
             Effect::OpenPdf => self.open_pdf_dialog(self.state.focused_window),
+            Effect::ToggleFullscreen => {
+                let w = self.state.focused_window;
+                if self.win(w).is_some_and(|win| win.fullscreen.is_some()) {
+                    self.exit_fullscreen(w);
+                } else {
+                    self.enter_fullscreen(w, self.visible_tab(w));
+                }
+            }
             Effect::Print => {
-                if let Some(id) = self.visible_tab(self.state.focused_window) {
-                    if let Some(v) = self.views.get(&id) {
-                        unsafe {
-                            if let Ok(core16) = v.core.cast::<ICoreWebView2_16>() {
-                                let _ = core16.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM);
-                            }
-                        }
-                    }
+                let w = self.state.focused_window;
+                let Some(id) = self.visible_tab(w) else {
+                    eprintln!("[print] Effect::Print window={w} has no visible tab");
+                    return;
+                };
+                let Some(v) = self.views.get(&id) else {
+                    eprintln!("[print] Effect::Print window={w} tab={id} has no view");
+                    return;
+                };
+                let host_hwnd = self.win(w).map(|win| win.hwnd).unwrap_or_default();
+                let (parent_result, parent_hwnd, focus_hwnd) = unsafe {
+                    let mut parent = HWND::default();
+                    let result = v.ctl.ParentWindow(&mut parent);
+                    (result, parent, GetFocus())
+                };
+                eprintln!(
+                    "[print] Effect::Print window={w} tab={id} view_window={} host_hwnd={host_hwnd:?} parent_hwnd={parent_hwnd:?} parent_result={parent_result:?} focus_hwnd={focus_hwnd:?}",
+                    v.win
+                );
+                match v.core.cast::<ICoreWebView2_16>() {
+                    Ok(core16) => match unsafe { core16.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM) } {
+                        Ok(()) => eprintln!("[print] ShowPrintUI succeeded"),
+                        Err(error) => eprintln!("[print] ShowPrintUI failed HRESULT=0x{:08X}: {error}", error.code().0 as u32),
+                    },
+                    Err(error) => eprintln!("[print] ICoreWebView2_16 cast failed HRESULT=0x{:08X}: {error}", error.code().0 as u32),
                 }
             }
             Effect::Screenshot(id, mode) => {

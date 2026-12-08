@@ -10,6 +10,9 @@ export function shortcut(e: KeyboardEvent): Action | null {
   if (e.key === "F3" && !e.ctrlKey && !e.altKey && !e.repeat) {
     return { type: e.shiftKey ? "findPrev" : "findNext" };
   }
+  if (e.key === "F11" && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.repeat) {
+    return { type: "toggleFullscreen" };
+  }
   if (e.altKey && !e.ctrlKey) {
     if (e.key === "ArrowLeft") return { type: "back" };
     if (e.key === "ArrowRight") return { type: "forward" };

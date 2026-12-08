@@ -93,7 +93,7 @@ export function usePasswordEvents() {
 export function AutofillPopover() {
   const pos = createMemo(() => {
     const a = autofill();
-    if (!a || settingsOpen() || commandOpen()) return null;
+    if (!a || (a.tab != null && activeTab()?.id !== a.tab) || settingsOpen() || commandOpen()) return null;
     const w = a.width ?? 240;
     const itemCount = (a.items?.length ?? 0) + (a.suggest ? 1 : 0);
     const estH = itemCount * 42 + 38;

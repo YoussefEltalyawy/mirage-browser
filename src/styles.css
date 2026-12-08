@@ -757,14 +757,6 @@ kbd {
 .section.armed {
   min-height: 34px;
 }
-
-
-  /* Lifts dark favicons (GitHub, X...) off the dark sidebar without boxing colourful ones. */
-  [data-theme="dark"] .tab-icon img {
-    filter: drop-shadow(0 0 0.6px rgba(255, 255, 255, 0.9));
-  }
-
-
 /* ---------- command bar ---------- */
 
 .cmd-backdrop {
@@ -1897,11 +1889,6 @@ kbd {
 [data-theme="dark"] .space-dot.active {
   color: #fff;
   background: oklch(0.55 0.15 var(--h));
-}
-
-/* Light mode: a faint chip keeps white favicons visible on the light sidebar. */
-:root:not([data-theme="dark"]) .tab-icon img {
-  filter: drop-shadow(0 0 0.6px rgba(0, 0, 0, 0.45));
 }
 
 /* =============================== v5: Acrylic glass, smooth tab drag, & Settings page */
@@ -3091,16 +3078,6 @@ kbd {
 :root[data-material="acrylic"] .split-half.dormant .tab-icon:not(.spinning),
 :root[data-material="acrylic"] .essential-tile.dormant .essential-icon:not(.spinning) {
   opacity: 1;
-}
-
-/* Dual-contrast shadows keep both dark and light favicons readable over busy
-   wallpaper behind the glass. */
-:root[data-theme="dark"][data-material="acrylic"] .tab-icon img {
-  filter: drop-shadow(0 0 1px rgba(255, 255, 255, 0.65)) drop-shadow(0 1px 3px rgba(0, 0, 0, 0.65));
-}
-
-:root:not([data-theme="dark"])[data-material="acrylic"] .tab-icon img {
-  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.38)) drop-shadow(0 1px 2px rgba(255, 255, 255, 0.85));
 }
 
 /* Essential chips get a firmer backdrop so favicons sit cleanly on the glass. */

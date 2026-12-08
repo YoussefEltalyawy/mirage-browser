@@ -163,6 +163,27 @@ impl Host {
             _ => self.target_at(w, pt.x, pt.y),
         };
 
+        if msg == WM_XBUTTONDOWN {
+            if let Target::Tab(id) = target {
+                let action = match (wparam.0 >> 16) & 0xffff {
+                    1 => Some(Action::Back),
+                    2 => Some(Action::Forward),
+                    _ => None,
+                };
+                if let Some(action) = action {
+                    self.focus_from_window(w);
+                    if self.state.active_in(self.state.space_of(w)) != Some(id) && self.state.is_visible_anywhere(id) {
+                        self.dispatch(Action::Activate { id });
+                    }
+                    if self.win(w).is_some_and(|win| win.input.focus != target) {
+                        self.focus(w, target);
+                    }
+                    self.dispatch(action);
+                    return;
+                }
+            }
+        }
+
         if capture.is_none() {
             if let Some(old) = self.win(w).and_then(|win| win.input.hover).filter(|old| *old != target) {
                 self.leave(w, old);

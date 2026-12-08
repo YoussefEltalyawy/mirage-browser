@@ -177,6 +177,7 @@ export type Action =
   | { type: "findNext" }
   | { type: "findPrev" }
   | { type: "print" }
+  | { type: "toggleFullscreen" }
   | { type: "zoomIn" }
   | { type: "zoomOut" }
   | { type: "zoomReset" }

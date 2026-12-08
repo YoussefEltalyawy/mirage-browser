@@ -64,7 +64,13 @@ impl Host {
     }
 
     pub fn dismiss_autofill(&mut self, w: WindowId) {
-        let key = self.pw_key_current();
+        let Some(tab) = self.visible_tab(w) else { return };
+        self.dismiss_autofill_for_tab(tab);
+    }
+
+    pub fn dismiss_autofill_for_tab(&mut self, tab: TabId) {
+        let w = self.win_of_tab(tab);
+        let key = self.pw_key_tab(tab);
         if self.vault(&key).autofill_rect.take().is_some() {
             self.send_to(w, json!({ "kind": "autofill", "open": false }));
         }
@@ -87,7 +93,7 @@ impl Host {
                     return;
                 }
                 if self.state.window_of_tab(tab) == Some(w) {
-                    self.dismiss_autofill(w);
+                    self.dismiss_autofill_for_tab(tab);
                 }
             }
             Some("focus") => {
@@ -106,7 +112,7 @@ impl Host {
                     .collect();
                 let suggest_new = field == "new-password";
                 if matches.is_empty() && !suggest_new {
-                    self.dismiss_autofill(w);
+                    self.dismiss_autofill_for_tab(tab);
                     return;
                 }
                 let scale = self.win(w).map_or(1.0, |win| win.scale);
@@ -151,7 +157,7 @@ impl Host {
                 );
             }
             Some("submit") => {
-                self.dismiss_autofill(w);
+                self.dismiss_autofill_for_tab(tab);
                 if !self.state.settings.save_passwords {
                     return;
                 }
