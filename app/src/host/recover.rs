@@ -10,8 +10,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::session::data_dir;
 
 static RESTARTING: AtomicBool = AtomicBool::new(false);
+static RESTART_EPOCH: AtomicU64 = AtomicU64::new(0);
 static LAST_BEAT: AtomicU64 = AtomicU64::new(0);
 static STALL_SINCE: AtomicU64 = AtomicU64::new(0);
+
+pub fn restart_epoch() -> u64 {
+    RESTART_EPOCH.load(Ordering::SeqCst)
+}
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -65,6 +70,7 @@ pub fn restart(reason: &str) -> bool {
     if RESTARTING.swap(true, Ordering::SeqCst) {
         return true;
     }
+    RESTART_EPOCH.fetch_add(1, Ordering::SeqCst);
     log(&format!("{} restart: {reason}", now_secs()));
     if recent_restarts(600) > 3 {
         log(&format!("{} restart suppressed (cap): {reason}", now_secs()));

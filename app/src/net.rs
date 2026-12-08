@@ -65,6 +65,15 @@ fn handle_error(name: &str, error: Error) -> String {
 }
 
 pub fn get(url: &str, max_bytes: usize, timeout_ms: u32) -> Result<Vec<u8>, String> {
+    get_with_headers(url, max_bytes, timeout_ms, &[])
+}
+
+pub fn get_with_headers(
+    url: &str,
+    max_bytes: usize,
+    timeout_ms: u32,
+    headers: &[(&str, &str)],
+) -> Result<Vec<u8>, String> {
     let parts = split_url(url)?;
     let agent = HSTRING::from(format!("Mirage/{}", env!("CARGO_PKG_VERSION")));
     let timeout = timeout_ms.max(1).min(i32::MAX as u32) as i32;
@@ -96,6 +105,31 @@ pub fn get(url: &str, max_bytes: usize, timeout_ms: u32) -> Result<Vec<u8>, Stri
             Some(&redirect_policy),
         )
         .map_err(|e| handle_error("WinHttpSetOption", e))?;
+        if !headers.is_empty() {
+            let mut request_headers = String::new();
+            for (name, value) in headers {
+                if name.is_empty()
+                    || name
+                        .bytes()
+                        .any(|byte| byte <= 0x20 || byte == b':' || byte == 0x7f)
+                    || value.contains('\r')
+                    || value.contains('\n')
+                {
+                    return Err("invalid HTTP request header".into());
+                }
+                request_headers.push_str(name);
+                request_headers.push_str(": ");
+                request_headers.push_str(value);
+                request_headers.push_str("\r\n");
+            }
+            let request_headers = HSTRING::from(request_headers);
+            WinHttpAddRequestHeaders(
+                request.0,
+                &request_headers,
+                WINHTTP_ADDREQ_FLAG_ADD,
+            )
+            .map_err(|e| handle_error("WinHttpAddRequestHeaders", e))?;
+        }
         WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(|e| handle_error("WinHttpSendRequest", e))?;
         WinHttpReceiveResponse(request.0, ptr::null_mut()).map_err(|e| handle_error("WinHttpReceiveResponse", e))?;
 

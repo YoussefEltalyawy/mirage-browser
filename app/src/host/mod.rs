@@ -6,6 +6,7 @@
 //! directly: they `defer` a job that runs from the message loop with exclusive access.
 
 pub mod downloads_host;
+pub mod app_update;
 pub mod recover;
 pub mod errorpage;
 pub mod input;
@@ -322,6 +323,7 @@ pub struct Host {
     pub pdf_fetch_seq: u64,
     pub state: State,
     pub writer: Writer,
+    pub app_update: crate::update::RuntimeState,
     history: crate::history::History,
     history_last_visit: HashMap<TabId, (String, String, u64)>,
     history_typed: HashSet<TabId>,
@@ -418,6 +420,7 @@ impl Host {
                 pdf_fetch_seq: 0,
                 state,
                 writer,
+                app_update: crate::update::RuntimeState::load(),
                 history: crate::history::History::start(crate::session::data_dir().join("history.sqlite")),
                 history_last_visit: HashMap::new(),
                 history_typed: HashSet::new(),
@@ -439,6 +442,7 @@ impl Host {
                 sweep,
             };
             host.schedule_extension_updates();
+            host.schedule_app_update_check(2 * 60 * 1000);
             host.apply_theme();
             Ok(host)
         }

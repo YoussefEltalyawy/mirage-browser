@@ -145,10 +145,12 @@ impl Host {
                 self.emit_state();
                 self.emit_window(w);
                 self.emit_extensions();
+                self.emit_app_update_to(w);
                 self.emit_passwords();
                 self.emit_screenshot_info();
                 self.emit_agents();
                 self.emit_downloads();
+                self.schedule_update_cleanup();
                 self.replay_page_prompts(w);
                 // Restore the visible tab(s) only after the chrome has painted; activating
                 // the active tab recreates a split's partner through the reducer diff.
@@ -206,6 +208,7 @@ impl Host {
                 }
             }
             Some("extension") => self.on_extension_message(w, &msg),
+            Some("appUpdate") => self.on_app_update_message(&msg),
             Some("agentPromptResult") => {
                 if let (Some(id), Some(allow)) = (msg["id"].as_u64(), msg["allow"].as_bool()) {
                     crate::agent::approval_result(self, id, allow);

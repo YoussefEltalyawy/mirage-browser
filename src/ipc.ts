@@ -185,6 +185,17 @@ export interface ExtensionUpdateState {
   lastUpdateCheck: number | null;
 }
 
+export type AppUpdateStatus = "idle" | "notInstalled" | "unconfigured" | "checking" | "upToDate" | "ready" | "error";
+export interface AppUpdateState {
+  status: AppUpdateStatus;
+  version: string;
+  staged: string | null;
+  error: string | null;
+  checkedAt: number | null;
+  installed: boolean;
+  configured: boolean;
+}
+
 export type Action =
   | { type: "newTab"; url?: string | null }
   | { type: "navigate"; input: string }
@@ -277,6 +288,8 @@ export interface HostMessages {
     updateError?: string | null;
     lastUpdateCheck?: number | null;
   };
+  appUpdate: AppUpdateState;
+  appUpdateNotice: { version: string };
   install: { phase: "loading" | "confirm" | "installing" | "done" | "error" | "cancelled"; id?: string; name?: string; icon?: string | null; permissions?: string[]; update?: boolean; error?: string };
   popup: { rect: [number, number, number, number] | null };
   passwords: { vault: PasswordVaultState; profile?: string; profileName?: string };
@@ -347,6 +360,7 @@ export const act = (action: Action) => send({ kind: "action", action });
 export const actTyped = (action: Action) => send({ kind: "action", action, typed: true });
 export const windowOp = (op: "minimize" | "toggleMaximize" | "close") => send({ kind: "window", op });
 export const extensionOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "extension", op, ...extra });
+export const appUpdateOp = (op: "check" | "restart") => send({ kind: "appUpdate", op });
 export const passwordOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "password", op, ...extra });
 export const screenshotOp = (op: "pickDir" | "openDir") => send({ kind: "screenshot", op });
 export const agentSettingsOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "agentSettings", op, ...extra });

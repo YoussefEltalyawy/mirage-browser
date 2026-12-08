@@ -6,6 +6,7 @@ import {
   on,
   send,
   type AutofillState,
+  type AppUpdateState,
   type Extension,
   type ExtensionUpdateState,
   type PasswordVaultState,
@@ -53,6 +54,16 @@ export const [extensionUpdate, setExtensionUpdate] = createSignal<ExtensionUpdat
   updateError: null,
   lastUpdateCheck: null,
 });
+export const [appUpdate, setAppUpdate] = createSignal<AppUpdateState>({
+  status: "idle",
+  version: "",
+  staged: null,
+  error: null,
+  checkedAt: null,
+  installed: false,
+  configured: false,
+});
+let appUpdateNoticeVersion = "";
 export const [vault, setVault] = createSignal<PasswordVaultState>({ items: [], neverSave: [] });
 export const [vaultProfileName, setVaultProfileName] = createSignal<string>("Personal");
 export const [autofill, setAutofill] = createSignal<AutofillState | null>(null);
@@ -213,6 +224,12 @@ export function initStore() {
       updateError: m.updateError ?? null,
       lastUpdateCheck: m.lastUpdateCheck ?? null,
     });
+  });
+  on("appUpdate", (m) => setAppUpdate(m));
+  on("appUpdateNotice", (m) => {
+    if (!m.version || appUpdateNoticeVersion === m.version) return;
+    appUpdateNoticeVersion = m.version;
+    showToast(`Mirage ${m.version} is ready — Restart to update`, 6000);
   });
   on("passwords", (m) => {
     setVault(m.vault);

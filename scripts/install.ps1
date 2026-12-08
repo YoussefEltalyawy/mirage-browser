@@ -3,14 +3,18 @@
 #   - Start Menu + Desktop shortcuts
 #   - "Apps & features" entry with an uninstaller
 #   - registered as a web browser (pick it under Settings > Apps > Default apps)
-# Usage: powershell -ExecutionPolicy Bypass -File scripts/install.ps1 [-Exe target\release\mirage.exe]
-param([string]$Exe = "target\release\mirage.exe")
+# Usage: powershell -ExecutionPolicy Bypass -File scripts/install.ps1 [-Exe target\release\mirage.exe] [-TestOnly]
+param([string]$Exe = "target\release\mirage.exe", [switch]$TestOnly)
 $ErrorActionPreference = "Stop"
 
 $src = Resolve-Path $Exe
+$repoRoot = Split-Path $PSScriptRoot -Parent
+$cargoToml = Get-Content -Raw (Join-Path $repoRoot "app\Cargo.toml")
+$versionMatch = [regex]::Match($cargoToml, '(?m)^\s*version\s*=\s*"([^"]+)"')
+if (-not $versionMatch.Success) { throw "Could not read Mirage's version from app/Cargo.toml." }
+$version = $versionMatch.Groups[1].Value
 $dir = Join-Path $env:LOCALAPPDATA "Programs\Mirage"
 $dest = Join-Path $dir "Mirage.exe"
-$version = "0.10.0"
 
 Add-Type @"
 using System; using System.Runtime.InteropServices;
@@ -36,41 +40,48 @@ if (Test-Path $agentSrc) {
     $s = Join-Path $agentSrc $sub
     if (Test-Path $s) { Copy-Item $s (Join-Path $agentDst $sub) -Recurse -Force }
   }
-  # Agent CLI on the user PATH (idempotent).
-  $agentPath = $agentDst
-  $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-  $entries = @($userPath -split ';' | Where-Object { $_ -ne '' })
-  if ($entries -notcontains $agentPath) {
-    [Environment]::SetEnvironmentVariable("Path", (($entries + $agentPath) -join ';'), "User")
-    # Broadcast WM_SETTINGCHANGE so new shells pick up the PATH.
-    Add-Type @"
+  if (-not $TestOnly) {
+    # Agent CLI on the user PATH (idempotent).
+    $agentPath = $agentDst
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    $entries = @($userPath -split ';' | Where-Object { $_ -ne '' })
+    if ($entries -notcontains $agentPath) {
+      [Environment]::SetEnvironmentVariable("Path", (($entries + $agentPath) -join ';'), "User")
+      # Broadcast WM_SETTINGCHANGE so new shells pick up the PATH.
+      Add-Type @"
 using System; using System.Runtime.InteropServices;
 public static class EnvNotify {
   [DllImport("user32.dll", SetLastError=true, CharSet=CharSet.Auto)]
   public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam, uint flags, uint timeout, out UIntPtr result);
 }
 "@
-    $r = [UIntPtr]::Zero
-    [void][EnvNotify]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, "Environment", 2, 5000, [ref]$r)
-  }
-  # Entry skill for agent hosts (~/.agents always; ~/.claude when present).
-  $skillSrc = Join-Path $agentSrc "skill\mirage-browser\SKILL.md"
-  if (Test-Path $skillSrc) {
-    $skillRoots = @((Join-Path $env:USERPROFILE ".agents\skills"))
-    if (Test-Path (Join-Path $env:USERPROFILE ".claude")) {
-      $skillRoots += (Join-Path $env:USERPROFILE ".claude\skills")
+      $r = [UIntPtr]::Zero
+      [void][EnvNotify]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, "Environment", 2, 5000, [ref]$r)
     }
-    foreach ($root in $skillRoots) {
-      $dst = Join-Path $root "mirage-browser"
-      $managed = Join-Path $dst ".mirage-managed"
-      $existing = Join-Path $dst "SKILL.md"
-      if (-not (Test-Path $existing) -or (Test-Path $managed)) {
-        New-Item -ItemType Directory -Force -Path $dst | Out-Null
-        Copy-Item $skillSrc $existing -Force
-        Set-Content -Path $managed -Value "installed by Mirage $version" -Encoding ASCII
+    # Entry skill for agent hosts (~/.agents always; ~/.claude when present).
+    $skillSrc = Join-Path $agentSrc "skill\mirage-browser\SKILL.md"
+    if (Test-Path $skillSrc) {
+      $skillRoots = @((Join-Path $env:USERPROFILE ".agents\skills"))
+      if (Test-Path (Join-Path $env:USERPROFILE ".claude")) {
+        $skillRoots += (Join-Path $env:USERPROFILE ".claude\skills")
+      }
+      foreach ($root in $skillRoots) {
+        $dst = Join-Path $root "mirage-browser"
+        $managed = Join-Path $dst ".mirage-managed"
+        $existing = Join-Path $dst "SKILL.md"
+        if (-not (Test-Path $existing) -or (Test-Path $managed)) {
+          New-Item -ItemType Directory -Force -Path $dst | Out-Null
+          Copy-Item $skillSrc $existing -Force
+          Set-Content -Path $managed -Value "installed by Mirage $version" -Encoding ASCII
+        }
       }
     }
   }
+}
+
+if ($TestOnly) {
+  Write-Output "Installed Mirage $version to $dest (test-only; user integrations unchanged)"
+  return
 }
 
 # Shortcuts

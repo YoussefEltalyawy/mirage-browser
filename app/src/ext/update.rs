@@ -40,7 +40,7 @@ pub(super) struct UpdateApp {
     pub codebase: Option<String>,
 }
 
-pub(super) fn version_newer(new: &str, old: &str) -> bool {
+pub(crate) fn version_newer(new: &str, old: &str) -> bool {
     version_parts(new).zip(version_parts(old)).is_some_and(|(new, old)| new > old)
 }
 

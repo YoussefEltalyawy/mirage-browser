@@ -2,6 +2,7 @@
 
 mod agent;
 mod agents;
+mod update;
 mod downloads;
 mod ext;
 mod host;
@@ -20,6 +21,7 @@ use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+use std::path::PathBuf;
 
 pub fn fatal(msg: &str) {
     unsafe {
@@ -37,6 +39,8 @@ pub struct LaunchOpts {
     pub profile: Option<String>,
     pub hue: Option<u16>,
     pub space_name: Option<String>,
+    pub apply_update: Option<PathBuf>,
+    pub wait_pid: Option<u32>,
     pub urls: Vec<String>,
 }
 
@@ -77,6 +81,8 @@ pub fn parse_args(args: &[String]) -> LaunchOpts {
                 }
             }
             "--space-name" => opts.space_name = take(&mut i),
+            "--apply-update" => opts.apply_update = take(&mut i).map(PathBuf::from),
+            "--wait-pid" => opts.wait_pid = take(&mut i).and_then(|v| v.parse().ok()),
             _ => {
                 if !a.starts_with("--") {
                     opts.urls.push(a.clone());
@@ -188,6 +194,33 @@ mod tests {
     }
 
     #[test]
+    fn parses_update_apply_arguments() {
+        let o = parse_args(&args(&[
+            "--apply-update",
+            r"C:\Users\Tester\AppData\Local\Programs\Mirage",
+            "--wait-pid",
+            "1234",
+        ]));
+        assert_eq!(
+            o.apply_update.as_deref(),
+            Some(std::path::Path::new(
+                r"C:\Users\Tester\AppData\Local\Programs\Mirage"
+            ))
+        );
+        assert_eq!(o.wait_pid, Some(1234));
+    }
+
+    #[test]
+    fn parses_equals_update_apply_arguments() {
+        let o = parse_args(&args(&[
+            "--apply-update=C:\\Mirage",
+            "--wait-pid=1234",
+        ]));
+        assert_eq!(o.apply_update.as_deref(), Some(std::path::Path::new(r"C:\Mirage")));
+        assert_eq!(o.wait_pid, Some(1234));
+    }
+
+    #[test]
     fn forwarded_new_window_payload_starts_with_token() {
         let opts = LaunchOpts { new_window: true, urls: vec!["https://example.test".into()], ..Default::default() };
         assert_eq!(
@@ -212,6 +245,16 @@ fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let opts = opts();
+        if let Some(install_dir) = opts.apply_update.as_deref() {
+            let Some(wait_pid) = opts.wait_pid else {
+                return fatal("Invalid update apply arguments.");
+            };
+            if let Err(error) = update::apply_from_staged(install_dir, wait_pid) {
+                update::record_error(&error);
+                fatal(&error);
+            }
+            return;
+        }
         let kind = instance_kind(&opts);
         if matches!(kind, Instance::Forward) {
             return;
