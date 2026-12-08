@@ -21,6 +21,7 @@ pub type Sink = Sender<String>;
 #[derive(Default)]
 pub struct AgentState {
     pub conns: HashMap<u64, Conn>,
+    pub child_targets: HashMap<(TabId, String), cdp::Iframe>,
     /// Last request time for each task space.
     pub last_activity: HashMap<SpaceId, u64>,
     /// Personal-profile approval prompts: id -> pending request.
@@ -310,6 +311,9 @@ fn sink_of(h: &Host, conn: u64) -> Sink {
 
 /// Whether this request needs the personal-profile prompt.
 fn needs_approval(h: &Host, conn: u64, op: &str, task: Option<SpaceId>, args: &[Value]) -> bool {
+    if auto_approve_enabled() {
+        return false;
+    }
     match op {
         "createTaskSpace" => {
             let pid = args.get(1).and_then(|v| v.as_str()).unwrap_or("");
@@ -329,6 +333,17 @@ fn needs_approval(h: &Host, conn: u64, op: &str, task: Option<SpaceId>, args: &[
         }
         _ => false,
     }
+}
+
+fn auto_approve(debug: bool, value: Option<&str>) -> bool {
+    debug && value == Some("1")
+}
+
+fn auto_approve_enabled() -> bool {
+    auto_approve(
+        cfg!(debug_assertions),
+        std::env::var("MIRAGE_AGENT_AUTO_APPROVE").ok().as_deref(),
+    )
 }
 
 fn resolves_to_personal(_h: &Host, _conn: u64, profile_id: &str) -> bool {
@@ -644,6 +659,14 @@ impl Host {
 mod tests {
     use super::*;
     use crate::state::{AgentSpace, State};
+
+    #[test]
+    fn auto_approval_requires_debug_build_and_exact_one() {
+        assert!(auto_approve(true, Some("1")));
+        assert!(!auto_approve(false, Some("1")));
+        assert!(!auto_approve(true, Some("true")));
+        assert!(!auto_approve(true, None));
+    }
 
     #[test]
     fn idle_release_waits_for_first_sight_and_live_connections() {

@@ -166,6 +166,7 @@ async function main() {
         ...process.env,
         MIRAGE_DATA: dataDir,
         MIRAGE_UI: "embedded",
+        MIRAGE_AGENT_AUTO_APPROVE: "1",
       },
       stdio: ["ignore", logFd, logFd],
       // A hidden window stops WebView2 rendering, so input and screenshots never complete.

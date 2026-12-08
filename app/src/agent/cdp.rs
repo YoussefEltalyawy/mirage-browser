@@ -36,6 +36,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "Page.interstitialHidden",
     "Runtime.consoleAPICalled",
     "Runtime.exceptionThrown",
+    "Console.messageAdded",
     "Runtime.executionContextCreated",
     "Runtime.executionContextDestroyed",
     "Runtime.executionContextsCleared",
@@ -85,6 +86,8 @@ pub struct CdpState {
     pub seq: u64,
     /// SDK sessionId -> binding.
     pub sessions: HashMap<String, Binding>,
+    /// Whether console events are hidden for each SDK session.
+    pub hide_console: HashMap<String, bool>,
     /// OOPIF targetId -> recorded auto-attached iframe target.
     pub iframes: HashMap<String, Iframe>,
     /// Target.setDiscoverTargets was sent: emit lifecycle events for space tabs.
@@ -127,13 +130,24 @@ pub fn wv2_send(
     let child = child.map(str::to_owned);
     let method = method.to_owned();
     let params = if params.is_empty() { "{}".to_owned() } else { params.to_owned() };
+    let callback_method = method.clone();
     type Done = Box<dyn FnOnce(std::result::Result<String, String>)>;
     let done = std::rc::Rc::new(std::cell::RefCell::new(Some(Box::new(done) as Done)));
     let handler_for = |slot: &std::rc::Rc<std::cell::RefCell<Option<Done>>>| {
         let slot = slot.clone();
+        let method = callback_method.clone();
         CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
             move |hr: windows_core::Result<()>, json: String| -> windows_core::Result<()> {
-                let out = hr.map(|_| json).map_err(|e| e.to_string());
+                let has_hresult_error = hr.is_err();
+                let protocol_error = method == "Runtime.evaluate"
+                    && serde_json::from_str::<Value>(&json)
+                        .ok()
+                        .is_some_and(|value| value.get("error").is_some());
+                let out = if has_hresult_error && protocol_error {
+                    Ok(json)
+                } else {
+                    hr.map(|_| json).map_err(|e| e.to_string())
+                };
                 if let Some(f) = slot.borrow_mut().take() {
                     defer(move |_| f(out));
                 }
@@ -309,6 +323,25 @@ pub fn handle(h: &mut Host, conn: u64, task: Option<SpaceId>, msg: &str) {
     let params = m["params"].clone();
     let session = m["sessionId"].as_str().map(str::to_owned);
 
+    if let Some(result) = ego_automated_response(&method) {
+        let Some(sid) = session.clone() else {
+            respond_err(h, conn, id, None, "egoAutomated method requires a sessionId");
+            return;
+        };
+        let binding = h.agent.conns.get(&conn).and_then(|c| c.cdp.sessions.get(&sid));
+        if !binding.is_some_and(|binding| binding.space(h) == Some(space)) {
+            respond_err(h, conn, id, Some(sid), "Session with given id not found");
+            return;
+        }
+        if method != "egoAutomated.ping" {
+            if let Some(c) = h.agent.conns.get_mut(&conn) {
+                c.cdp.hide_console.insert(sid.clone(), method == "egoAutomated.enable");
+            }
+        }
+        respond(h, conn, id, Some(sid), result);
+        return;
+    }
+
     match method.as_str() {
         "Browser.getVersion" => respond(h, conn, id, session, json!({
             "protocolVersion": "1.3",
@@ -392,7 +425,7 @@ pub fn handle(h: &mut Host, conn: u64, task: Option<SpaceId>, msg: &str) {
                 }
                 infos.push(t);
             }
-            for f in h.agent.conns.get(&conn).map(|c| c.cdp.iframes.values().cloned().collect::<Vec<_>>()).unwrap_or_default() {
+            for f in h.agent.child_targets.values().cloned().collect::<Vec<_>>() {
                 if h.state.tab(f.tab).is_some_and(|t| t.space == space && !t.essential) {
                     infos.push(f.target.clone());
                 }
@@ -416,6 +449,7 @@ pub fn handle(h: &mut Host, conn: u64, task: Option<SpaceId>, msg: &str) {
             let sid = params["sessionId"].as_str().unwrap_or("").to_owned();
             if let Some(c) = h.agent.conns.get_mut(&conn) {
                 c.cdp.sessions.remove(&sid);
+                c.cdp.hide_console.remove(&sid);
             }
             respond(h, conn, id, session, json!({}));
         }
@@ -541,6 +575,14 @@ pub fn handle(h: &mut Host, conn: u64, task: Option<SpaceId>, msg: &str) {
     }
 }
 
+fn ego_automated_response(method: &str) -> Option<Value> {
+    match method {
+        "egoAutomated.ping" => Some(json!({"result": "pong"})),
+        "egoAutomated.enable" | "egoAutomated.disable" => Some(json!({})),
+        _ => None,
+    }
+}
+
 // ---------- helpers ----------
 
 fn space_ok(h: &Host, space: SpaceId) -> bool {
@@ -569,6 +611,10 @@ fn tab_for_target(h: &Host, conn: u64, space: SpaceId, tid: &str) -> Option<TabI
     }
     // Iframe target -> its tab.
     h.agent.conns.get(&conn).and_then(|c| c.cdp.iframes.get(tid)).map(|f| f.tab)
+        .or_else(|| h.agent.child_targets.iter().find_map(|((target_tab, target_id), f)| {
+            (target_id == tid && h.state.tab(*target_tab).is_some_and(|t| t.space == space && !t.essential))
+                .then_some(f.tab)
+        }))
 }
 
 fn find_target(h: &Host, conn: u64, space: SpaceId, tid: &str) -> Option<Value> {
@@ -586,18 +632,30 @@ fn find_target(h: &Host, conn: u64, space: SpaceId, tid: &str) -> Option<Value> 
             }));
         }
     }
-    h.agent.conns.get(&conn).and_then(|c| c.cdp.iframes.get(tid)).map(|f| {
-        let mut t = f.target.clone();
-        t["attached"] = json!(true);
-        t
-    })
+    h.agent.conns.get(&conn).and_then(|c| c.cdp.iframes.get(tid)).cloned()
+        .or_else(|| h.agent.child_targets.iter().find_map(|((target_tab, target_id), f)| {
+            (target_id == tid && h.state.tab(*target_tab).is_some_and(|t| t.space == space && !t.essential))
+                .then(|| f.clone())
+        }))
+        .map(|f| {
+            let mut t = f.target;
+            t["attached"] = json!(true);
+            t
+        })
 }
 
 fn attach(h: &mut Host, conn: u64, space: SpaceId, tid: &str, _flatten: bool, id: Value, session: Option<String>) {
     // Iframe target already auto-attached: return its real child session id.
-    if let Some(f) = h.agent.conns.get(&conn).and_then(|c| c.cdp.iframes.get(tid).cloned()) {
+    let child = h.agent.conns.get(&conn).and_then(|c| c.cdp.iframes.get(tid).cloned())
+        .or_else(|| h.agent.child_targets.iter().find_map(|((target_tab, target_id), f)| {
+            (target_id == tid && h.state.tab(*target_tab).is_some_and(|t| t.space == space && !t.essential))
+                .then(|| f.clone())
+        }));
+    if let Some(f) = child {
         if let Some(c) = h.agent.conns.get_mut(&conn) {
+            c.cdp.iframes.insert(tid.to_owned(), f.clone());
             c.cdp.sessions.insert(f.session.clone(), Binding::Child { tab: f.tab, session: f.session.clone() });
+            c.cdp.hide_console.entry(f.session.clone()).or_insert(true);
         }
         respond(h, conn, id, session, json!({"sessionId": f.session}));
         return;
@@ -639,6 +697,7 @@ fn attach_page(h: &mut Host, conn: u64, tab: TabId, id: Value, session: Option<S
         let c = match h.agent.conns.get_mut(&conn) { Some(c) => c, None => return };
         let sid = c.cdp.next_sid();
         c.cdp.sessions.insert(sid.clone(), Binding::Page(tab));
+        c.cdp.hide_console.insert(sid.clone(), true);
         sid
     };
     crate::agent::cdp::ensure_events(h, tab);
@@ -742,7 +801,6 @@ pub fn event(h: &mut Host, tab: TabId, name: &str, params: &str, wv2_sid: String
     // The child session id of an auto-attach event lives in params.sessionId;
     // wv2_sid (EventArgs2::SessionId) tags events delivered on a child session.
     let child_sid = params_v["sessionId"].as_str().map(str::to_owned).filter(|s| !s.is_empty());
-
     if name == "Target.attachedToTarget" {
         if let Some(ti) = params_v["targetInfo"].clone().as_object().cloned() {
             let ti = Value::Object(ti);
@@ -753,12 +811,34 @@ pub fn event(h: &mut Host, tab: TabId, name: &str, params: &str, wv2_sid: String
             // the child session id, which must route via ForSession.
             if ty != "page" && ty != "browser" && !ty.is_empty() {
                 if let (Some(tid), Some(child)) = (tid, child_sid.clone()) {
+                    let frame = Iframe { tab, session: child.clone(), target: ti.clone() };
+                    h.agent.child_targets.insert((tab, tid.clone()), frame.clone());
                     for c in h.agent.conns.values_mut() {
                         if c.task == Some(space) {
-                            c.cdp.iframes.insert(tid.clone(), Iframe { tab, session: child.clone(), target: ti.clone() });
+                            c.cdp.iframes.insert(tid.clone(), frame.clone());
                             // Auto-attached children are drivable immediately:
                             // commands with this session id route to the child session.
                             c.cdp.sessions.insert(child.clone(), Binding::Child { tab, session: child.clone() });
+                            c.cdp.hide_console.entry(child.clone()).or_insert(true);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if name == "Target.targetInfoChanged" {
+        if let Some(ti) = params_v["targetInfo"].as_object().cloned() {
+            let target = Value::Object(ti);
+            if let Some(tid) = target["targetId"].as_str() {
+                if let Some(frame) = h.agent.child_targets.get_mut(&(tab, tid.to_owned())) {
+                    frame.target = target.clone();
+                }
+                for c in h.agent.conns.values_mut() {
+                    if c.task == Some(space) {
+                        if let Some(frame) = c.cdp.iframes.get_mut(tid) {
+                            if frame.tab == tab {
+                                frame.target = target.clone();
+                            }
                         }
                     }
                 }
@@ -769,6 +849,11 @@ pub fn event(h: &mut Host, tab: TabId, name: &str, params: &str, wv2_sid: String
         let gone_sid = child_sid.clone().or_else(|| params_v["sessionId"].as_str().map(str::to_owned));
         let gone_tid = params_v["targetId"].as_str().map(str::to_owned)
             .or_else(|| params_v["targetInfo"]["targetId"].as_str().map(str::to_owned));
+        h.agent.child_targets.retain(|(target_tab, target_id), frame| {
+            *target_tab != tab
+                || (gone_tid.as_deref() != Some(target_id.as_str())
+                    && gone_sid.as_deref() != Some(frame.session.as_str()))
+        });
         for c in h.agent.conns.values_mut() {
             if c.task != Some(space) { continue; }
             let dead: Vec<String> = c.cdp.iframes.iter()
@@ -784,12 +869,24 @@ pub fn event(h: &mut Host, tab: TabId, name: &str, params: &str, wv2_sid: String
                         || matches!(b, Binding::Child { tab: tb, session } if *tb == tab && Some(session) == gone_sid.as_ref())
                 })
                 .map(|(s, _)| s.clone()).collect();
-            for s in dead_sessions { c.cdp.sessions.remove(&s); }
+            for s in dead_sessions {
+                c.cdp.sessions.remove(&s);
+                c.cdp.hide_console.remove(&s);
+            }
         }
     }
     // Forward to interested conns.
     let conns = interested(h, tab, space, name, &wv2_sid);
     for (conn, sid) in conns {
+        if matches!(name, "Runtime.consoleAPICalled" | "Console.messageAdded")
+            && h.agent.conns
+                .get(&conn)
+                .and_then(|c| c.cdp.hide_console.get(&sid))
+                .copied()
+                .unwrap_or(true)
+        {
+            continue;
+        }
         // attach/detach are session-scoped in flatten mode: tag them with the
         // conn's page session for this tab so the SDK can attribute the child.
         let sid = if sid.is_empty() && (name == "Target.attachedToTarget" || name == "Target.detachedFromTarget") {
@@ -1090,5 +1187,18 @@ fn download_progress(h: &mut Host, tab: TabId, guid: &str, op: &ICoreWebView2Dow
         if state != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
             h.agent.downloads.remove(guid);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ego_automated_methods_have_expected_responses() {
+        assert_eq!(ego_automated_response("egoAutomated.ping"), Some(json!({"result": "pong"})));
+        assert_eq!(ego_automated_response("egoAutomated.enable"), Some(json!({})));
+        assert_eq!(ego_automated_response("egoAutomated.disable"), Some(json!({})));
+        assert_eq!(ego_automated_response("egoAutomated.unknown"), None);
     }
 }

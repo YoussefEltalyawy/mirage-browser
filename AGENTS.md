@@ -81,8 +81,10 @@ repo under `docs/`.
 - Restart releases agent ownership because pipe connections do not survive it.
   Agent Spaces without a live connection are released after 10 minutes; the
   delegated-to-user limit is 60 minutes. Debug builds accept
-  `MIRAGE_AGENT_IDLE_MS` to shorten the ordinary limit. Finished agent-profile
-  Spaces appear under Past agent tasks and are pruned after 7 days.
+  `MIRAGE_AGENT_IDLE_MS` to shorten the ordinary limit and
+  `MIRAGE_AGENT_AUTO_APPROVE=1` to bypass Personal-profile approval prompts.
+  Release builds ignore auto-approval. Finished agent-profile Spaces appear
+  under Past agent tasks and are pruned after 7 days.
 - **CDP/Target emulation (`agent/cdp.rs`):** per-webview flat CDP scoped to the
   selected Space. Page targets = space tabs with REAL WebView2 devtools
   targetIds (`Target.getTargetInfo`, fallback `Page.getFrameTree` frame id).
@@ -141,9 +143,12 @@ repo under `docs/`.
   `skill/` holds `preface.md` + the entry `mirage-browser/SKILL.md`;
   everything resolves relative to the CLI location (repo and
   `%LOCALAPPDATA%\Programs\Mirage\agent` install layouts).
-- **Known limitations:** PDF links open WV2's built-in viewer instead of
-  downloading; some CDP methods WV2 rejects outright (`0x80070057`:
-  automation hooks, load-state extras); hit-target JSON key order is
+- **PDF behavior:** agent Spaces and profiles keep PDF URLs in WV2's native
+  viewer; normal user Spaces use Mirage's PDF editor.
+- **Known limitations:** WV2's native PDF embed exposes no `cr-icon-button#save`
+  through page DOM/CDP, so agent automation cannot trigger its viewer download;
+  some CDP methods WV2 rejects outright (`0x80070057`: automation hooks,
+  load-state extras); hit-target JSON key order is
   WV2-side; concurrent cross-Space page sessions can lose events (session
   churn edge); snapshot text misses some label roles.
 - **Wheel input:** baseline QA confirmed CDP `Input.dispatchMouseEvent`
