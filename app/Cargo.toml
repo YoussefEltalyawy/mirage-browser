@@ -11,6 +11,7 @@ base64 = "0.22"
 sha2 = "0.11.1"
 url = "2.5"
 zip = { version = "9.5.0", default-features = false, features = ["deflate"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
 webview2-com = "0.39.1"
 windows-core = "0.62.2"
 

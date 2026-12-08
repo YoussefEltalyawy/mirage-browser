@@ -51,6 +51,9 @@ Fast, minimal, Arc-inspired browser for Windows. A native Rust host (Win32 + Dir
 - Pages never receive saved passwords proactively: `autofill.js` only reports input rects and form submissions (verified by `args.Source()`), Mirage's chrome UI (`mirage.ui`) renders the floating Autofill Popover and Save/Update prompt, and `ExecuteScript` fills only on user click after re-verifying the live tab URL (`https:` credentials never fill `http:`).
 - Two-step logins use per-tab identifier memory for up to 10 minutes on the same scheme and same host or parent/child hosts; WebView2 general autofill and the `::-ms-reveal`/`::-ms-clear` controls are disabled.
 
+## Browsing history (`app/src/history.rs`)
+- SQLite history is owned by a worker thread at `<data>/history.sqlite`, scoped to the active profile; agent profiles and agent Spaces are excluded.
+- `mirage://history` lists, searches, and deletes visits. Omnibox suggestions are profile-scoped; search-engine suggestions can be disabled in General settings.
 
 ## AI agents (`app/src/agent/`, `agent/`, `app/src/agents.rs`)
 

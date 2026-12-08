@@ -1,5 +1,5 @@
-import { createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
-import { act, on, passwordOp, type Action, type Tab } from "../ipc";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
+import { act, actTyped, historyOp, nextHistoryRequestId, on, passwordOp, type Action, type HistoryHit, type Tab } from "../ipc";
 import { activeTab, commandOpen, currentProfileKey, currentSpace, dark, openSettings, setCommandOpen, setOverviewOpen, setSettingsOpen, state } from "../store";
 import { IconGlobe, IconPlus, IconSearch } from "./icons";
 
@@ -7,15 +7,15 @@ interface Item {
   key: string;
   title: string;
   subtitle?: string;
-  kind: "open" | "tab" | "closed" | "command";
+  kind: "open" | "tab" | "closed" | "command" | "history";
   icon?: JSX.Element;
   run: () => void;
 }
 
-const run = (a: Action) => () => {
+const run = (a: Action, typed = false) => () => {
   setCommandOpen(false);
   if (a.type === "activate" || a.type === "newTab" || a.type === "reopenClosed") setSettingsOpen(false);
-  act(a);
+  (typed ? actTyped : act)(a);
 };
 
 const looksLikeUrl = (q: string) =>
@@ -73,6 +73,7 @@ function commands(): Item[] {
     { key: "agents", title: "AI Agents", subtitle: "mirage://agents", kind: "command" as const, run: () => { setCommandOpen(false); openSettings("agents"); } },
     { key: "ov", title: "Spaces overview", subtitle: "Ctrl+Shift+O", kind: "command" as const, run: () => { setCommandOpen(false); setOverviewOpen(true); } },
     { key: "downloads", title: "Downloads", subtitle: "mirage://downloads · Ctrl+J", kind: "command" as const, run: () => { setCommandOpen(false); act({ type: "downloadsPage" }); } },
+    { key: "history", title: "History", subtitle: "mirage://history · Ctrl+H", kind: "command" as const, run: () => { setCommandOpen(false); act({ type: "openInternal", url: "mirage://history" }); } },
     { key: "genpw", title: "Suggest Strong Password", subtitle: "Fill & save", kind: "command" as const, run: () => { setCommandOpen(false); passwordOp("fillGenerated"); } },
     { key: "settings", title: "Settings", subtitle: "Ctrl+,", kind: "command" as const, run: () => { setCommandOpen(false); openSettings("appearance"); } },
     c("splitview", "Split View", { type: "splitView" }, "Ctrl+\\"),
@@ -94,6 +95,31 @@ export default function CommandBar() {
   const [query, setQuery] = createSignal("");
   const [sel, setSel] = createSignal(0);
   const [closing, setClosing] = createSignal(false);
+  const [historyHits, setHistoryHits] = createSignal<HistoryHit[]>([]);
+  let historyReqId = 0;
+
+  createEffect(() => {
+    const q = query().trim();
+    if (!commandOpen() || !q) {
+      historyReqId = 0;
+      setHistoryHits([]);
+      return;
+    }
+    historyReqId = 0;
+    setHistoryHits([]);
+    const timer = window.setTimeout(() => {
+      historyReqId = nextHistoryRequestId();
+      historyOp("suggest", { q, reqId: historyReqId });
+    }, 150);
+    onCleanup(() => window.clearTimeout(timer));
+  });
+
+  onCleanup(
+    on("suggest", (message) => {
+      if (message.reqId !== historyReqId || !message.history) return;
+      setHistoryHits(message.history);
+    }),
+  );
 
   onCleanup(
     on("ui-action", (m) => {
@@ -140,7 +166,7 @@ export default function CommandBar() {
       title: looksLikeUrl(q) ? q : `Search for “${q}”`,
       subtitle: looksLikeUrl(q) ? "Open in new tab" : "Google",
       icon: looksLikeUrl(q) ? <IconGlobe /> : <IconSearch />,
-      run: run({ type: "newTab", url: q }),
+      run: run({ type: "newTab", url: q }, true),
     };
     const ranked: [number, Item][] = [];
     for (const t of tabs) {
@@ -160,9 +186,23 @@ export default function CommandBar() {
       if (s > 0) ranked.push([s, { key: `c${i}`, kind: "closed", title: c.title || host(c.url), subtitle: "Recently closed", icon: <IconGlobe />, run: i === 0 ? run({ type: "reopenClosed" }) : run({ type: "newTab", url: c.url }) }]);
     });
     ranked.sort((a, b) => b[0] - a[0]);
-    const top = ranked.slice(0, 7).map(([, it]) => it);
+    const tabsRanked = ranked.filter(([, item]) => item.kind === "tab");
+    const otherRanked = ranked.filter(([, item]) => item.kind !== "tab");
+    const history = historyHits().slice(0, 4).map((hit, i): Item => ({
+      key: `h${i}:${hit.url}`,
+      kind: "history",
+      title: hit.title || host(hit.url),
+      subtitle: host(hit.url),
+      icon: <IconGlobe />,
+      run: () => {
+        setCommandOpen(false);
+        historyOp("open", { url: hit.url, newTab: true });
+      },
+    }));
+    const top = [...tabsRanked.map(([, item]) => item), ...history, ...otherRanked.map(([, item]) => item)].slice(0, 7);
     // A strong prefix match on a tab or command beats "search the web" for Enter.
-    if (q.length >= 2 && ranked[0]?.[0] >= 100 && !looksLikeUrl(q)) return [top[0], open, ...top.slice(1)];
+    const strong = ranked.find(([rank, item]) => rank >= 100 && (item.kind === "tab" || item.kind === "command"));
+    if (q.length >= 2 && strong && !looksLikeUrl(q)) return [strong[1], open, ...top.filter((item) => item.key !== strong[1].key)];
     return [open, ...top];
   });
 

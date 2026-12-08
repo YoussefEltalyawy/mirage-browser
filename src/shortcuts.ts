@@ -48,6 +48,7 @@ export function shortcut(e: KeyboardEvent): Action | null {
     case "KeyD": return { type: "togglePin" };
     case "KeyO": return { type: "openPdf" };
     case "KeyJ": return { type: "downloadsPage" };
+    case "KeyH": return { type: "openInternal", url: "mirage://history" };
     case "Backslash": return { type: "splitView" };
     case "KeyN": return { type: "newWindow" };
     default: return null;

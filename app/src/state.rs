@@ -55,6 +55,8 @@ pub fn internal_title(url: &str) -> &'static str {
         "Settings"
     } else if url.starts_with("mirage://downloads") {
         "Downloads"
+    } else if url.starts_with("mirage://history") {
+        "History"
     } else if url.starts_with("mirage://split") {
         "Split View"
     } else {
@@ -68,6 +70,8 @@ pub fn internal_root(url: &str) -> &str {
         "mirage://settings"
     } else if url.starts_with("mirage://downloads") {
         "mirage://downloads"
+    } else if url.starts_with("mirage://history") {
+        "mirage://history"
     } else if url.starts_with("mirage://split") {
         "mirage://split"
     } else {
@@ -273,6 +277,9 @@ pub struct Settings {
     pub tint: f64,
     /// "google" | "bing" | "duckduckgo" | "brave"
     pub search: String,
+    /// Fetch search-engine suggestions as the user types in the omnibox.
+    #[serde(default = "default_true")]
+    pub search_suggestions: bool,
     /// Prompt to save or update logins when submitting forms.
     #[serde(default = "default_true")]
     pub save_passwords: bool,
@@ -324,6 +331,7 @@ impl Default for Settings {
             nav_style: "framed".into(),
             tint: 0.5,
             search: "google".into(),
+            search_suggestions: true,
             save_passwords: true,
             screenshot_action: "both".into(),
             screenshot_dir: String::new(),
@@ -910,10 +918,6 @@ impl State {
 
     pub fn is_adaptive(&self) -> bool {
         self.settings.nav_in_page && self.settings.nav_style == "adaptive"
-    }
-
-    pub fn content_left(&self) -> f64 {
-        self.content_left_for(self.focused_window)
     }
 
     pub fn content_left_for(&self, window: WindowId) -> f64 {
@@ -2481,6 +2485,14 @@ mod tests {
     }
 
     #[test]
+    fn history_internal_page_and_search_suggestions_default() {
+        assert_eq!(internal_title("mirage://history"), "History");
+        assert_eq!(internal_root("mirage://history?q=rust"), "mirage://history");
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(settings.search_suggestions);
+    }
+
+    #[test]
     fn new_tabs_go_to_top_of_today_and_hide_previous() {
         let mut s = with(2);
         assert_eq!(order(&s), vec![3, 2]);
@@ -2705,7 +2717,7 @@ mod tests {
         assert_eq!(s.reduce(Action::FocusOmnibox), vec![Effect::Ui("focus-omnibox")]);
         assert_eq!(s.reduce(Action::FocusContent), vec![Effect::Focus(3)]);
         assert_eq!(s.reduce(Action::ToggleSidebar), vec![Effect::Relayout]);
-        assert_eq!(s.content_left(), INSET);
+        assert_eq!(s.content_left_for(s.focused_window), INSET);
     }
 
     #[test]

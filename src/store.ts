@@ -27,7 +27,7 @@ const [state, setState] = createStore<Snapshot>({
   tabs: [],
   sidebarCollapsed: false,
   closed: [],
-  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false, externalLinkProfile: "current" },
+  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", searchSuggestions: true, savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false, externalLinkProfile: "current" },
 });
 
 export { state };
@@ -70,9 +70,10 @@ export const [defaultScreenshotDir, setDefaultScreenshotDir] = createSignal("Pic
 
 export const currentSpace = (): Space | undefined => state.spaces.find((s) => s.id === state.currentSpace);
 
-/** Settings & Downloads are real internal tabs (mirage://...) — derived, not overlays. */
+/** Settings, Downloads, and History are real internal tabs (mirage://...) — derived, not overlays. */
 export const isSettingsTab = () => (activeTab()?.url ?? "").startsWith("mirage://settings");
 export const isDownloadsTab = () => (activeTab()?.url ?? "").startsWith("mirage://downloads");
+export const isHistoryTab = () => (activeTab()?.url ?? "").startsWith("mirage://history");
 export const isInternalTab = () => (activeTab()?.url ?? "").startsWith("mirage://");
 const SECTIONS: SettingsSection[] = ["general", "profiles", "appearance", "layout", "screenshots", "downloads", "passwords", "agents", "extensions", "shortcuts"];
 export const settingsSection = (): SettingsSection => {

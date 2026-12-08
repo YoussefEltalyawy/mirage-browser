@@ -883,6 +883,7 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                         // page load clears it.
                         if !ok_src.is_empty() && ok_src != "about:blank" {
                             h.tab_errors.remove(&id);
+                            h.record_history_visit(id, &ok_src);
                         }
                         h.update_tab(id, |t| t.loading && { t.loading = false; true });
                         h.after(450, move |h| h.sample_theme_color(id));
@@ -954,8 +955,12 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
         )?;
 
         core.add_SourceChanged(
-            &SourceChangedEventHandler::create(Box::new(move |wv, _| {
+            &SourceChangedEventHandler::create(Box::new(move |wv, args| {
                 let Some(wv) = wv else { return Ok(()) };
+                let same_document = args.is_some_and(|args| {
+                    let mut is_new_document = BOOL(0);
+                    args.IsNewDocument(&mut is_new_document).is_ok() && !is_new_document.as_bool()
+                });
                 defer(move |h| h.dismiss_autofill_for_tab(id));
                 let mut p = PWSTR::null();
                 wv.Source(&mut p)?;
@@ -967,6 +972,9 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                         // the failed URL must stay in the tab so reload/omnibox keep it.
                         if h.tab_errors.contains_key(&id) && (url == "about:blank" || url.is_empty()) {
                             return;
+                        }
+                        if same_document {
+                            h.record_history_visit(id, &url);
                         }
                         let host_changed = h.state.tab(id).is_some_and(|t| host_of(&t.url) != host_of(&url));
                         h.update_tab(id, |t| {
@@ -1012,8 +1020,13 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 let mut p = PWSTR::null();
                 wv.DocumentTitle(&mut p)?;
                 let title = take(p);
+                let mut source_ptr = PWSTR::null();
+                let source = if wv.Source(&mut source_ptr).is_ok() { take(source_ptr) } else { String::new() };
                 sample_core(&wv, id);
-                defer(move |h| h.update_tab(id, |t| t.title != title && { t.title = title; true }));
+                defer(move |h| {
+                    h.record_history_title(id, &source, &title);
+                    h.update_tab(id, |t| t.title != title && { t.title = title; true });
+                });
                 Ok(())
             })),
             &mut token,
