@@ -104,6 +104,15 @@ export interface DownloadEntry {
   deleted: boolean;
 }
 
+export type AgentActivityKind = "open" | "click" | "type" | "key" | "download" | "dialog" | "task";
+
+export interface AgentActivityEntry {
+  t: number;
+  kind: AgentActivityKind;
+  text: string;
+  url?: string;
+}
+
 export interface SavedCredential {
   id: number;
   origin: string;
@@ -352,11 +361,12 @@ export interface HostMessages {
   agents: {
     enabled: boolean;
     profiles: { id: string; name: string; createdBy: string; createdAt: number; spaces: number }[];
-    spaces: { id: number; name: string; agent: string; status: string; ownership: string }[];
-    past: { id: number; name: string; profile: string; profileName: string; tabs: number; finishedAt: number }[];
+    spaces: { id: number; name: string; agent: string; status: string; ownership: string; activityCount: number }[];
+    past: { id: number; name: string; profile: string; profileName: string; tabs: number; finishedAt: number; activityCount: number }[];
     cliInstalled: boolean;
     skillInstalled: boolean;
   };
+  agentActivity: { space: number; entries: AgentActivityEntry[] };
 }
 
 type Kind = keyof HostMessages;

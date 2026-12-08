@@ -525,6 +525,19 @@ fn configure(v: &View, id: TabId, agent_tab: bool) -> windows::core::Result<()> 
                     if h.is_agent_profile_tab(id) {
                         crate::agent::cdp::script_dialog_opened(h, id, args, deferral);
                     } else {
+                        if crate::agent::activity::tab_space(h, id).is_some() {
+                            let mut dialog_kind = COREWEBVIEW2_SCRIPT_DIALOG_KIND::default();
+                            let _ = args.Kind(&mut dialog_kind);
+                            let kind = match dialog_kind {
+                                COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM => "confirm",
+                                COREWEBVIEW2_SCRIPT_DIALOG_KIND_PROMPT => "prompt",
+                                COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD => "beforeunload",
+                                _ => "alert",
+                            };
+                            let mut message = PWSTR::null();
+                            let message = args.Message(&mut message).map(|_| take(message)).unwrap_or_default();
+                            crate::agent::activity::dialog_opened(h, id, kind, &message);
+                        }
                         h.prompt_script_dialog(id, args, deferral);
                     }
                 });
@@ -890,6 +903,7 @@ fn configure(v: &View, id: TabId, agent_tab: bool) -> windows::core::Result<()> 
                         if !ok_src.is_empty() && ok_src != "about:blank" {
                             h.tab_errors.remove(&id);
                             h.record_history_visit(id, &ok_src);
+                            crate::agent::activity::page_opened(h, id, &ok_src);
                         }
                         h.update_tab(id, |t| t.loading && { t.loading = false; true });
                         h.after(450, move |h| h.sample_theme_color(id));
@@ -981,6 +995,7 @@ fn configure(v: &View, id: TabId, agent_tab: bool) -> windows::core::Result<()> 
                         }
                         if same_document {
                             h.record_history_visit(id, &url);
+                            crate::agent::activity::page_opened(h, id, &url);
                         }
                         let old_url = h.state.tab(id).map(|tab| tab.url.clone());
                         let host_changed = old_url.as_deref().is_some_and(|old| host_of(old) != host_of(&url));
@@ -1039,6 +1054,7 @@ fn configure(v: &View, id: TabId, agent_tab: bool) -> windows::core::Result<()> 
                 sample_core(&wv, id);
                 defer(move |h| {
                     h.record_history_title(id, &source, &title);
+                    crate::agent::activity::page_title(h, id, &source, &title);
                     h.update_tab(id, |t| t.title != title && { t.title = title; true });
                 });
                 Ok(())

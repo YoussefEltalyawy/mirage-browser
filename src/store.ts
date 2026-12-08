@@ -3,6 +3,7 @@ import { createMemo, createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import {
   act,
+  type AgentActivityEntry,
   on,
   send,
   type AutofillState,
@@ -73,13 +74,14 @@ export const [pwPrompt, setPwPrompt] = createSignal<PwPromptState | null>(null);
 export interface AgentsInfo {
   enabled: boolean;
   profiles: { id: string; name: string; createdBy: string; createdAt: number; spaces: number }[];
-  spaces: { id: number; name: string; agent: string; status: string; ownership: string }[];
-  past: { id: number; name: string; profile: string; profileName: string; tabs: number; finishedAt: number }[];
+  spaces: { id: number; name: string; agent: string; status: string; ownership: string; activityCount: number }[];
+  past: { id: number; name: string; profile: string; profileName: string; tabs: number; finishedAt: number; activityCount: number }[];
   cliInstalled: boolean;
   skillInstalled: boolean;
 }
 
 export const [agentsInfo, setAgentsInfo] = createSignal<AgentsInfo | null>(null);
+export const [agentActivity, setAgentActivity] = createStore<Record<number, AgentActivityEntry[]>>({});
 export const [defaultScreenshotDir, setDefaultScreenshotDir] = createSignal("Pictures\\Mirage");
 export const [importSources, setImportSources] = createSignal<ImportSource[]>([]);
 export const [importSourcesReady, setImportSourcesReady] = createSignal(false);
@@ -262,6 +264,7 @@ export function initStore() {
   on("pwPrompt", (m) => setPwPrompt(m.open ? m : null));
   on("screenshotInfo", (m) => setDefaultScreenshotDir(m.defaultDir));
   on("agents", (m) => setAgentsInfo(m));
+  on("agentActivity", (m) => setAgentActivity(m.space, m.entries));
   on("downloads", (m) => {
     setDownloads(m.list);
     setDownloadsDir(m.dir);

@@ -392,28 +392,40 @@ pub fn handle(h: &mut Host, conn: u64, task: Option<SpaceId>, msg: &str) {
                         .copied()
                         .find(|t| h.state.tab(*t).is_some_and(|x| x.space == space))
                 });
-            let Some(d) = tab.and_then(|t| h.agent.dialogs.remove(&t)) else {
-                respond_err(h, conn, id, session, "No dialog is showing");
-                return;
-            };
             let accept = params["accept"].as_bool().unwrap_or(false);
             let prompt_text = params["promptText"].as_str().map(str::to_owned);
-            unsafe {
-                if accept {
-                    if let Some(pt) = prompt_text.as_deref() {
-                        let _ = d.args.SetResultText(&HSTRING::from(pt));
+            if let Some(d) = tab.and_then(|t| h.agent.dialogs.remove(&t)) {
+                unsafe {
+                    if accept {
+                        if let Some(pt) = prompt_text.as_deref() {
+                            let _ = d.args.SetResultText(&HSTRING::from(pt));
+                        }
+                        let _ = d.args.Accept();
                     }
-                    let _ = d.args.Accept();
+                    let _ = d.deferral.Complete();
                 }
-                let _ = d.deferral.Complete();
+                if let Some(t) = tab {
+                    crate::agent::activity::dialog_result(h, t, accept);
+                    emit_page_event(h, t, "Page.javascriptDialogClosed", json!({
+                        "result": accept,
+                        "userInput": prompt_text.clone().unwrap_or_default(),
+                    }));
+                }
+                respond(h, conn, id, session, json!({}));
+            } else if let Some(t) = tab {
+                let text = prompt_text.as_deref().unwrap_or("");
+                if h.agent_script_dialog_result(t, accept, text) {
+                    emit_page_event(h, t, "Page.javascriptDialogClosed", json!({
+                        "result": accept,
+                        "userInput": text,
+                    }));
+                    respond(h, conn, id, session, json!({}));
+                } else {
+                    respond_err(h, conn, id, session, "No dialog is showing");
+                }
+            } else {
+                respond_err(h, conn, id, session, "No dialog is showing");
             }
-            if let Some(t) = tab {
-                emit_page_event(h, t, "Page.javascriptDialogClosed", json!({
-                    "result": accept,
-                    "userInput": prompt_text.clone().unwrap_or_default(),
-                }));
-            }
-            respond(h, conn, id, session, json!({}));
         }
         "Target.getTargets" => {
             let mut infos = Vec::new();
@@ -529,6 +541,10 @@ pub fn handle(h: &mut Host, conn: u64, task: Option<SpaceId>, msg: &str) {
                 return;
             }
             let tab = binding.tab();
+            let child = match &binding {
+                Binding::Page(_) => None,
+                Binding::Child { session, .. } => Some(session.clone()),
+            };
             let metrics_update = match (&binding, method.as_str()) {
                 (Binding::Page(_), "Emulation.setDeviceMetricsOverride") => {
                     parse_metrics_override(&params).map(Some)
@@ -536,6 +552,49 @@ pub fn handle(h: &mut Host, conn: u64, task: Option<SpaceId>, msg: &str) {
                 (Binding::Page(_), "Emulation.clearDeviceMetricsOverride") => Some(None),
                 _ => None,
             };
+            let click = if method == "Input.dispatchMouseEvent"
+                && params["type"].as_str() == Some("mousePressed")
+                && params["button"].as_str().unwrap_or("left") == "left"
+                && params["clickCount"].as_f64().unwrap_or(1.0) <= 1.0
+            {
+                Some((params["x"].as_f64().unwrap_or(0.0), params["y"].as_f64().unwrap_or(0.0)))
+            } else {
+                None
+            };
+            let input_text = match method.as_str() {
+                "Input.insertText" => params["text"]
+                    .as_str()
+                    .map(|text| (text.to_owned(), crate::agent::activity::TextOrigin::InsertText)),
+                "Input.dispatchKeyEvent" => match params["type"].as_str() {
+                    Some("keyDown") if params["modifiers"].as_u64().unwrap_or(0) & 7 != 0 => None,
+                    Some("keyDown") => params["text"]
+                        .as_str()
+                        .filter(|text| crate::agent::activity::printable(text))
+                        .map(|text| (text.to_owned(), crate::agent::activity::TextOrigin::KeyDown)),
+                    Some("char") if params["modifiers"].as_u64().unwrap_or(0) & 7 == 0 => params["text"]
+                        .as_str()
+                        .filter(|text| crate::agent::activity::printable(text))
+                        .map(|text| (text.to_owned(), crate::agent::activity::TextOrigin::Char)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let key_down = (method == "Input.dispatchKeyEvent" && params["type"].as_str() == Some("keyDown"))
+                .then(|| {
+                    let text = params["text"].as_str().unwrap_or("");
+                    let modifiers = params["modifiers"].as_u64().unwrap_or(0) as u32;
+                    (text, modifiers)
+                })
+                .filter(|(text, modifiers)| !crate::agent::activity::printable(text) || modifiers & 7 != 0)
+                .map(|_| {
+                    (
+                        params["key"].as_str().unwrap_or("").to_owned(),
+                        params["modifiers"].as_u64().unwrap_or(0) as u32,
+                    )
+                });
+            let direct_fill = (method == "Runtime.callFunctionOn")
+                .then(|| crate::agent::activity::sdk_direct_fill(&params))
+                .flatten();
             // Surface the agent's pointer to the UI: page-session mouse events
             // only (OOPIF child coords are frame-local). Moves are throttled.
             if method == "Input.dispatchMouseEvent" && matches!(binding, Binding::Page(_)) {
@@ -562,10 +621,7 @@ pub fn handle(h: &mut Host, conn: u64, task: Option<SpaceId>, msg: &str) {
                     }
                 }
             }
-            let child = match &binding {
-                Binding::Page(_) => None,
-                Binding::Child { session, .. } => Some(session.clone()),
-            };
+            let child_for_activity = child.clone();
             let params_json = if params.is_null() { "{}".into() } else { params.to_string() };
             let conn2 = conn;
             let sid2 = sid.clone();
@@ -579,6 +635,34 @@ pub fn handle(h: &mut Host, conn: u64, task: Option<SpaceId>, msg: &str) {
                         if succeeded {
                             if let Some(size) = metrics_update {
                                 h.set_agent_metrics_override(tab, size);
+                            }
+                            if let Some((text, origin)) = input_text {
+                                crate::agent::activity::input_text(
+                                    h,
+                                    tab,
+                                    child_for_activity.clone(),
+                                    &text,
+                                    origin,
+                                    None,
+                                );
+                            } else if let Some(fill) = direct_fill
+                                .filter(|_| crate::agent::activity::direct_fill_succeeded(&j))
+                            {
+                                let crate::agent::activity::DirectFill { text, object_id } = fill;
+                                crate::agent::activity::input_text(
+                                    h,
+                                    tab,
+                                    child_for_activity.clone(),
+                                    &text,
+                                    crate::agent::activity::TextOrigin::DirectFill,
+                                    object_id,
+                                );
+                            }
+                            if let Some((key, modifiers)) = key_down {
+                                crate::agent::activity::key_down(h, tab, &key, modifiers);
+                            }
+                            if let Some((x, y)) = click {
+                                crate::agent::activity::click(h, tab, child_for_activity.as_deref(), x, y);
                             }
                         }
                         forward_response(h, conn2, id, Some(sid2.clone()), j);
@@ -1052,6 +1136,7 @@ pub fn script_dialog_opened(h: &mut Host, tab: TabId, args: ICoreWebView2ScriptD
         .to_owned();
         let message = pwstr_to_string(|p| args.Message(p));
         let default_text = pwstr_to_string(|p| args.DefaultText(p));
+        crate::agent::activity::dialog_opened(h, tab, &kind, &message);
         h.agent.dialogs.insert(
             tab,
             crate::agent::PendingDialog { args, deferral },
@@ -1079,12 +1164,6 @@ pub fn download_starting(h: &mut Host, tab: TabId, args: ICoreWebView2DownloadSt
         let Some(deferral) = deferral else {
             return;
         };
-        if h.agent.download_denied {
-            let mut c = windows::core::BOOL(0);
-            let _ = args.Cancel(&mut c);
-            let _ = deferral.Complete();
-            return;
-        }
         let op = match args.DownloadOperation() {
             Ok(o) => o,
             Err(_) => {
@@ -1095,6 +1174,14 @@ pub fn download_starting(h: &mut Host, tab: TabId, args: ICoreWebView2DownloadSt
         let url = pwstr_to_string(|p| op.Uri(p));
         let cd = pwstr_to_string(|p| op.ContentDisposition(p));
         let filename = suggested_filename(&cd, &url);
+        if h.agent.download_denied {
+            crate::agent::activity::download(h, tab, &filename, true);
+            let mut c = windows::core::BOOL(0);
+            let _ = args.Cancel(&mut c);
+            let _ = deferral.Complete();
+            return;
+        }
+        crate::agent::activity::download(h, tab, &filename, false);
         h.agent.next_guid += 1;
         let guid = format!("{:08x}{:016x}{:016x}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u128).unwrap_or(0), h.agent.next_guid);
         let guid = guid[..32].to_owned();

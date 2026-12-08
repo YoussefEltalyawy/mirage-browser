@@ -2,6 +2,7 @@
 //! bindings contract (see docs/native-bindings-api.md in ego-lite).
 
 pub mod cdp;
+pub mod activity;
 mod pipe;
 
 use serde_json::{json, Value};
@@ -433,11 +434,14 @@ fn create_task_space(h: &mut Host, conn: u64, args: &[Value]) -> Result<Value, (
         return Ok(json!({"error": "Profile not found", "error_code": "EGO_PROFILE_NOT_FOUND"}));
     };
     let agent_name = h.agent.conns.get(&conn).map(|c| c.agent.clone()).unwrap_or_else(|| "Agent".into());
+    let creator = agent_name.clone();
     let before: HashSet<SpaceId> = h.state.spaces.iter().map(|s| s.id).collect();
     h.dispatch(Action::AgentNewSpace { agent: agent_name, name: name.to_string(), profile });
     let new_space = h.state.spaces.iter().find(|s| !before.contains(&s.id)).map(|s| s.id);
     match new_space {
         Some(id) => {
+            crate::agent::activity::reset_task_space(h, id);
+            crate::agent::activity::record_task(h, id, &format!("Started by {creator}"));
             h.agent.last_activity.insert(id, crate::state::now_ms());
             // ego semantics: a fresh task space comes with one default tab.
             h.dispatch(Action::AgentNewTab { space: id, url: "about:blank".into() });
@@ -457,7 +461,8 @@ fn claim_task_space(h: &mut Host, conn: u64, args: &[Value]) -> Result<Value, (S
         return Ok(json!({"error": format!("Task space not found: {id}"), "error_code": "EGO_TASK_SPACE_NOT_FOUND"}));
     }
     let agent_name = h.agent.conns.get(&conn).map(|c| c.agent.clone()).unwrap_or_else(|| "Agent".into());
-    h.dispatch(Action::AgentClaimSpace { agent: agent_name, id, name: name.clone() });
+    h.dispatch(Action::AgentClaimSpace { agent: agent_name.clone(), id, name: name.clone() });
+    crate::agent::activity::record_task(h, id, &format!("Claimed by {agent_name}"));
     h.agent.last_activity.insert(id, crate::state::now_ms());
     let sname = h.state.space(id).map(|s| s.name.clone()).unwrap_or_default();
     Ok(json!({"taskId": sname, "id": id, "name": sname}))

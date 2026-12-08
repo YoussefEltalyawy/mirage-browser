@@ -65,6 +65,9 @@ export const IconMoon = () => <Svg><path d="M13 9.6A5.25 5.25 0 1 1 6.4 3a4.25 4
 export const IconGrid = () => (
   <Svg><rect x="2" y="2" width="5" height="5" rx="1.4" /><rect x="9" y="2" width="5" height="5" rx="1.4" /><rect x="2" y="9" width="5" height="5" rx="1.4" /><rect x="9" y="9" width="5" height="5" rx="1.4" /></Svg>
 );
+export const IconList = () => (
+  <Svg><path d="M5 4h8M5 8h8M5 12h8" /><path d="M2.5 4h.5M2.5 8h.5M2.5 12h.5" /></Svg>
+);
 export const IconDownload = () => (
   <Svg><path d="M8 2.75v7.5M4.75 7 8 10.25 11.25 7" /><path d="M3 12.5v1.25A1.25 1.25 0 0 0 4.25 15h7.5a1.25 1.25 0 0 0 1.25-1.25V12.5" /></Svg>
 );

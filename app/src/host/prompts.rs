@@ -320,6 +320,7 @@ impl Host {
             } => (args, deferral, kind),
             _ => unreachable!(),
         };
+        crate::agent::activity::dialog_result(self, tab, accept);
         unsafe {
             if accept {
                 if kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_PROMPT {
@@ -330,6 +331,16 @@ impl Host {
             let _ = deferral.Complete();
         }
         self.send_for_tab(tab, json!({"kind": "pagePromptClosed", "id": id}));
+    }
+
+    pub fn agent_script_dialog_result(&mut self, tab: TabId, accept: bool, text: &str) -> bool {
+        let id = self.page_prompts.iter().find_map(|(id, prompt)| {
+            (prompt.tab == tab && matches!(&prompt.kind, PendingPagePromptKind::ScriptDialog { .. }))
+                .then_some(*id)
+        });
+        let Some(id) = id else { return false };
+        self.page_dialog_result(id, accept, text);
+        true
     }
 
     pub fn auth_prompt_result(
@@ -442,6 +453,9 @@ impl Host {
             return;
         };
         let tab = prompt.tab;
+        if matches!(&prompt.kind, PendingPagePromptKind::ScriptDialog { .. }) {
+            crate::agent::activity::dialog_result(self, tab, false);
+        }
         unsafe {
             match prompt.kind {
                 PendingPagePromptKind::ScriptDialog { deferral, .. } => {
