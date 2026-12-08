@@ -32,6 +32,7 @@ pub struct PersistedState {
 pub struct RuntimeState {
     pub persisted: PersistedState,
     pub checking: bool,
+    pub progress: Option<(u64, Option<u64>)>,
     pub installed: bool,
     pub configured: bool,
     pub cleanup_scheduled: bool,
@@ -43,6 +44,7 @@ impl RuntimeState {
         Self {
             persisted,
             checking: false,
+            progress: None,
             installed: is_installed(),
             configured: key_is_configured(),
             cleanup_scheduled: false,
@@ -228,7 +230,9 @@ fn unix_time_ms() -> u64 {
         .as_millis() as u64
 }
 
-pub fn check_and_stage() -> Result<Option<(String, PathBuf)>, String> {
+pub fn check_and_stage(
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<Option<(String, PathBuf)>, String> {
     if !is_installed() {
         return Err("Updates apply to installed builds only.".into());
     }
@@ -257,7 +261,14 @@ pub fn check_and_stage() -> Result<Option<(String, PathBuf)>, String> {
         return Ok(None);
     }
     let archive_url = asset_url(&release.assets, &manifest.asset)?;
-    let archive = crate::net::get(&archive_url, ARCHIVE_MAX_BYTES, HTTP_TIMEOUT_MS)?;
+    let archive_size = manifest.size;
+    let archive = crate::net::get_with_progress(
+        &archive_url,
+        ARCHIVE_MAX_BYTES,
+        HTTP_TIMEOUT_MS,
+        &[],
+        &mut |downloaded, total| progress(downloaded, total.or(Some(archive_size))),
+    )?;
     verify_archive(&manifest, &archive)?;
     let install_dir = installed_dir().ok_or("The installed directory is unavailable.")?;
     let staged_dir = stage_archive(&archive, &install_dir, &manifest.version)?;
@@ -747,6 +758,7 @@ mod tests {
         let state = RuntimeState {
             persisted: PersistedState::default(),
             checking: false,
+            progress: None,
             installed: false,
             configured: false,
             cleanup_scheduled: false,

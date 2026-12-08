@@ -74,6 +74,16 @@ pub fn get_with_headers(
     timeout_ms: u32,
     headers: &[(&str, &str)],
 ) -> Result<Vec<u8>, String> {
+    get_with_progress(url, max_bytes, timeout_ms, headers, &mut |_, _| {})
+}
+
+pub fn get_with_progress(
+    url: &str,
+    max_bytes: usize,
+    timeout_ms: u32,
+    headers: &[(&str, &str)],
+    on_progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>, String> {
     let parts = split_url(url)?;
     let agent = HSTRING::from(format!("Mirage/{}", env!("CARGO_PKG_VERSION")));
     let timeout = timeout_ms.max(1).min(i32::MAX as u32) as i32;
@@ -148,6 +158,19 @@ pub fn get_with_headers(
             return Err(format!("HTTP request returned status {status}"));
         }
 
+        let mut total = 0u64;
+        let mut total_len = std::mem::size_of::<u64>() as u32;
+        let total = WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER64,
+            PCWSTR::null(),
+            Some((&mut total as *mut u64).cast()),
+            &mut total_len,
+            ptr::null_mut(),
+        )
+        .ok()
+        .map(|_| total);
+
         let mut body = Vec::new();
         let mut buffer = [0u8; 16 * 1024];
         loop {
@@ -161,6 +184,7 @@ pub fn get_with_headers(
                 return Err(format!("HTTP response exceeded the {max_bytes}-byte limit"));
             }
             body.extend_from_slice(&buffer[..read as usize]);
+            on_progress(body.len() as u64, total);
         }
         Ok(body)
     }
@@ -169,6 +193,10 @@ pub fn get_with_headers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn splits_url_scheme_host_port_and_path_query() {
@@ -185,5 +213,53 @@ mod tests {
         assert!(!split_url("http://localhost/update").unwrap().secure);
         assert!(split_url("http://updates.example.test/update").is_err());
         assert!(split_url("file:///tmp/extension.crx").is_err());
+    }
+
+    #[test]
+    fn reports_download_progress() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let started = Instant::now();
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(started.elapsed() < Duration::from_secs(30));
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("localhost server failed: {error}"),
+                }
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request).unwrap();
+            let body = vec![b'x'; 100_000];
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            stream.write_all(&body).unwrap();
+        });
+
+        let mut progress = Vec::new();
+        let result = get_with_progress(
+            &format!("http://{address}/x"),
+            100_000,
+            20_000,
+            &[],
+            &mut |downloaded, total| progress.push((downloaded, total)),
+        );
+        server.join().unwrap();
+        let body = result.unwrap();
+
+        assert_eq!(body.len(), 100_000);
+        assert_eq!(progress.last(), Some(&(100_000, Some(100_000))));
+        assert!(progress.windows(2).all(|pair| pair[0].0 <= pair[1].0));
     }
 }

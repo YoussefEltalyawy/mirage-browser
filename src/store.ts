@@ -66,6 +66,8 @@ export const [appUpdate, setAppUpdate] = createSignal<AppUpdateState>({
   checkedAt: null,
   installed: false,
   configured: false,
+  downloaded: null,
+  total: null,
 });
 let appUpdateNoticeVersion = "";
 export const [vault, setVault] = createSignal<PasswordVaultState>({ items: [], neverSave: [] });
