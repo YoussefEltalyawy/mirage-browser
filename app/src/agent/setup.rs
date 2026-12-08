@@ -150,6 +150,7 @@ fn skill_target(app: &str, root: &Path, bundled: Option<&str>, app_present: bool
 pub fn resolve_agent_dir(exe_dir: &Path) -> Option<PathBuf> {
     exe_dir
         .ancestors()
+        .take(3)
         .map(|parent| parent.join("agent"))
         .find(|candidate| candidate.is_dir())
 }
