@@ -4,7 +4,7 @@ use crate::update::{self, RuntimeState};
 use serde_json::{json, Value};
 use std::process::Command;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const CHECK_INTERVAL_MS: u32 = 12 * 60 * 60 * 1000;
 
@@ -19,6 +19,8 @@ impl Host {
             "checkedAt": self.app_update.persisted.checked_at,
             "installed": self.app_update.installed,
             "configured": self.app_update.configured,
+            "downloaded": self.app_update.progress.map(|(downloaded, _)| downloaded),
+            "total": self.app_update.progress.and_then(|(_, total)| total),
         })
     }
 
@@ -53,10 +55,34 @@ impl Host {
             return;
         }
         self.app_update.checking = true;
+        self.app_update.progress = None;
         self.emit_app_update();
         thread::spawn(|| {
-            let result = update::check_and_stage();
+            let mut last_progress_post = None;
+            let mut latest_progress = None;
+            let result = update::check_and_stage(&mut |downloaded, total| {
+                let progress = (downloaded, total);
+                latest_progress = Some(progress);
+                if last_progress_post.as_ref().map_or(true, |posted: &Instant| {
+                    posted.elapsed() >= Duration::from_millis(500)
+                }) {
+                    last_progress_post = Some(Instant::now());
+                    Self::post_app_update_progress(progress);
+                }
+            });
+            if let Some(progress) = latest_progress {
+                Self::post_app_update_progress(progress);
+            }
             post(move |host| host.finish_app_update_check(result));
+        });
+    }
+
+    fn post_app_update_progress(progress: (u64, Option<u64>)) {
+        post(move |host| {
+            if host.app_update.checking {
+                host.app_update.progress = Some(progress);
+                host.emit_app_update();
+            }
         });
     }
 
@@ -65,6 +91,7 @@ impl Host {
         result: Result<Option<(String, std::path::PathBuf)>, String>,
     ) {
         self.app_update.checking = false;
+        self.app_update.progress = None;
         self.app_update.persisted.checked_at = Some(crate::state::now_ms());
         let notice = match result {
             Ok(Some((version, dir))) => {

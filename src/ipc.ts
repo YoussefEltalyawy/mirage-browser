@@ -213,6 +213,8 @@ export interface AppUpdateState {
   checkedAt: number | null;
   installed: boolean;
   configured: boolean;
+  downloaded?: number | null;
+  total?: number | null;
 }
 
 export interface ImportSource {
@@ -447,6 +449,18 @@ function mock(msg: { kind: string; [k: string]: unknown }) {
     dispatch({ kind: "window", maximized: false, fullscreen: false } as never);
     dispatch({ kind: "extensions", list: demo ? [{ id: "ddkjiahejlhfcafbddmgiahcphecmpfh", name: "uBlock Origin Lite", icon: null, enabled: true, popup: true, options: true }] : [] } as never);
     dispatch({ kind: "agents", enabled: true, profiles: [], spaces: [], past: [], setup: null } as never);
+    dispatch({
+      kind: "appUpdate",
+      status: "unconfigured",
+      version: "",
+      staged: null,
+      error: null,
+      checkedAt: null,
+      installed: false,
+      configured: false,
+      downloaded: null,
+      total: null,
+    } as never);
     return;
   }
   if (msg.kind === "agentSettings" && (msg.op === "recheck" || msg.op === "refresh")) {

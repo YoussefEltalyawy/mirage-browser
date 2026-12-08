@@ -52,7 +52,15 @@ const appUpdateLabel = () => {
   switch (update.status) {
     case "notInstalled": return "Updates apply to installed builds only.";
     case "unconfigured": return "Updates aren't configured for this build.";
-    case "checking": return "Checking…";
+    case "checking": {
+      if (update.downloaded != null) {
+        const downloaded = (update.downloaded / (1024 * 1024)).toFixed(1);
+        return update.total == null
+          ? `Downloading ${downloaded} MB`
+          : `Downloading ${downloaded} of ${(update.total / (1024 * 1024)).toFixed(1)} MB`;
+      }
+      return "Checking for updates…";
+    }
     case "upToDate": return "Up to date";
     case "ready": return `Ready to install ${update.staged ?? ""}`;
     case "error": return update.error ?? "Update check failed";
