@@ -14,12 +14,31 @@ function slugHue(slug: string): number {
   return h % 360;
 }
 
+function relativeTime(timestamp: number): string {
+  const format = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+  const seconds = (timestamp - Date.now()) / 1000;
+  if (Math.abs(seconds) < 60) return format.format(Math.round(seconds), "second");
+  const minutes = seconds / 60;
+  if (Math.abs(minutes) < 60) return format.format(Math.round(minutes), "minute");
+  const hours = minutes / 60;
+  if (Math.abs(hours) < 24) return format.format(Math.round(hours), "hour");
+  const days = hours / 24;
+  if (Math.abs(days) < 7) return format.format(Math.round(days), "day");
+  const weeks = days / 7;
+  if (Math.abs(weeks) < 4.35) return format.format(Math.round(weeks), "week");
+  const months = days / 30.4375;
+  if (Math.abs(months) < 12) return format.format(Math.round(months), "month");
+  return format.format(Math.round(days / 365.25), "year");
+}
+
 export function AgentsSettings() {
   const info = () => agentsInfo();
   const [newName, setNewName] = createSignal("");
   const [renaming, setRenaming] = createSignal<string | null>(null);
   const [renameVal, setRenameVal] = createSignal("");
   const cf = useInlineConfirm();
+  const pastClearKey = "clear-past-agent-tasks";
+  const pastClearArmed = () => cf.armedKey() === pastClearKey;
 
   onMount(() => agentSettingsOp("refresh"));
 
@@ -191,6 +210,30 @@ export function AgentsSettings() {
               >
                 <Button onClick={() => act({ type: "switchSpace", id: s.id })}>Show</Button>
                 <Button variant="ghost" onClick={() => act({ type: "agentCompleteSpace", id: s.id })}>Stop</Button>
+              </Row>
+            )}
+          </For>
+        </Group>
+      </Show>
+
+      <Show when={(info()?.past.length ?? 0) > 0}>
+        <Group
+          title="Past agent tasks"
+          note="Removed automatically after 7 days."
+          actions={
+            <Button
+              variant={pastClearArmed() ? "danger" : "ghost"}
+              onClick={() => cf.arm(pastClearKey, () => agentSettingsOp("clearPast"))}
+            >
+              {pastClearArmed() ? "Confirm clear all" : "Clear all"}
+            </Button>
+          }
+        >
+          <For each={info()?.past ?? []}>
+            {(s) => (
+              <Row label={s.name} desc={`${s.profileName} · ${s.tabs} tabs · finished ${relativeTime(s.finishedAt)}`}>
+                <Button onClick={() => act({ type: "switchSpace", id: s.id })}>Show</Button>
+                <Button variant="ghost" onClick={() => act({ type: "deleteSpace", id: s.id })}>Delete</Button>
               </Row>
             )}
           </For>

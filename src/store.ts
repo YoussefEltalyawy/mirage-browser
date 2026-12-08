@@ -74,6 +74,7 @@ export interface AgentsInfo {
   enabled: boolean;
   profiles: { id: string; name: string; createdBy: string; createdAt: number; spaces: number }[];
   spaces: { id: number; name: string; agent: string; status: string; ownership: string }[];
+  past: { id: number; name: string; profile: string; profileName: string; tabs: number; finishedAt: number }[];
   cliInstalled: boolean;
   skillInstalled: boolean;
 }

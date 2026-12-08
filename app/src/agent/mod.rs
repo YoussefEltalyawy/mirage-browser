@@ -21,6 +21,8 @@ pub type Sink = Sender<String>;
 #[derive(Default)]
 pub struct AgentState {
     pub conns: HashMap<u64, Conn>,
+    /// Last request time for each task space.
+    pub last_activity: HashMap<SpaceId, u64>,
     /// Personal-profile approval prompts: id -> pending request.
     pub prompts: HashMap<u64, Prompt>,
     pub next_prompt: u64,
@@ -44,6 +46,29 @@ pub struct AgentState {
     /// behavior "deny" from setDownloadBehavior: cancel new downloads.
     pub download_denied: bool,
     pub next_guid: u64,
+}
+
+impl AgentState {
+    pub fn idle_release_candidates(&mut self, state: &crate::state::State, live_tasks: &HashSet<SpaceId>, now: u64, idle_ms: u64) -> Vec<SpaceId> {
+        let existing: HashSet<SpaceId> = state.spaces.iter().map(|space| space.id).collect();
+        self.last_activity.retain(|space, _| existing.contains(space));
+        state
+            .spaces
+            .iter()
+            .filter_map(|space| {
+                let agent = space.agent.as_ref()?;
+                let Some(last) = self.last_activity.get(&space.id).copied() else {
+                    self.last_activity.insert(space.id, now);
+                    return None;
+                };
+                if live_tasks.contains(&space.id) {
+                    return None;
+                }
+                let timeout = if agent.ownership == "agentDelegatedToUser" { idle_ms.saturating_mul(6) } else { idle_ms };
+                (now.saturating_sub(last) > timeout).then_some(space.id)
+            })
+            .collect()
+    }
 }
 
 /// A WebView2 script dialog held open until the agent answers it over CDP.
@@ -152,6 +177,9 @@ pub fn message(h: &mut Host, conn: u64, sink: Sink, line: &str) {
         if let Some(c) = h.agent.conns.get_mut(&conn) {
             c.task = task;
         }
+        if let Some(space) = task.filter(|id| h.state.space(*id).is_some()) {
+            h.agent.last_activity.insert(space, crate::state::now_ms());
+        }
     }
     // `approved` is internal-only: client JSON can never carry it (see dispatch).
     dispatch(h, conn, req, false);
@@ -215,17 +243,22 @@ fn dispatch(h: &mut Host, conn: u64, req: Value, approved: bool) {
     }
 
     let result = match op.as_str() {
-        "getBrowserVersion" => Ok(json!({"currentVersion": env!("CARGO_PKG_VERSION"), "updateAvailable": false})),
+        "getBrowserVersion" => Ok(json!({
+            "currentVersion": env!("CARGO_PKG_VERSION"),
+            "updateAvailable": crate::update::load_state().staged.is_some(),
+        })),
         "listProfiles" => Ok(list_profiles(h, conn)),
         "listTaskSpaces" => Ok(list_task_spaces(h)),
         "createTaskSpace" => create_task_space(h, conn, &args),
         "claimTaskSpace" => claim_task_space(h, conn, &args),
         "closeTaskSpace" => task_op(h, conn, task, |h, space| {
             h.dispatch(Action::AgentCloseSpace { id: space });
+            h.agent.last_activity.remove(&space);
             json!(format!("{} task space closed.", space))
         }),
         "completeTaskSpace" => task_op(h, conn, task, |h, space| {
             h.dispatch(Action::AgentCompleteSpace { id: space });
+            h.agent.last_activity.remove(&space);
             json!(format!("{} task space completed.", space))
         }),
         // Control-transfer ops stay reachable while the user has control.
@@ -387,6 +420,7 @@ fn create_task_space(h: &mut Host, conn: u64, args: &[Value]) -> Result<Value, (
     let new_space = h.state.spaces.iter().find(|s| !before.contains(&s.id)).map(|s| s.id);
     match new_space {
         Some(id) => {
+            h.agent.last_activity.insert(id, crate::state::now_ms());
             // ego semantics: a fresh task space comes with one default tab.
             h.dispatch(Action::AgentNewTab { space: id, url: "about:blank".into() });
             Ok(json!({"taskId": name, "id": id, "name": name}))
@@ -406,6 +440,7 @@ fn claim_task_space(h: &mut Host, conn: u64, args: &[Value]) -> Result<Value, (S
     }
     let agent_name = h.agent.conns.get(&conn).map(|c| c.agent.clone()).unwrap_or_else(|| "Agent".into());
     h.dispatch(Action::AgentClaimSpace { agent: agent_name, id, name: name.clone() });
+    h.agent.last_activity.insert(id, crate::state::now_ms());
     let sname = h.state.space(id).map(|s| s.name.clone()).unwrap_or_default();
     Ok(json!({"taskId": sname, "id": id, "name": sname}))
 }
@@ -600,5 +635,41 @@ impl Host {
     /// WebView2 protocol event -> interested agent connections.
     pub fn agent_cdp_event(&mut self, tab: TabId, name: &'static str, params: String, sid: String) {
         cdp::event(self, tab, name, &params, sid);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{AgentSpace, State};
+
+    #[test]
+    fn idle_release_waits_for_first_sight_and_live_connections() {
+        let mut state = State::default();
+        let id = state.spaces[0].id;
+        state.spaces[0].agent = Some(AgentSpace::default());
+        let mut agent = AgentState::default();
+
+        assert!(agent.idle_release_candidates(&state, &HashSet::new(), 100, 100).is_empty());
+        assert_eq!(agent.last_activity.get(&id), Some(&100));
+        assert!(agent.idle_release_candidates(&state, &HashSet::new(), 200, 100).is_empty());
+        assert_eq!(agent.idle_release_candidates(&state, &HashSet::new(), 201, 100), vec![id]);
+
+        agent.last_activity.insert(id, 0);
+        assert!(agent.idle_release_candidates(&state, &HashSet::from([id]), 500, 100).is_empty());
+    }
+
+    #[test]
+    fn delegated_spaces_get_six_times_the_idle_limit_and_stale_activity_is_removed() {
+        let mut state = State::default();
+        let id = state.spaces[0].id;
+        state.spaces[0].agent = Some(AgentSpace { ownership: "agentDelegatedToUser".into(), ..Default::default() });
+        let mut agent = AgentState::default();
+        agent.last_activity.insert(id, 10);
+        agent.last_activity.insert(999, 10);
+
+        assert!(agent.idle_release_candidates(&state, &HashSet::new(), 610, 100).is_empty());
+        assert_eq!(agent.idle_release_candidates(&state, &HashSet::new(), 611, 100), vec![id]);
+        assert!(!agent.last_activity.contains_key(&999));
     }
 }

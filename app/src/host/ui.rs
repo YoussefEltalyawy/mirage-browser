@@ -472,6 +472,29 @@ impl Host {
                 }))
             })
             .collect();
+        let mut finished_spaces: Vec<_> = self
+            .state
+            .spaces
+            .iter()
+            .filter(|space| crate::state::is_agent_profile(&space.profile) && space.agent.is_none() && space.finished_at.is_some())
+            .collect();
+        finished_spaces.sort_by(|a, b| b.finished_at.cmp(&a.finished_at));
+        let past: Vec<Value> = finished_spaces
+            .into_iter()
+            .map(|space| {
+                let profile = space.profile.as_deref().unwrap_or_default();
+                let profile_name = crate::agents::find(profile).map(|entry| entry.name).unwrap_or_else(|| profile.to_owned());
+                let tabs = self.state.tabs.iter().filter(|tab| !tab.essential && tab.space == space.id).count();
+                json!({
+                    "id": space.id,
+                    "name": space.name,
+                    "profile": profile,
+                    "profileName": profile_name,
+                    "tabs": tabs,
+                    "finishedAt": space.finished_at,
+                })
+            })
+            .collect();
         let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
         let cli_installed = exe_dir
             .as_ref()
@@ -487,6 +510,7 @@ impl Host {
             "enabled": self.state.settings.agents_enabled,
             "profiles": profiles,
             "spaces": spaces,
+            "past": past,
             "cliInstalled": cli_installed,
             "skillInstalled": skill_installed,
         }));
@@ -509,19 +533,12 @@ impl Host {
                     self.profile_data(id.to_owned(), false);
                 }
             }
+            Some("clearPast") => {
+                self.dispatch(Action::PruneAgentSpaces { before: u64::MAX });
+            }
             Some("delete") => {
                 if let Some(id) = msg["id"].as_str().map(str::to_owned) {
-                    // Close every Space on this profile first.
-                    let ids: Vec<crate::state::SpaceId> = self
-                        .state
-                        .spaces
-                        .iter()
-                        .filter(|s| s.profile.as_deref() == Some(id.as_str()))
-                        .map(|s| s.id)
-                        .collect();
-                    for sid in ids {
-                        self.dispatch(Action::AgentCloseSpace { id: sid });
-                    }
+                    self.dispatch(Action::DeleteSpacesOfProfile { profile: id.clone() });
                     self.profile_data(id.clone(), true);
                     crate::agents::delete(&id);
                 }
