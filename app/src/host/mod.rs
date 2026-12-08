@@ -339,6 +339,9 @@ pub struct Host {
     pub popup_seq: u64,
     /// Agent bridge state (named-pipe connections, CDP sessions, approvals).
     pub agent: crate::agent::AgentState,
+    pub agent_setup: Option<crate::agent::setup::SetupStatus>,
+    pub agent_setup_generation: u64,
+    pub agent_setup_auto_refresh_started: bool,
     pub activity: crate::agent::activity::Activity,
     pub(crate) activity_typing: HashMap<TabId, crate::agent::activity::TypingBuffer>,
     pub(crate) activity_titles: HashMap<TabId, (String, String)>,
@@ -458,6 +461,9 @@ impl Host {
                 vaults: std::collections::HashMap::new(),
                 popup_seq: 0,
                 agent: crate::agent::AgentState::default(),
+                agent_setup: None,
+                agent_setup_generation: 0,
+                agent_setup_auto_refresh_started: false,
                 activity: crate::agent::activity::Activity::load(
                     &crate::session::data_dir().join("agent-activity.json"),
                 ),
