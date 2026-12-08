@@ -245,6 +245,7 @@ impl Host {
             }
             return;
         };
+        let site_url = url.clone();
         let Some(tabs_layer) = self.win(w).map(|win| win.tabs_layer.clone()) else { return };
         let mut v = match View::new(comp, w, &self.dcomp, &tabs_layer, false) {
             Ok(v) => v,
@@ -297,6 +298,7 @@ impl Host {
         }
         let first = self.views.is_empty();
         self.views.insert(id, v);
+        self.apply_stored_site_zoom(id, &site_url);
         if !agent_tab {
             self.ensure_profile_extensions(id);
         }
@@ -976,15 +978,23 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                         if same_document {
                             h.record_history_visit(id, &url);
                         }
-                        let host_changed = h.state.tab(id).is_some_and(|t| host_of(&t.url) != host_of(&url));
+                        let old_url = h.state.tab(id).map(|tab| tab.url.clone());
+                        let host_changed = old_url.as_deref().is_some_and(|old| host_of(old) != host_of(&url));
+                        let site_host_changed = old_url
+                            .as_deref()
+                            .is_some_and(|old| super::site_zoom::host_for_url(old) != super::site_zoom::host_for_url(&url));
+                        let url_for_update = url.clone();
                         h.update_tab(id, |t| {
                             if host_changed {
                                 t.theme_color = None;
                             }
-                            t.url != url && { t.url = url; true }
+                            t.url != url_for_update && { t.url = url_for_update; true }
                         });
                         if host_changed {
                             h.after(250, move |h| h.sample_theme_color(id));
+                        }
+                        if site_host_changed {
+                            h.apply_stored_site_zoom(id, &url);
                         }
                     });
                 }

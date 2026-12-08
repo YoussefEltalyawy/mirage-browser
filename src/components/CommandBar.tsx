@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
-import { act, actTyped, historyOp, nextHistoryRequestId, on, passwordOp, type Action, type HistoryHit, type Tab } from "../ipc";
+import { act, actTyped, historyOp, nextHistoryRequestId, on, passwordOp, send, type Action, type HistoryHit, type Tab } from "../ipc";
 import { activeTab, commandOpen, currentProfileKey, currentSpace, dark, openSettings, setCommandOpen, setOverviewOpen, setSettingsOpen, state } from "../store";
 import { IconGlobe, IconPlus, IconSearch } from "./icons";
 
@@ -41,6 +41,17 @@ function host(url: string) {
   }
 }
 
+function httpSiteHost(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname !== "mirage.pdf"
+      ? parsed.hostname
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 const TabIcon = (p: { tab?: Tab; favicon?: string | null }) => {
   const src = () => p.tab?.favicon ?? p.favicon;
   return <Show when={src()} fallback={<IconGlobe />}><img src={src()!} alt="" width="16" height="16" /></Show>;
@@ -48,6 +59,7 @@ const TabIcon = (p: { tab?: Tab; favicon?: string | null }) => {
 
 function commands(): Item[] {
   const t = activeTab();
+  const site = t ? httpSiteHost(t.url) : null;
   const c = (key: string, title: string, a: Action, subtitle?: string): Item => ({ key, title, subtitle, kind: "command", run: run(a) });
   return [
     ...(t ? [c("ess", t.essential ? "Remove from Essentials" : "Add to Essentials", { type: "toggleEssential", id: t.id }, "Ctrl+Shift+D"),
@@ -59,6 +71,16 @@ function commands(): Item[] {
              c("mute", t.muted ? "Unmute tab" : "Mute tab", { type: "toggleMute", id: t.id }),
              { key: "copy", title: "Copy URL", kind: "command" as const, run: () => void navigator.clipboard.writeText(t.url).finally(() => { setCommandOpen(false); act({ type: "focusContent" }); }) }]
         : []),
+    ...(site ? [{
+      key: "clear-site",
+      title: "Clear data for this site",
+      subtitle: site,
+      kind: "command" as const,
+      run: () => {
+        setCommandOpen(false);
+        send({ kind: "sites", op: "clearSite", site });
+      },
+    }] : []),
     c("reopen", "Reopen closed tab", { type: "reopenClosed" }, "Ctrl+Shift+T"),
     c("pdf", "Open & Edit PDF…", { type: "openPdf" }, "Ctrl+O"),
     c("shot", "Screenshot: select area", { type: "screenshot", mode: "region" }, "Ctrl+Shift+S"),
@@ -70,6 +92,7 @@ function commands(): Item[] {
     c("nav", state.settings.navInPage ? "Move navigation bar to the sidebar" : "Move navigation bar above the page", { type: "updateSettings", patch: { navInPage: !state.settings.navInPage } }),
     c("adaptive", state.settings.navStyle === "adaptive" ? "Top bar style: Framed" : "Top bar style: Adaptive (Matches site)", { type: "updateSettings", patch: { navInPage: true, navStyle: state.settings.navStyle === "adaptive" ? "framed" : "adaptive" } }),
     { key: "passwords", title: "Passwords & Autofill", subtitle: "mirage://passwords", kind: "command" as const, run: () => { setCommandOpen(false); openSettings("passwords"); } },
+    { key: "sites", title: "Site settings", subtitle: "mirage://settings/sites", kind: "command" as const, run: () => { setCommandOpen(false); openSettings("sites"); } },
     { key: "agents", title: "AI Agents", subtitle: "mirage://agents", kind: "command" as const, run: () => { setCommandOpen(false); openSettings("agents"); } },
     { key: "ov", title: "Spaces overview", subtitle: "Ctrl+Shift+O", kind: "command" as const, run: () => { setCommandOpen(false); setOverviewOpen(true); } },
     { key: "downloads", title: "Downloads", subtitle: "mirage://downloads · Ctrl+J", kind: "command" as const, run: () => { setCommandOpen(false); act({ type: "downloadsPage" }); } },

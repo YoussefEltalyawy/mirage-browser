@@ -19,7 +19,7 @@ import {
   type Tab,
 } from "./ipc";
 
-export type SettingsSection = "general" | "profiles" | "appearance" | "layout" | "screenshots" | "downloads" | "passwords" | "agents" | "extensions" | "shortcuts";
+export type SettingsSection = "general" | "profiles" | "appearance" | "layout" | "screenshots" | "downloads" | "passwords" | "sites" | "agents" | "extensions" | "shortcuts";
 
 const [state, setState] = createStore<Snapshot>({
   spaces: [],
@@ -85,6 +85,10 @@ export const [importSources, setImportSources] = createSignal<ImportSource[]>([]
 export const [importSourcesReady, setImportSourcesReady] = createSignal(false);
 export const [importRunning, setImportRunning] = createSignal(false);
 export const [importResult, setImportResult] = createSignal<ImportResult | null>(null);
+export const [siteSettings, setSiteSettings] = createSignal<{
+  zoom: { host: string; percent: number }[];
+  permissions: { origin: string; kind: string; allow: boolean }[];
+}>({ zoom: [], permissions: [] });
 
 export const currentSpace = (): Space | undefined => state.spaces.find((s) => s.id === state.currentSpace);
 
@@ -93,7 +97,7 @@ export const isSettingsTab = () => (activeTab()?.url ?? "").startsWith("mirage:/
 export const isDownloadsTab = () => (activeTab()?.url ?? "").startsWith("mirage://downloads");
 export const isHistoryTab = () => (activeTab()?.url ?? "").startsWith("mirage://history");
 export const isInternalTab = () => (activeTab()?.url ?? "").startsWith("mirage://");
-const SECTIONS: SettingsSection[] = ["general", "profiles", "appearance", "layout", "screenshots", "downloads", "passwords", "agents", "extensions", "shortcuts"];
+const SECTIONS: SettingsSection[] = ["general", "profiles", "appearance", "layout", "screenshots", "downloads", "passwords", "sites", "agents", "extensions", "shortcuts"];
 export const settingsSection = (): SettingsSection => {
   const m = (activeTab()?.url ?? "").match(/^mirage:\/\/settings\/([a-z]+)/);
   if (m && m[1] === "search") return "general";
@@ -233,6 +237,10 @@ export function initStore() {
     });
   });
   on("appUpdate", (m) => setAppUpdate(m));
+  on("sites", (m) => setSiteSettings({ zoom: m.zoom, permissions: m.permissions }));
+  on("toast", (m) => {
+    if (m.text) showToast(m.text);
+  });
   on("appUpdateNotice", (m) => {
     if (!m.version || appUpdateNoticeVersion === m.version) return;
     appUpdateNoticeVersion = m.version;

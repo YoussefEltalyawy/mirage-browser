@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import { act, appUpdateOp, downloadOp, extensionOp, importOp, on, screenshotOp, send, type Settings as S } from "../ipc";
+import { act, appUpdateOp, downloadOp, extensionOp, importOp, on, screenshotOp, send, sitesOp, type Settings as S } from "../ipc";
 import { currentSpace,
+  currentProfileKey,
   appUpdate,
   defaultScreenshotDir,
   downloadsDir,
@@ -16,11 +17,12 @@ import { currentSpace,
   setSettingsSection,
   settingsSection,
   state,
+  siteSettings,
   vault,
   vaultProfileName,
   type SettingsSection,
   moveSpaceToProfile } from "../store";
-import { IconBot, IconCamera, IconClose, IconDownload, IconFolder, IconKey, IconPlus, IconPuzzle, IconSidebar, IconSparkle, IconSun, IconUser } from "./icons";
+import { IconBot, IconCamera, IconClose, IconDownload, IconFolder, IconGlobe, IconKey, IconPlus, IconPuzzle, IconSidebar, IconSparkle, IconSun, IconUser } from "./icons";
 import { AgentsSettings } from "./AgentsSettings";
 import { PasswordsSettings } from "./Passwords";
 import { Button, Dots, Group, IconButton, Kbd, Row, SearchField, Segmented, Slider, Switch, TextInput, useInlineConfirm } from "./ui";
@@ -193,6 +195,7 @@ const NAV: NavItem[][] = [
   ],
   [
     { sec: "passwords", label: "Passwords", icon: () => <IconKey />, badge: () => vault().items.length },
+    { sec: "sites", label: "Sites", icon: () => <IconGlobe /> },
     { sec: "downloads", label: "Downloads", icon: () => <IconDownload /> },
     { sec: "screenshots", label: "Screenshots", icon: () => <IconCamera /> },
     { sec: "extensions", label: "Extensions", icon: () => <IconPuzzle />, badge: () => extensions().length },
@@ -207,6 +210,7 @@ const TITLES: Record<SettingsSection, [string, string]> = {
   layout: ["Tabs & layout", "Where the navigation controls live and how the sidebar behaves."],
   shortcuts: ["Keyboard shortcuts", "Quick navigation for tabs, spaces, screenshots, and tools."],
   passwords: ["Passwords", "Encrypted on your device with Windows DPAPI. Plaintext never leaves your account."],
+  sites: ["Sites", "Zoom, permissions and stored data for individual websites in this profile."],
   downloads: ["Downloads", "Where Mirage saves downloaded files and when the downloads panel appears."],
   screenshots: ["Screenshots", "What happens when you capture an area, the visible page, or a full page."],
   extensions: ["Extensions", "Install extensions directly from the Chrome Web Store."],
@@ -219,7 +223,7 @@ export default function SettingsPage(p: { url?: string }) {
     if (p.url) {
       const m = p.url.match(/^mirage:\/\/settings\/([a-z]+)/);
       if (m && m[1] === "search") return "general" as const;
-      const SECTIONS = ["general", "profiles", "appearance", "layout", "screenshots", "downloads", "passwords", "agents", "extensions", "shortcuts"];
+      const SECTIONS = ["general", "profiles", "appearance", "layout", "screenshots", "downloads", "passwords", "sites", "agents", "extensions", "shortcuts"];
       return m && SECTIONS.includes(m[1]) ? (m[1] as ReturnType<typeof settingsSection>) : ("appearance" as const);
     }
     return settingsSection();
@@ -610,6 +614,92 @@ function ProfilesSection() {
   );
 }
 
+const permissionLabels: Record<string, string> = {
+  camera: "Camera",
+  microphone: "Microphone",
+  geolocation: "Location",
+  notifications: "Notifications",
+  otherSensors: "Other sensors",
+  clipboardRead: "Clipboard",
+  multipleDownloads: "Multiple automatic downloads",
+  fileReadWrite: "File access",
+  autoplay: "Autoplay",
+  localFonts: "Local fonts",
+  midiSysex: "MIDI system exclusive",
+  windowManagement: "Window management",
+  unknown: "Other",
+};
+
+function SitesSettings() {
+  const confirm = useInlineConfirm();
+  const [site, setSite] = createSignal("");
+
+  createEffect(() => {
+    currentProfileKey();
+    sitesOp("list");
+  });
+
+  return (
+    <>
+      <Group title="Zoom levels">
+        <Show when={siteSettings().zoom.length > 0} fallback={<Row label="Sites you zoom are remembered here." />}>
+          <For each={siteSettings().zoom}>
+            {(entry) => (
+              <Row label={entry.host} desc={`${entry.percent}%`}>
+                <Button variant="ghost" onClick={() => sitesOp("resetZoom", { host: entry.host })}>
+                  Reset
+                </Button>
+              </Row>
+            )}
+          </For>
+        </Show>
+      </Group>
+      <Group title="Permissions">
+        <Show when={siteSettings().permissions.length > 0} fallback={<Row label="No stored site permissions." />}>
+          <For each={siteSettings().permissions}>
+            {(permission) => (
+              <Row
+                label={`${permissionLabels[permission.kind] ?? "Other"} — ${permission.allow ? "Allowed" : "Blocked"}`}
+                desc={permission.origin}
+              >
+                <Button
+                  variant="ghost"
+                  onClick={() =>
+                    sitesOp("removePermission", {
+                      origin: permission.origin,
+                      permissionKind: permission.kind,
+                    })
+                  }
+                >
+                  Remove
+                </Button>
+              </Row>
+            )}
+          </For>
+        </Show>
+      </Group>
+      <Group title="Clear data for a site" note="This doesn't clear browsing history or saved passwords.">
+        <Row label="Host or URL">
+          <span style={{ display: "flex", gap: "8px", width: "100%" }}>
+            <span style={{ flex: "1", "min-width": "120px" }}>
+              <TextInput value={site()} onInput={setSite} placeholder="example.com" />
+            </span>
+            <Button
+              variant={confirm.armedKey() === "clear-site" ? "danger" : "ghost"}
+              disabled={!site().trim()}
+              onClick={() =>
+                confirm.arm("clear-site", () => sitesOp("clearSite", { site: site().trim() }))
+              }
+            >
+              {confirm.armedKey() === "clear-site" ? "Confirm" : "Clear"}
+            </Button>
+          </span>
+        </Row>
+      </Group>
+    </>
+  );
+}
+
 function SectionBody(p: { sec: SettingsSection }) {
   return (
     <>
@@ -774,6 +864,10 @@ function SectionBody(p: { sec: SettingsSection }) {
 
       <Show when={p.sec === "passwords"}>
         <PasswordsSettings />
+      </Show>
+
+      <Show when={p.sec === "sites"}>
+        <SitesSettings />
       </Show>
 
       <Show when={p.sec === "agents"}>

@@ -252,6 +252,7 @@ impl Host {
             }
             Some("download") => self.on_download_message(w, &msg),
             Some("history") => self.on_history_message(w, &msg),
+            Some("sites") => self.on_sites_message(w, &msg),
             Some("import") => self.on_import_message(w, &msg),
             Some("thumbnails") => self.on_thumbnails(w, &msg),
             Some("password") => self.on_password_ui_message(w, &msg),
@@ -557,62 +558,24 @@ impl Host {
             self.history.delete_profile(profile.clone());
         } else {
             self.history.clear(profile.clone(), None);
+            self.clear_profile_site_zooms(&profile);
         }
-        let core = self.views.iter().find_map(|(tab, v)| {
-            let t = self.state.tab(*tab)?;
-            let key = self.state.tab_profile(t).unwrap_or_default();
-            (key == profile).then(|| v.core.clone())
-        });
-        let run = move |core: ICoreWebView2| {
-            unsafe {
-                let Ok(c13) = core.cast::<ICoreWebView2_13>() else { return };
-                let Ok(p) = c13.Profile() else { return };
-                if delete {
-                    if let Ok(p8) = p.cast::<ICoreWebView2Profile8>() {
-                        let _ = p8.Delete();
-                    } else if let Ok(p2) = p.cast::<ICoreWebView2Profile2>() {
-                        let _ = p2.ClearBrowsingDataAll(
-                            &ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(()))),
-                        );
-                    }
-                } else if let Ok(p2) = p.cast::<ICoreWebView2Profile2>() {
+        self.with_profile_core(&profile, move |core| unsafe {
+            let Ok(c13) = core.cast::<ICoreWebView2_13>() else { return };
+            let Ok(profile) = c13.Profile() else { return };
+            if delete {
+                if let Ok(p8) = profile.cast::<ICoreWebView2Profile8>() {
+                    let _ = p8.Delete();
+                } else if let Ok(p2) = profile.cast::<ICoreWebView2Profile2>() {
                     let _ = p2.ClearBrowsingDataAll(
                         &ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(()))),
                     );
                 }
+            } else if let Ok(p2) = profile.cast::<ICoreWebView2Profile2>() {
+                let _ = p2.ClearBrowsingDataAll(
+                    &ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(()))),
+                );
             }
-        };
-        if let Some(core) = core {
-            run(core);
-            return;
-        }
-        let Some(env) = self.env.clone() else { return };
-        let hwnd = self.focused().hwnd;
-        let name = profile.clone();
-        let named = (!name.is_empty()).then_some(name.as_str());
-        let _ = view::create(&env, hwnd, named, move |res| {
-            defer(move |_h| {
-                let Ok(comp) = res else { return };
-                unsafe {
-                    let Ok(ctl) = comp.cast::<ICoreWebView2Controller>() else { return };
-                    if let Ok(core) = ctl.CoreWebView2() {
-                        if let Ok(c13) = core.cast::<ICoreWebView2_13>() {
-                            if let Ok(p) = c13.Profile() {
-                                if delete {
-                                    if let Ok(p8) = p.cast::<ICoreWebView2Profile8>() {
-                                        let _ = p8.Delete();
-                                    }
-                                } else if let Ok(p2) = p.cast::<ICoreWebView2Profile2>() {
-                                    let _ = p2.ClearBrowsingDataAll(
-                                        &ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(()))),
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    let _ = ctl.Close();
-                }
-            });
         });
     }
 

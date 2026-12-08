@@ -15,6 +15,8 @@ pub mod passwords_host;
 pub mod pdf;
 pub mod prompts;
 pub mod site_permissions;
+pub mod site_zoom;
+pub mod sites;
 pub mod screenshot;
 pub mod tabs;
 pub mod ui;
@@ -307,6 +309,7 @@ pub struct Host {
     pub page_prompts: HashMap<u64, prompts::PendingPagePrompt>,
     pub next_page_prompt_id: u64,
     pub site_permissions: site_permissions::SitePermissions,
+    pub site_zoom: site_zoom::SiteZoom,
     /// Certificate exceptions granted by the user, scoped to this process.
     pub cert_allow: HashSet<String>,
     /// Tab -> ms timestamp of the last DownloadStarting: a navigation that
@@ -413,6 +416,7 @@ impl Host {
                 page_prompts: HashMap::new(),
                 next_page_prompt_id: 0,
                 site_permissions: site_permissions::SitePermissions::load(),
+                site_zoom: site_zoom::SiteZoom::load(),
                 cert_allow: HashSet::new(),
                 download_nav: HashMap::new(),
                 pdf_nav: HashMap::new(),
@@ -907,6 +911,7 @@ impl Host {
         self.vaults.remove(id);
         self.site_permissions.clear_profile(id);
         self.site_permissions.save();
+        self.clear_profile_site_zooms(id);
         // Extensions: drop the profile's membership; delete files when unused.
         let mut removed_files = false;
         for e in self.ext.list.iter_mut() {
@@ -1160,16 +1165,16 @@ impl Host {
                 }
             }
             Effect::Zoom(id, step) => {
-                if let Some(v) = self.views.get(&id) {
-                    unsafe {
-                        let mut current = 1.0;
-                        if v.ctl.ZoomFactor(&mut current).is_ok() {
-                            let zoom = next_zoom(current, step);
-                            if v.ctl.SetZoomFactor(zoom).is_ok() {
-                                self.send_for_tab(id, json!({ "kind": "zoom", "tab": id, "percent": (zoom * 100.0).round() as i32 }));
-                            }
-                        }
-                    }
+                let applied = self.views.get(&id).and_then(|v| unsafe {
+                    let mut current = 1.0;
+                    v.ctl.ZoomFactor(&mut current).ok()?;
+                    let zoom = next_zoom(current, step);
+                    v.ctl.SetZoomFactor(zoom).ok()?;
+                    Some(zoom)
+                });
+                if let Some(zoom) = applied {
+                    self.remember_user_site_zoom(id, zoom);
+                    self.send_for_tab(id, json!({ "kind": "zoom", "tab": id, "percent": (zoom * 100.0).round() as i32 }));
                 }
             }
             Effect::Theme => {
