@@ -139,6 +139,9 @@ impl Host {
                 }));
             }
             Some("identifier") => {
+                if self.is_private_tab(tab) {
+                    return;
+                }
                 let username: String = msg["username"]
                     .as_str()
                     .unwrap_or("")
@@ -158,7 +161,7 @@ impl Host {
             }
             Some("submit") => {
                 self.dismiss_autofill_for_tab(tab);
-                if !self.state.settings.save_passwords {
+                if self.is_private_tab(tab) || !self.state.settings.save_passwords {
                     return;
                 }
                 let mut username = msg["username"].as_str().unwrap_or("").trim().to_string();

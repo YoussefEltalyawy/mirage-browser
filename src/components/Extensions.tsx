@@ -1,6 +1,6 @@
 import { Show } from "solid-js";
 import { act, extensionOp, type Extension } from "../ipc";
-import { extensions } from "../store";
+import { currentSpace, extensions } from "../store";
 import { IconMore, IconPuzzle } from "./icons";
 import { closeMenu, openMenuAt, reopenMenu, type MenuItem } from "./Menu";
 
@@ -55,8 +55,10 @@ export default function ExtensionsButton() {
   };
 
   return (
-    <button ref={btn} class="icon-btn ext-btn" title="Extensions" onClick={open}>
-      <IconPuzzle />
-    </button>
+    <Show when={!currentSpace()?.private}>
+      <button ref={btn} class="icon-btn ext-btn" title="Extensions" onClick={open}>
+        <IconPuzzle />
+      </button>
+    </Show>
   );
 }

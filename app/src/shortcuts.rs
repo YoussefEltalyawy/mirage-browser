@@ -62,6 +62,7 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Action> {
         (0xDC, false) => Action::SplitView,
         (0xDC, true) => Action::SwapSplit { id: None },
         (0x4E, false) => Action::NewWindow,
+        (0x4E, true) => Action::NewPrivateWindow,
         (0x31..=0x38, false) => Action::SelectIndex { index: (vk - 0x31) as usize },
         (0x39, false) => Action::SelectLast,
         (0x31..=0x39, true) => Action::SwitchSpaceIndex { index: (vk - 0x31) as usize },
@@ -117,5 +118,11 @@ mod tests {
     #[test]
     fn history_chord_opens_history_page() {
         assert!(matches!(shortcut(0x48, true, false, false), Some(Action::OpenInternal { url }) if url == "mirage://history"));
+    }
+
+    #[test]
+    fn private_window_chord() {
+        assert!(matches!(shortcut(0x4E, true, true, false), Some(Action::NewPrivateWindow)));
+        assert!(matches!(shortcut(0x4E, true, false, false), Some(Action::NewWindow)));
     }
 }

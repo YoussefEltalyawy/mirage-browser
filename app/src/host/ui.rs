@@ -100,7 +100,7 @@ impl Host {
         }
         let Some(env) = self.env.clone() else { return };
         let Some(hwnd) = self.win(w).map(|win| win.hwnd) else { return };
-        let res = view::create(&env, hwnd, Some("mirage-ui"), move |res| {
+        let res = view::create(&env, hwnd, Some("mirage-ui"), false, move |res| {
             defer(move |h| match res {
                 Ok(comp) => h.ui_created(w, comp),
                 Err(e) => crate::fatal(&format!("Failed to create the browser UI: {e}")),
@@ -302,6 +302,7 @@ impl Host {
         let Some(space) = self.state.space(space_id) else { return };
         let profile = space.profile.clone().unwrap_or_default();
         let agent_space = space.is_agent();
+        let private_space = space.is_private();
         match msg["op"].as_str() {
             Some("suggest") => {
                 let Some(req_id) = msg["reqId"].as_u64() else { return };
@@ -313,14 +314,18 @@ impl Host {
                     agent_space,
                     &engine,
                 );
-                self.history.suggest(profile, q.clone(), 8, move |host, hits| {
-                    let inline = hits.iter().find_map(|hit| hit.inline.clone());
-                    let history = hits
-                        .into_iter()
-                        .map(|hit| json!({ "url": hit.url, "title": hit.title }))
-                        .collect::<Vec<_>>();
-                    host.send_to(w, json!({ "kind": "suggest", "reqId": req_id, "history": history, "inline": inline }));
-                });
+                if private_space || msg["private"].as_bool().unwrap_or(false) {
+                    self.send_to(w, json!({ "kind": "suggest", "reqId": req_id, "history": [], "inline": null }));
+                } else {
+                    self.history.suggest(profile, q.clone(), 8, move |host, hits| {
+                        let inline = hits.iter().find_map(|hit| hit.inline.clone());
+                        let history = hits
+                            .into_iter()
+                            .map(|hit| json!({ "url": hit.url, "title": hit.title }))
+                            .collect::<Vec<_>>();
+                        host.send_to(w, json!({ "kind": "suggest", "reqId": req_id, "history": history, "inline": inline }));
+                    });
+                }
                 if send_search {
                     thread::spawn(move || {
                         let search = crate::history::search_suggestion_url(&engine, &q)
@@ -423,11 +428,12 @@ impl Host {
                 .space(self.state.space_of(w))
                 .and_then(|space| space.profile.clone())
                 .unwrap_or_default();
+            let list = if self.is_private_window(w) { json!([]) } else { json!(self.ext.list_for(&key)) };
             self.send_to(
                 w,
                 json!({
                     "kind": "extensions",
-                    "list": self.ext.list_for(&key),
+                    "list": list,
                     "updateRunning": self.ext.update_running,
                     "updateStatus": self.ext.update_status_name(),
                     "updateCount": self.ext.update_count,
@@ -651,6 +657,9 @@ impl Host {
         for sid in msg["spaces"].as_array().into_iter().flatten().filter_map(|v| v.as_u64()) {
             let space = sid as crate::state::SpaceId;
             let Some(s) = self.state.space(space) else { continue };
+            if s.is_private() {
+                continue;
+            }
             let Some(tab) = s.active else { continue };
             if let Some(url) = self.thumb_cache.get(&tab) {
                 cached.insert(sid.to_string(), json!(url));
@@ -671,7 +680,7 @@ impl Host {
     /// capture (only requested while the overview covers the window, so the
     /// unhide is never seen) and hidden again once the preview lands.
     pub fn capture_thumb(&mut self, tab: crate::state::TabId) {
-        if self.thumb_pending.contains_key(&tab) {
+        if self.is_private_tab(tab) || self.thumb_pending.contains_key(&tab) {
             return;
         }
         let Some(space) = self.state.tab(tab).map(|t| t.space) else { return };

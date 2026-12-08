@@ -181,6 +181,7 @@ const SHORTCUTS: [string, string][] = [
   ["Split View", "Ctrl + \\"],
   ["Swap split panes", "Ctrl + Shift + \\"],
   ["New window", "Ctrl + N"],
+  ["New private window", "Ctrl + Shift + N"],
   ["Settings", "Ctrl + ,"],
 ];
 
@@ -405,12 +406,12 @@ function ProfilesSection() {
   const [renamingId, setRenamingId] = createSignal<string | null>(null);
   const profiles = () => state.profiles ?? [];
   const spaceCount = (key: string | null) =>
-    state.spaces.filter((s) => !s.agent && !(s.profile ?? "").startsWith("agent-") && (s.profile ?? null) === key).length;
+    state.spaces.filter((s) => !s.private && !s.agent && !(s.profile ?? "").startsWith("agent-") && (s.profile ?? null) === key).length;
 
   const clearData = (key: string) => send({ kind: "profile", op: "clearData", id: key });
 
   const spacesOf = (key: string | null) =>
-    state.spaces.filter((s) => !s.agent && !(s.profile ?? "").startsWith("agent-") && (s.profile ?? null) === key);
+    state.spaces.filter((s) => !s.private && !s.agent && !(s.profile ?? "").startsWith("agent-") && (s.profile ?? null) === key);
 
   /** Small hue-dot chips for the profile's Spaces; clicking switches to the Space. */
   const chips = (key: string | null) => (
@@ -436,7 +437,7 @@ function ProfilesSection() {
   /** "Add a Space…" menu: Spaces from other profiles move here on select. */
   const addSpaceMenu = (e: MouseEvent, key: string | null) => {
     const others = state.spaces.filter(
-      (s) => !s.agent && !(s.profile ?? "").startsWith("agent-") && (s.profile ?? null) !== key,
+      (s) => !s.private && !s.agent && !(s.profile ?? "").startsWith("agent-") && (s.profile ?? null) !== key,
     );
     const items: MenuItem[] = others.length
       ? others.map((s) => ({

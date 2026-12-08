@@ -576,13 +576,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_ENDSESSION if wparam.0 != 0 => {
             if with_host(|h| {
                 h.capture_all_placements();
-                h.writer.flush(&h.state);
+                h.writer.flush(&h.state.persistable());
             })
             .is_none()
             {
                 super::defer(|h| {
                     h.capture_all_placements();
-                    h.writer.flush(&h.state);
+                    h.writer.flush(&h.state.persistable());
                 });
             }
             LRESULT(0)

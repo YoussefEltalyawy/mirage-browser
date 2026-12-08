@@ -2239,6 +2239,35 @@ kbd {
   background: var(--fg-3);
 }
 
+.space-dot.private {
+  color: var(--fg-2);
+  background: var(--hover);
+}
+
+.space-dot.private:hover {
+  background: var(--press);
+}
+
+.space-dot.private.active {
+  color: var(--fg);
+  background: var(--card-edge);
+}
+
+.private-space-label {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--fg-3);
+  font-size: 10px;
+  font-weight: 550;
+}
+
+.private-space-label svg {
+  width: 12px;
+  height: 12px;
+}
+
 /* Edge glow while an agent controls the current Space: an inner glow that hugs
    the page frame's edges (strongest at the border, gone well before centre)
    plus a dot texture masked to the same rim. Lives inside .content so it is

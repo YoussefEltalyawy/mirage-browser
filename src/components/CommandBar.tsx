@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
 import { act, actTyped, historyOp, nextHistoryRequestId, on, passwordOp, send, type Action, type HistoryHit, type Tab } from "../ipc";
 import { activeTab, commandOpen, currentProfileKey, currentSpace, dark, openSettings, setCommandOpen, setOverviewOpen, setSettingsOpen, state } from "../store";
-import { IconGlobe, IconPlus, IconSearch } from "./icons";
+import { IconGlobe, IconMask, IconPlus, IconSearch } from "./icons";
 
 interface Item {
   key: string;
@@ -60,9 +60,10 @@ const TabIcon = (p: { tab?: Tab; favicon?: string | null }) => {
 function commands(): Item[] {
   const t = activeTab();
   const site = t ? httpSiteHost(t.url) : null;
+  const privateSpace = currentSpace()?.private ?? false;
   const c = (key: string, title: string, a: Action, subtitle?: string): Item => ({ key, title, subtitle, kind: "command", run: run(a) });
   return [
-    ...(t ? [c("ess", t.essential ? "Remove from Essentials" : "Add to Essentials", { type: "toggleEssential", id: t.id }, "Ctrl+Shift+D"),
+    ...(t ? [...(!privateSpace ? [c("ess", t.essential ? "Remove from Essentials" : "Add to Essentials", { type: "toggleEssential", id: t.id }, "Ctrl+Shift+D")] : []),
              c("pin", t.pinned ? "Unpin tab" : "Pin tab", { type: "togglePin", id: t.id }, "Ctrl+D"),
              c("dup", "Duplicate tab", { type: "duplicate", id: t.id }),
              c("close", "Close tab", { type: "closeTab", id: t.id }, "Ctrl+W"),
@@ -71,7 +72,7 @@ function commands(): Item[] {
              c("mute", t.muted ? "Unmute tab" : "Mute tab", { type: "toggleMute", id: t.id }),
              { key: "copy", title: "Copy URL", kind: "command" as const, run: () => void navigator.clipboard.writeText(t.url).finally(() => { setCommandOpen(false); act({ type: "focusContent" }); }) }]
         : []),
-    ...(site ? [{
+    ...(site && !privateSpace ? [{
       key: "clear-site",
       title: "Clear data for this site",
       subtitle: site,
@@ -81,7 +82,7 @@ function commands(): Item[] {
         send({ kind: "sites", op: "clearSite", site });
       },
     }] : []),
-    c("reopen", "Reopen closed tab", { type: "reopenClosed" }, "Ctrl+Shift+T"),
+    ...(!privateSpace ? [c("reopen", "Reopen closed tab", { type: "reopenClosed" }, "Ctrl+Shift+T")] : []),
     c("pdf", "Open & Edit PDF…", { type: "openPdf" }, "Ctrl+O"),
     c("shot", "Screenshot: select area", { type: "screenshot", mode: "region" }, "Ctrl+Shift+S"),
     c("shotv", "Screenshot: visible page", { type: "screenshot", mode: "visible" }),
@@ -103,12 +104,13 @@ function commands(): Item[] {
     c("swapsplit", "Swap split sides", { type: "swapSplit" }, "Ctrl+Shift+\\"),
     c("unsplit", "Unsplit tabs", { type: "unsplit" }),
     c("newwin", "New window", { type: "newWindow" }, "Ctrl+N"),
+    { key: "new-private-window", title: "New private window", subtitle: "Ctrl+Shift+N", kind: "command", icon: <IconMask />, run: run({ type: "newPrivateWindow" }) },
     c("quit", "Exit Mirage", { type: "quit" }),
     c("sidebar", "Toggle sidebar", { type: "toggleSidebar" }, "Ctrl+S"),
     c("clear", "Clear Today tabs", { type: "clearToday" }),
-    c("space", "New space", { type: "newSpace" }),
+    ...(!privateSpace ? [c("space", "New space", { type: "newSpace" })] : []),
     ...state.spaces
-      .filter((s) => s.id !== state.currentSpace)
+      .filter((s) => !privateSpace && !s.private && s.id !== state.currentSpace)
       .map((s) => c(`sp${s.id}`, `Switch to ${s.name}`, { type: "switchSpace", id: s.id }, `Ctrl+Shift+${state.spaces.indexOf(s) + 1}`)),
   ];
 }
@@ -132,7 +134,7 @@ export default function CommandBar() {
     setHistoryHits([]);
     const timer = window.setTimeout(() => {
       historyReqId = nextHistoryRequestId();
-      historyOp("suggest", { q, reqId: historyReqId });
+      historyOp("suggest", { q, reqId: historyReqId, private: !!currentSpace()?.private });
     }, 150);
     onCleanup(() => window.clearTimeout(timer));
   });
@@ -163,14 +165,15 @@ export default function CommandBar() {
     const ql = q.toLowerCase();
     const cur = currentProfileKey();
     const inAgent = !!currentSpace()?.agent;
+    const privateSpace = currentSpace()?.private ?? false;
     const spaceOk = (id: number) => {
       const s = state.spaces.find((x) => x.id === id);
-      return !!s && (s.profile ?? null) === cur && (inAgent || !s.agent);
+      return !!s && (privateSpace ? s.private && s.id === state.currentSpace : !s.private && (s.profile ?? null) === cur && (inAgent || !s.agent));
     };
-    const inProfile = (t: Tab) => (t.essential ? (t.essentialProfile ?? null) === cur : spaceOk(t.space));
+    const inProfile = (t: Tab) => (privateSpace ? !t.essential && t.space === state.currentSpace : t.essential ? (t.essentialProfile ?? null) === cur : spaceOk(t.space));
     const badge = (t: Tab) => (t.essential ? "Essential" : t.space === state.currentSpace ? undefined : state.spaces.find((s) => s.id === t.space)?.name);
     const tabs = state.tabs.filter((t) => t.id !== currentSpace()?.active && inProfile(t));
-    const closed = state.closed.map((c, i) => ({ c, i })).filter(({ c }) => spaceOk(c.space));
+    const closed = privateSpace ? [] : state.closed.map((c, i) => ({ c, i })).filter(({ c }) => spaceOk(c.space));
     if (!q) {
       const recent = [...tabs].sort((a, b) => b.lastActive - a.lastActive).slice(0, 6);
       return [

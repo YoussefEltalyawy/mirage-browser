@@ -121,7 +121,7 @@ export default function Omnibox(p: { adaptive?: boolean }) {
     const timer = window.setTimeout(() => {
       requestId = nextHistoryRequestId();
       requestedQuery = query;
-      historyOp("suggest", { q: query, reqId: requestId });
+      historyOp("suggest", { q: query, reqId: requestId, private: !!state.spaces.find((space) => space.id === state.currentSpace)?.private });
     }, 150);
     onCleanup(() => window.clearTimeout(timer));
   });
