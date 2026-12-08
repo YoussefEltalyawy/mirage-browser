@@ -560,21 +560,32 @@ impl Host {
             self.history.clear(profile.clone(), None);
             self.clear_profile_site_zooms(&profile);
         }
-        self.with_profile_core(&profile, move |core| unsafe {
-            let Ok(c13) = core.cast::<ICoreWebView2_13>() else { return };
-            let Ok(profile) = c13.Profile() else { return };
+        self.with_profile_core(&profile, move |core, lease| unsafe {
+            let Ok(c13) = core.cast::<ICoreWebView2_13>() else {
+                drop(lease);
+                return;
+            };
+            let Ok(profile) = c13.Profile() else {
+                drop(lease);
+                return;
+            };
             if delete {
                 if let Ok(p8) = profile.cast::<ICoreWebView2Profile8>() {
                     let _ = p8.Delete();
-                } else if let Ok(p2) = profile.cast::<ICoreWebView2Profile2>() {
-                    let _ = p2.ClearBrowsingDataAll(
-                        &ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(()))),
-                    );
+                    drop(lease);
+                    return;
                 }
-            } else if let Ok(p2) = profile.cast::<ICoreWebView2Profile2>() {
-                let _ = p2.ClearBrowsingDataAll(
-                    &ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(()))),
-                );
+            }
+            let Ok(p2) = profile.cast::<ICoreWebView2Profile2>() else {
+                drop(lease);
+                return;
+            };
+            let handler = ClearBrowsingDataCompletedHandler::create(Box::new(move |_| {
+                defer(move |_| drop(lease));
+                Ok(())
+            }));
+            if let Err(error) = p2.ClearBrowsingDataAll(&handler) {
+                eprintln!("[profile] clear browsing data failed: {error}");
             }
         });
     }

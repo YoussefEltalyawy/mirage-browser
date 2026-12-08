@@ -631,7 +631,7 @@ const permissionLabels: Record<string, string> = {
 };
 
 function SitesSettings() {
-  const confirm = useInlineConfirm();
+  const confirm = useInlineConfirm(15_000);
   const [site, setSite] = createSignal("");
 
   createEffect(() => {

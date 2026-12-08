@@ -13,7 +13,52 @@ use windows::core::{Interface, HSTRING, PWSTR};
 
 use super::{defer, view, Host as BrowserHost};
 
-type PermissionEntries = Vec<(String, String, bool)>;
+pub type PermissionEntries = Vec<(String, String, bool)>;
+
+const PROFILE_CONTROLLER_LEASE_TIMEOUT_MS: u32 = 30_000;
+const PROFILE_CONTROLLER_LEASE_LINGER_MS: u32 = 15_000;
+
+pub struct ProfileCoreLease {
+    controller: Rc<RefCell<Option<ICoreWebView2Controller>>>,
+}
+
+impl ProfileCoreLease {
+    fn live() -> Self {
+        Self {
+            controller: Rc::new(RefCell::new(None)),
+        }
+    }
+
+    fn temporary(controller: ICoreWebView2Controller) -> Self {
+        Self {
+            controller: Rc::new(RefCell::new(Some(controller))),
+        }
+    }
+}
+
+impl Drop for ProfileCoreLease {
+    fn drop(&mut self) {
+        if self.controller.borrow().is_none() {
+            return;
+        }
+        let controller = self.controller.clone();
+        defer(move |host| {
+            host.after(PROFILE_CONTROLLER_LEASE_LINGER_MS, move |_| {
+                close_profile_controller(&controller);
+            });
+        });
+    }
+}
+
+fn close_profile_controller(controller: &Rc<RefCell<Option<ICoreWebView2Controller>>>) -> bool {
+    let Some(controller) = controller.borrow_mut().take() else {
+        return false;
+    };
+    unsafe {
+        let _ = controller.Close();
+    }
+    true
+}
 
 fn normalize_site(input: &str) -> Option<String> {
     let input = input.trim();
@@ -229,11 +274,17 @@ impl PermissionResetQueue {
             return;
         };
         let callback_queue = queue.clone();
+        let completion_origin = origin.clone();
         let handler = SetPermissionStateCompletedHandler::create(Box::new(move |result| {
-            match result {
+            if let Err(error) = &result {
+                eprintln!(
+                    "[sites] SetPermissionState completion error for {kind:?} {completion_origin}: {error}"
+                );
+            }
+            defer(move |_| match result {
                 Ok(()) => Self::next(callback_queue),
                 Err(error) => callback_queue.finish(Err(error.to_string())),
-            }
+            });
             Ok(())
         }));
         let origin_string = HSTRING::from(origin.as_str());
@@ -299,6 +350,75 @@ fn clear_site_permissions(
     done: impl FnOnce(Result<(), String>) + 'static,
 ) {
     PermissionResetQueue::start(profile, permissions, done);
+}
+
+fn clear_site_data_after_permission_query(
+    core: ICoreWebView2,
+    reset_profile: ICoreWebView2Profile4,
+    lease: ProfileCoreLease,
+    profile: String,
+    host: String,
+    stored_permissions: Vec<(String, String)>,
+    live_origins: Vec<String>,
+    native_entries: PermissionEntries,
+) {
+    let mut additional_origins = stored_permissions
+        .iter()
+        .map(|(origin, _)| origin.clone())
+        .collect::<Vec<_>>();
+    additional_origins.extend(live_origins);
+    additional_origins.extend(native_entries.iter().map(|(origin, _, _)| origin.clone()));
+    let origins = storage_origins_for_host(&host, &additional_origins);
+    let permissions = permissions_to_reset(&host, &stored_permissions, &native_entries);
+    let cookie_core = core.clone();
+    let cookie_host = host;
+    let cookie_profile = profile;
+    clear_storage_origins(core, origins, move |result| match result {
+        Err(error) => defer(move |host| {
+            host.emit_toast_for_profile(
+                &cookie_profile,
+                &format!("Could not clear data for {cookie_host}: {error}"),
+            );
+            drop(lease);
+        }),
+        Ok(()) => {
+            eprintln!("[sites] storage clear finished for {cookie_host}");
+            clear_cookies(cookie_core, cookie_host.clone(), move |result| match result {
+                Err(error) => defer(move |host| {
+                    host.emit_toast_for_profile(
+                        &cookie_profile,
+                        &format!("Could not clear data for {cookie_host}: {error}"),
+                    );
+                    drop(lease);
+                }),
+                Ok(()) => {
+                    eprintln!("[sites] cookies clear finished for {cookie_host}");
+                    clear_site_permissions(
+                        reset_profile,
+                        permissions,
+                        move |result| match result {
+                            Err(error) => defer(move |host| {
+                                host.emit_toast_for_profile(
+                                    &cookie_profile,
+                                    &format!("Could not clear data for {cookie_host}: {error}"),
+                                );
+                                drop(lease);
+                            }),
+                            Ok(()) => {
+                                eprintln!(
+                                    "[sites] permissions clear finished for {cookie_host}"
+                                );
+                                defer(move |host| {
+                                    drop(lease);
+                                    host.finish_clear_site_data(&cookie_profile, &cookie_host);
+                                });
+                            }
+                        },
+                    );
+                }
+            });
+        }
+    });
 }
 
 fn clear_origin(
@@ -412,7 +532,6 @@ impl BrowserHost {
         &self,
         window: crate::state::WindowId,
         profile: &str,
-        native_permissions: PermissionEntries,
     ) {
         if !self.wins.contains_key(&window) || self.profile_key_for_window(window) != profile {
             return;
@@ -425,8 +544,10 @@ impl BrowserHost {
             .map(|(host, factor)| json!({ "host": host, "percent": (factor * 100.0).round() as i32 }))
             .collect();
         let mut permissions = BTreeMap::new();
-        for (origin, kind, allow) in native_permissions {
-            permissions.insert((origin, kind), allow);
+        if let Some(native_permissions) = self.sites_native.get(&profile) {
+            for (origin, kind, allow) in native_permissions {
+                permissions.insert((origin.clone(), kind.clone()), *allow);
+            }
         }
         for (origin, kind, allow) in self.site_permissions.list(&profile) {
             permissions.insert((origin, kind), allow);
@@ -440,50 +561,70 @@ impl BrowserHost {
 
     pub fn emit_sites_for_window(&mut self, window: crate::state::WindowId) {
         let profile = self.profile_key_for_window(window);
-        self.send_sites_snapshot(window, &profile, Vec::new());
+        self.refresh_sites_for_profile(profile);
+    }
+
+    pub fn emit_sites_cached(&self, profile: &str) {
+        let windows: Vec<_> = self.wins.keys().copied().collect();
+        for window in windows {
+            if self.profile_key_for_window(window) == profile {
+                self.send_sites_snapshot(window, profile);
+            }
+        }
+    }
+
+    pub fn emit_sites_for_profile(&mut self, profile: &str) {
+        self.refresh_sites_for_profile(profile.to_owned());
+    }
+
+    fn refresh_sites_for_profile(&mut self, profile: String) {
+        if !self
+            .wins
+            .keys()
+            .any(|window| self.profile_key_for_window(*window) == profile)
+        {
+            return;
+        }
         let callback_profile = profile.clone();
-        let scheduled = self.with_profile_core(&profile, move |core| {
+        let failure_profile = profile.clone();
+        let scheduled = self.with_profile_core(&profile, move |core, lease| {
             let profile4 = match profile4_from_core(&core) {
                 Ok(profile) => profile,
                 Err(error) => {
                     eprintln!("[sites] {error}");
                     defer(move |host| {
+                        host.emit_sites_cached(&callback_profile);
                         host.emit_toast_for_profile(
                             &callback_profile,
                             &format!("Could not read saved site permissions: {error}"),
                         );
+                        drop(lease);
                     });
                     return;
                 }
             };
-            let result_profile = callback_profile.clone();
             get_permission_entries(profile4, move |result| match result {
                 Ok(permissions) => defer(move |host| {
-                    host.send_sites_snapshot(window, &result_profile, permissions);
+                    host.sites_native.insert(callback_profile.clone(), permissions);
+                    host.emit_sites_cached(&callback_profile);
+                    drop(lease);
                 }),
                 Err(error) => {
                     eprintln!("[sites] could not read saved site permissions: {error}");
                     defer(move |host| {
-                        host.send_sites_snapshot(window, &result_profile, Vec::new());
+                        host.emit_sites_cached(&callback_profile);
                         host.emit_toast_for_profile(
-                            &result_profile,
+                            &callback_profile,
                             &format!("Could not read saved site permissions: {error}"),
                         );
+                        drop(lease);
                     });
                 }
             });
         });
         if !scheduled {
             eprintln!("[sites] no WebView2 profile core for saved permission list");
-        }
-    }
-
-    pub fn emit_sites_for_profile(&mut self, profile: &str) {
-        let windows: Vec<_> = self.wins.keys().copied().collect();
-        for window in windows {
-            if self.profile_key_for_window(window) == profile {
-                self.emit_sites_for_window(window);
-            }
+            self.emit_sites_cached(&failure_profile);
         }
     }
 
@@ -498,7 +639,7 @@ impl BrowserHost {
         let callback_profile = profile.clone();
         let failure_profile = profile.clone();
         let failure_origin = origin.clone();
-        let scheduled = self.with_profile_core(&profile, move |core| {
+        let scheduled = self.with_profile_core(&profile, move |core, lease| {
             let profile = callback_profile;
             let profile4 = match profile4_from_core(&core) {
                 Ok(profile) => profile,
@@ -509,6 +650,7 @@ impl BrowserHost {
                             &profile,
                             &format!("Could not remove permission for {origin}: {error}"),
                         );
+                        drop(lease);
                     });
                     return;
                 }
@@ -518,9 +660,11 @@ impl BrowserHost {
                     Ok(()) => {
                         host.site_permissions.remove(&profile, &origin, &kind_name);
                         host.site_permissions.save();
+                        drop(lease);
                         host.emit_sites_for_profile(&profile);
                     }
                     Err(error) => {
+                        drop(lease);
                         eprintln!("[sites] could not remove permission for {origin}: {error}");
                         host.emit_toast_for_profile(
                             &profile,
@@ -550,7 +694,7 @@ impl BrowserHost {
         for host in hosts {
             self.apply_site_zoom_to_host(profile, &host, 1.0);
         }
-        self.emit_sites_for_profile(profile);
+        self.emit_sites_cached(profile);
     }
 
     fn emit_toast_for_profile(&self, profile: &str, text: &str) {
@@ -575,7 +719,7 @@ impl BrowserHost {
                 self.site_zoom.clear_host(&profile, &host);
                 self.site_zoom.save();
                 self.apply_site_zoom_to_host(&profile, &host, 1.0);
-                self.emit_sites_for_profile(&profile);
+                self.emit_sites_cached(&profile);
             }
             Some("removePermission") => {
                 if let (Some(origin), Some(kind)) =
@@ -595,16 +739,15 @@ impl BrowserHost {
     pub fn with_profile_core(
         &mut self,
         profile: &str,
-        run: impl FnOnce(ICoreWebView2) + 'static,
+        run: impl FnOnce(ICoreWebView2, ProfileCoreLease) + 'static,
     ) -> bool {
-        let mut run = Some(run);
         let live_core = self.views.iter().find_map(|(tab, view)| {
             let tab_state = self.state.tab(*tab)?;
             let key = self.state.tab_profile(tab_state).unwrap_or_default();
             (key == profile).then(|| view.core.clone())
         });
         if let Some(core) = live_core {
-            run.take().unwrap()(core);
+            run(core, ProfileCoreLease::live());
             return true;
         }
         let Some(environment) = self.env.clone() else {
@@ -614,7 +757,7 @@ impl BrowserHost {
         let name = profile.to_owned();
         let named = (!name.is_empty()).then_some(name.as_str());
         let created = view::create(&environment, hwnd, named, move |result| {
-            defer(move |_host| {
+            defer(move |host| {
                 let Ok(composition) = result else { return };
                 unsafe {
                     let Ok(controller) = composition.cast::<ICoreWebView2Controller>() else {
@@ -624,10 +767,14 @@ impl BrowserHost {
                         let _ = controller.Close();
                         return;
                     };
-                    if let Some(run) = run {
-                        run(core);
-                    }
-                    let _ = controller.Close();
+                    let lease = ProfileCoreLease::temporary(controller);
+                    let timeout_controller = lease.controller.clone();
+                    host.after(PROFILE_CONTROLLER_LEASE_TIMEOUT_MS, move |_| {
+                        if close_profile_controller(&timeout_controller) {
+                            eprintln!("[sites] temporary profile controller lease timed out");
+                        }
+                    });
+                    run(core, lease);
                 }
             });
         });
@@ -664,7 +811,7 @@ impl BrowserHost {
         self.site_zoom.set(&profile, &host, factor);
         self.site_zoom.save();
         self.apply_site_zoom_to_host(&profile, &host, factor);
-        self.emit_sites_for_profile(&profile);
+        self.emit_sites_cached(&profile);
     }
 
     fn set_view_zoom_if_changed(&self, tab: crate::state::TabId, factor: f64) {
@@ -722,7 +869,7 @@ impl BrowserHost {
         let profile = profile_key.clone();
         let failure_profile = profile_key.clone();
         let failure_host = host.clone();
-        let scheduled = self.with_profile_core(&profile_key, move |core| {
+        let scheduled = self.with_profile_core(&profile_key, move |core, lease| {
             let error_profile = profile.clone();
             let error_host = host.clone();
             let permission_profile = match profile4_from_core(&core) {
@@ -734,89 +881,37 @@ impl BrowserHost {
                             &error_profile,
                             &format!("Could not clear data for {error_host}: {error}"),
                         );
+                        drop(lease);
                     });
                     return;
                 }
             };
             let reset_profile = permission_profile.clone();
-            let cookie_core = core.clone();
-            let cookie_host = host.clone();
-            let cookie_profile = profile.clone();
+            let cache_profile = profile.clone();
+            let clear_profile = profile;
+            let clear_host = host.clone();
             get_permission_entries(permission_profile, move |result| match result {
                 Err(error) => defer(move |host| {
                     host.emit_toast_for_profile(
-                        &cookie_profile,
-                        &format!("Could not clear data for {cookie_host}: {error}"),
+                        &error_profile,
+                        &format!("Could not read saved site permissions: {error}"),
+                    );
+                    drop(lease);
+                }),
+                Ok(native_entries) => defer(move |host| {
+                    host.sites_native
+                        .insert(cache_profile, native_entries.clone());
+                    clear_site_data_after_permission_query(
+                        core,
+                        reset_profile,
+                        lease,
+                        clear_profile,
+                        clear_host,
+                        stored_permissions,
+                        live_origins,
+                        native_entries,
                     );
                 }),
-                Ok(native_entries) => {
-                    let mut additional_origins = stored_permissions
-                        .iter()
-                        .map(|(origin, _)| origin.clone())
-                        .collect::<Vec<_>>();
-                    additional_origins.extend(live_origins);
-                    additional_origins.extend(
-                        native_entries
-                            .iter()
-                            .map(|(origin, _, _)| origin.clone()),
-                    );
-                    let origins = storage_origins_for_host(&cookie_host, &additional_origins);
-                    let permissions =
-                        permissions_to_reset(&cookie_host, &stored_permissions, &native_entries);
-                    clear_storage_origins(core, origins, move |result| match result {
-                        Err(error) => defer(move |host| {
-                            host.emit_toast_for_profile(
-                                &cookie_profile,
-                                &format!("Could not clear data for {cookie_host}: {error}"),
-                            );
-                        }),
-                        Ok(()) => {
-                            eprintln!("[sites] storage clear finished for {cookie_host}");
-                            clear_cookies(cookie_core, cookie_host.clone(), move |result| {
-                                match result {
-                                    Err(error) => defer(move |host| {
-                                        host.emit_toast_for_profile(
-                                            &cookie_profile,
-                                            &format!(
-                                                "Could not clear data for {cookie_host}: {error}"
-                                            ),
-                                        );
-                                    }),
-                                    Ok(()) => {
-                                        eprintln!(
-                                            "[sites] cookies clear finished for {cookie_host}"
-                                        );
-                                        clear_site_permissions(
-                                            reset_profile,
-                                            permissions,
-                                            move |result| match result {
-                                                Err(error) => defer(move |host| {
-                                                    host.emit_toast_for_profile(
-                                                        &cookie_profile,
-                                                        &format!(
-                                                            "Could not clear data for {cookie_host}: {error}"
-                                                        ),
-                                                    );
-                                                }),
-                                                Ok(()) => {
-                                                    eprintln!(
-                                                        "[sites] permissions clear finished for {cookie_host}"
-                                                    );
-                                                    defer(move |host| {
-                                                        host.finish_clear_site_data(
-                                                            &cookie_profile,
-                                                            &cookie_host,
-                                                        );
-                                                    });
-                                                }
-                                            },
-                                        );
-                                    }
-                                }
-                            });
-                        }
-                    });
-                }
             });
         });
         if !scheduled {

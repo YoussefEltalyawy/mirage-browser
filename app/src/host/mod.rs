@@ -310,6 +310,7 @@ pub struct Host {
     pub next_page_prompt_id: u64,
     pub site_permissions: site_permissions::SitePermissions,
     pub site_zoom: site_zoom::SiteZoom,
+    pub sites_native: HashMap<String, sites::PermissionEntries>,
     /// Certificate exceptions granted by the user, scoped to this process.
     pub cert_allow: HashSet<String>,
     /// Tab -> ms timestamp of the last DownloadStarting: a navigation that
@@ -417,6 +418,7 @@ impl Host {
                 next_page_prompt_id: 0,
                 site_permissions: site_permissions::SitePermissions::load(),
                 site_zoom: site_zoom::SiteZoom::load(),
+                sites_native: HashMap::new(),
                 cert_allow: HashSet::new(),
                 download_nav: HashMap::new(),
                 pdf_nav: HashMap::new(),

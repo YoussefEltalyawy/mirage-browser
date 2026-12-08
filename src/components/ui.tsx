@@ -312,9 +312,8 @@ export function TextInput(p: {
 
 /* --------------------------------------------- inline destructive confirm */
 
-/** Inline confirm state machine: first `arm` call arms the key (6s auto-cancel),
- *  the second fires. Rows render the confirm UI while `armedKey() === key`. */
-export function useInlineConfirm() {
+/** Inline confirm state machine: the second `arm` call fires; the first auto-cancels. */
+export function useInlineConfirm(autoCancelMs = 6000) {
   const [armedKey, setArmedKey] = createSignal<string | null>(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const arm = (key: string, fn: () => void) => {
@@ -325,7 +324,7 @@ export function useInlineConfirm() {
     } else {
       setArmedKey(key);
       clearTimeout(timer);
-      timer = setTimeout(() => setArmedKey(null), 6000);
+      timer = setTimeout(() => setArmedKey(null), autoCancelMs);
     }
   };
   const cancel = () => {

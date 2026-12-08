@@ -405,11 +405,13 @@ impl Host {
             } => (args, deferral, profile, origin, permission),
             _ => unreachable!(),
         };
-        if let Some(origin) = origin {
+        let refresh_sites = if let Some(origin) = origin {
             self.site_permissions.set(&profile, &origin, &permission, allow);
             self.site_permissions.save();
-            self.emit_sites_for_profile(&profile);
-        }
+            true
+        } else {
+            false
+        };
         unsafe {
             let state = if allow {
                 COREWEBVIEW2_PERMISSION_STATE_ALLOW
@@ -421,6 +423,9 @@ impl Host {
                 let _ = args3.SetSavesInProfile(true);
             }
             let _ = deferral.Complete();
+        }
+        if refresh_sites {
+            self.emit_sites_for_profile(&profile);
         }
         self.send_for_tab(tab, json!({"kind": "pagePromptClosed", "id": id}));
     }
