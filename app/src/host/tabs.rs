@@ -648,23 +648,8 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 let shift = pressed(VK_SHIFT);
                 let alt = pressed(VK_MENU);
                 let bare = !ctrl && !shift && !alt;
-                // Fullscreen escape hatches. When the fullscreen tab was closed or we
-                // switched away, the page on screen has no fullscreenElement, so neither
-                // WebView2 nor the page would ever leave fullscreen — trap. F11 always
-                // exits; Escape exits only when the page itself is NOT in DOM fullscreen
-                // (when it is, WebView2/page handle Escape normally).
-                if bare && vk == 0x7A {
-                    let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
-                    args.PhysicalKeyStatus(&mut status)?;
-                    if !status.WasKeyDown.as_bool() {
-                        defer(move |h| {
-                            let w = h.win_of_tab(id);
-                            if h.win(w).is_some_and(|win| win.fullscreen.is_some()) {
-                                h.exit_fullscreen(w);
-                            }
-                        });
-                    }
-                } else if bare && vk == 0x1B {
+                // Escape exits window fullscreen only when the page is not in DOM fullscreen.
+                if bare && vk == 0x1B {
                     let dom_fs = ctl
                         .as_ref()
                         .and_then(|c| c.CoreWebView2().ok())
@@ -722,6 +707,7 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
                 args.Uri(&mut p)?;
                 let uri = take(p);
                 defer(move |h| h.dismiss_page_prompts_for_tab(id));
+                defer(move |h| h.dismiss_autofill_for_tab(id));
                 if uri == "mirage://cert-proceed" {
                     args.SetCancel(true)?;
                     defer(move |h| {
@@ -970,6 +956,7 @@ fn configure(v: &View, id: TabId) -> windows::core::Result<()> {
         core.add_SourceChanged(
             &SourceChangedEventHandler::create(Box::new(move |wv, _| {
                 let Some(wv) = wv else { return Ok(()) };
+                defer(move |h| h.dismiss_autofill_for_tab(id));
                 let mut p = PWSTR::null();
                 wv.Source(&mut p)?;
                 let url = take(p);

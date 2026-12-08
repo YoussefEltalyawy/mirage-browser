@@ -21,6 +21,16 @@ const MIN_H: i32 = 420;
 pub const OPEN_NEW_WINDOW_TOKEN: &str = "\u{1}new-window";
 pub const COPYDATA_OPEN: usize = 0x4D49;
 
+fn clamp_to_work(rect: RECT, work: RECT) -> RECT {
+    let work_width = work.right.saturating_sub(work.left).max(0);
+    let work_height = work.bottom.saturating_sub(work.top).max(0);
+    let width = rect.right.saturating_sub(rect.left).max(0).min(work_width);
+    let height = rect.bottom.saturating_sub(rect.top).max(0).min(work_height);
+    let left = rect.left.clamp(work.left, work.right.saturating_sub(width));
+    let top = rect.top.clamp(work.top, work.bottom.saturating_sub(height));
+    RECT { left, top, right: left + width, bottom: top + height }
+}
+
 pub fn create(placement: Option<Placement>, win_id: WindowId) -> Result<HWND> {
     unsafe {
         let instance = GetModuleHandleW(None)?;
@@ -444,9 +454,50 @@ impl Host {
         let hwnd = self.win(source)?.hwnd;
         unsafe {
             let mut rect = RECT::default();
-            GetWindowRect(hwnd, &mut rect).is_ok().then_some(Placement {
-                x: rect.left + 32,
-                y: rect.top + 32,
+            if IsZoomed(hwnd).as_bool() {
+                let mut placement = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                if GetWindowPlacement(hwnd, &mut placement).is_err() {
+                    return None;
+                }
+                rect = placement.rcNormalPosition;
+            } else if GetWindowRect(hwnd, &mut rect).is_err() {
+                return None;
+            }
+
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if monitor.0.is_null() || !GetMonitorInfoW(monitor, &mut info).as_bool() {
+                return None;
+            }
+            let work = info.rcWork;
+            let cascaded = RECT {
+                left: rect.left.saturating_add(32),
+                top: rect.top.saturating_add(32),
+                right: rect.right.saturating_add(32),
+                bottom: rect.bottom.saturating_add(32),
+            };
+            let inside = cascaded.left >= work.left
+                && cascaded.top >= work.top
+                && cascaded.right <= work.right
+                && cascaded.bottom <= work.bottom;
+            let rect = if inside {
+                clamp_to_work(cascaded, work)
+            } else {
+                let width = cascaded.right.saturating_sub(cascaded.left).max(0);
+                let height = cascaded.bottom.saturating_sub(cascaded.top).max(0);
+                clamp_to_work(
+                    RECT {
+                        left: work.left.saturating_add(32),
+                        top: work.top.saturating_add(32),
+                        right: work.left.saturating_add(32).saturating_add(width),
+                        bottom: work.top.saturating_add(32).saturating_add(height),
+                    },
+                    work,
+                )
+            };
+            Some(Placement {
+                x: rect.left,
+                y: rect.top,
                 w: rect.right - rect.left,
                 h: rect.bottom - rect.top,
                 maximized: false,
@@ -660,5 +711,32 @@ unsafe extern "system" fn pump_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT { left, top, right, bottom }
+    }
+
+    #[test]
+    fn clamp_to_work_moves_offscreen_rect_inside() {
+        let result = clamp_to_work(rect(750, 550, 1100, 900), rect(100, 50, 900, 650));
+        assert_eq!((result.left, result.top, result.right, result.bottom), (550, 300, 900, 650));
+    }
+
+    #[test]
+    fn clamp_to_work_handles_negative_monitor_origins() {
+        let result = clamp_to_work(rect(-2100, -50, -1500, 500), rect(-1920, 0, 0, 1040));
+        assert_eq!((result.left, result.top, result.right, result.bottom), (-1920, 0, -1320, 550));
+    }
+
+    #[test]
+    fn clamp_to_work_shrinks_rects_larger_than_work_area() {
+        let result = clamp_to_work(rect(-300, -200, 1200, 900), rect(100, 50, 900, 650));
+        assert_eq!((result.left, result.top, result.right, result.bottom), (100, 50, 900, 650));
     }
 }

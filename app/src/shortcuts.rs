@@ -5,6 +5,9 @@ use crate::state::Action;
 
 /// Maps a key chord (Windows virtual-key code) to a browser action.
 pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Action> {
+    if vk == 0x7A && !ctrl && !shift && !alt {
+        return Some(Action::ToggleFullscreen);
+    }
     // F5 and Ctrl+R must be intercepted so an error page reload retries the
     // failed URL through the host instead of WebView2 re-rendering itself.
     if vk == 0x74 && !ctrl && !shift && !alt {
@@ -15,6 +18,18 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Action> {
     }
     if vk == 0x72 && !ctrl && !alt {
         return Some(if shift { Action::FindPrev } else { Action::FindNext });
+    }
+    if alt && !ctrl && !shift {
+        match vk {
+            0x25 => return Some(Action::Back),
+            0x27 => return Some(Action::Forward),
+            _ => {}
+        }
+    }
+    match vk {
+        0xA6 => return Some(Action::Back),
+        0xA7 => return Some(Action::Forward),
+        _ => {}
     }
     if !ctrl || alt {
         return None;
@@ -73,6 +88,18 @@ mod tests {
         assert!(matches!(shortcut(0x72, false, false, false), Some(Action::FindNext)));
         assert!(matches!(shortcut(0x72, false, true, false), Some(Action::FindPrev)));
         assert!(matches!(shortcut(0x50, true, false, false), Some(Action::Print)));
+    }
+
+    #[test]
+    fn navigation_and_fullscreen_chords() {
+        assert!(matches!(shortcut(0x25, false, false, true), Some(Action::Back)));
+        assert!(matches!(shortcut(0x27, false, false, true), Some(Action::Forward)));
+        assert!(matches!(shortcut(0xA6, false, false, false), Some(Action::Back)));
+        assert!(matches!(shortcut(0xA7, false, false, false), Some(Action::Forward)));
+        assert!(matches!(shortcut(0x7A, false, false, false), Some(Action::ToggleFullscreen)));
+        assert!(shortcut(0x25, false, false, false).is_none());
+        assert!(shortcut(0x27, false, true, true).is_none());
+        assert!(shortcut(0x7A, true, false, false).is_none());
     }
 
     #[test]
