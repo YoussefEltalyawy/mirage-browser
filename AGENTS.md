@@ -149,13 +149,14 @@ repo under `docs/`.
 - **Wheel input:** baseline QA confirmed CDP `Input.dispatchMouseEvent`
   `mouseWheel` events scroll in both visible and background agent Spaces, so
   no native `SendMouseInput` fallback is needed.
-- **QA/e2e:** start `MIRAGE_DATA=G:\Mirage\.shots\agent-qa MIRAGE_UI=embedded
-target\debug\mirage.exe`, then from `G:\dev\ego-lite\package\ego-browser`:
-  `MIRAGE_DATA=G:\Mirage\.shots\agent-qa MIRAGE_AGENT=qa-agent
-   EGO_BROWSER_REAL_E2E_CLI=G:/Mirage/agent/mirage-browser.exe
-   EGO_BROWSER_REAL_E2E_FORCE=1 npm run e2e`
-  (`EGO_BROWSER_REAL_E2E_ONLY='["case name"]'` for subsets; the runner rebuilds
-  `dist/` — keep the `page-ledger.ts` env patch in that clone.)
+- **QA/e2e:** run `npm run build`, `cargo build -p mirage`, then
+  `npm run e2e:agent`. The driver uses `target/debug/mirage.exe` by default;
+  set `MIRAGE_EXE` to select another executable. Set
+  `EGO_BROWSER_REAL_E2E_ONLY='["case name"]'` to select cases, or
+  `MIRAGE_E2E_KEEP=1` to retain the isolated data directory. Failures listed in
+  `agent/e2e/known-failures.json` are accepted baseline failures; unlisted
+  failures fail the command, and a listed case that passes emits a warning for
+  review.
 
 ## Crash/freeze recovery (`app/src/host/recover.rs`)
 - WebView2 is out-of-process: if its browser process dies, EVERY webview blanks and the window degrades to a blurred shell (Mica showing the desktop). If a renderer hangs, that page goes dead while the UI still renders. Neither recovers in-process.
