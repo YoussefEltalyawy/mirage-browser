@@ -264,9 +264,6 @@ impl Host {
             .tab(id)
             .and_then(|t| self.state.space(t.space))
             .is_some_and(|s| s.is_agent());
-        if !agent_tab {
-            self.ensure_profile_extensions(id);
-        }
         let visible = self.state.window_of_tab(id) == Some(w);
         v.set_rect(self.tab_rect(w, id), self.radius(w));
         if !visible && self.bg_render(id) {
@@ -300,6 +297,9 @@ impl Host {
         }
         let first = self.views.is_empty();
         self.views.insert(id, v);
+        if !agent_tab {
+            self.ensure_profile_extensions(id);
+        }
         if first {
             self.apply_theme(); // the page profile's colour scheme
         }

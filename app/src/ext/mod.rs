@@ -7,6 +7,7 @@
 
 pub mod crx;
 pub mod popup;
+mod update;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -42,6 +43,24 @@ pub struct ExtInfo {
     /// Profile keys where this extension is currently disabled.
     #[serde(default)]
     pub disabled_profiles: Vec<String>,
+    #[serde(default)]
+    pub pending_update: Option<PendingUpdate>,
+    #[serde(default)]
+    pub stale_profiles: Vec<String>,
+    #[serde(default)]
+    pub stale_profile_dirs: std::collections::HashMap<String, PathBuf>,
+    #[serde(skip)]
+    pub updated_version: Option<String>,
+    #[serde(skip)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingUpdate {
+    pub version: String,
+    pub dir: PathBuf,
+    pub new_permissions: Vec<String>,
 }
 
 impl ExtInfo {
@@ -83,12 +102,22 @@ pub struct Extensions {
     pub list: Vec<ExtInfo>,
     pending: Option<Pending>,
     busy: bool,
+    pub(crate) update_running: bool,
+    update_status: update::UpdateStatus,
+    pub(crate) update_count: usize,
+    pub(crate) update_error: Option<String>,
+    pub(crate) last_update_check: Option<u64>,
+    auto_update_timer_armed: bool,
     /// Profile keys whose registered extensions were verified this session.
     pub checked: std::collections::HashSet<String>,
 }
 
 fn registry_path() -> PathBuf {
     crate::session::data_dir().join("extensions.json")
+}
+
+fn metadata_path() -> PathBuf {
+    crate::session::data_dir().join("extensions-meta.json")
 }
 
 fn root_dir() -> PathBuf {
@@ -98,7 +127,11 @@ fn root_dir() -> PathBuf {
 impl Extensions {
     pub fn load() -> Self {
         let list = std::fs::read(registry_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Self { list, ..Default::default() }
+        let last_update_check = std::fs::read(metadata_path())
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|meta| meta["lastUpdateCheck"].as_u64());
+        Self { list, last_update_check, ..Default::default() }
     }
 
     pub fn save(&self) {
@@ -118,8 +151,38 @@ impl Extensions {
             .list
             .iter()
             .filter(|e| e.has_profile(profile))
-            .map(|e| json!({ "id": e.id, "name": e.name, "icon": e.icon, "enabled": e.is_enabled_in(profile), "popup": e.popup.is_some(), "options": e.options.is_some() }))
+            .map(|e| json!({
+                "id": e.id,
+                "name": e.name,
+                "version": e.version,
+                "icon": e.icon,
+                "enabled": e.is_enabled_in(profile),
+                "popup": e.popup.is_some(),
+                "options": e.options.is_some(),
+                "pendingUpdate": e.pending_update.as_ref().map(|pending| json!({
+                    "version": pending.version,
+                    "newPermissions": pending.new_permissions,
+                })),
+                "updatedVersion": e.updated_version,
+                "lastError": e.last_error,
+            }))
             .collect::<Vec<_>>())
+    }
+
+    pub fn save_meta(&self) {
+        let path = metadata_path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = path.with_extension("json.tmp");
+        let data = json!({ "lastUpdateCheck": self.last_update_check });
+        if std::fs::write(&tmp, serde_json::to_vec_pretty(&data).unwrap_or_default()).is_ok() {
+            let _ = std::fs::rename(tmp, path);
+        }
+    }
+
+    pub(crate) fn update_status_name(&self) -> &'static str {
+        self.update_status.as_str()
     }
 
     /// Extension ids installed into one profile ("" = Personal).
@@ -136,16 +199,6 @@ impl Extensions {
     }
 }
 
-fn download(url: &str, dest: &std::path::Path) -> Result<Vec<u8>, String> {
-    use windows::Win32::System::Com::Urlmon::URLDownloadToFileW;
-    unsafe {
-        URLDownloadToFileW(None, &HSTRING::from(url), &HSTRING::from(dest.as_os_str()), 0, None).map_err(|e| format!("download failed: {e}"))?;
-    }
-    let bytes = std::fs::read(dest).map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_file(dest);
-    Ok(bytes)
-}
-
 fn crx_url(id: &str) -> String {
     format!(
         "https://clients2.google.com/service/update2/crx?response=redirect&prodversion={PROD_VERSION}&acceptformat=crx3&x=id%3D{id}%26installsource%3Dondemand%26uc"
@@ -154,8 +207,7 @@ fn crx_url(id: &str) -> String {
 
 /// Downloads and inspects a store package (worker thread).
 fn prepare(id: &str) -> Result<(crx::Crx, ExtInfo), String> {
-    let tmp = std::env::temp_dir().join(format!("mirage-{id}.crx"));
-    let bytes = download(&crx_url(id), &tmp)?;
+    let bytes = crate::net::get(&crx_url(id), 64 * 1024 * 1024, 60_000)?;
     let crx = crx::parse(&bytes)?;
     if crx.id != id {
         return Err("package id mismatch".into());
@@ -168,36 +220,75 @@ fn prepare(id: &str) -> Result<(crx::Crx, ExtInfo), String> {
     let popup = action["default_popup"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
     let options = m["options_ui"]["page"].as_str().or(m["options_page"].as_str()).map(str::to_owned);
     let dir = root_dir().join(id).join(&version);
-    Ok((crx, ExtInfo { id: id.to_string(), name, version, dir, icon, popup, options, enabled: true, profiles: vec![String::new()], disabled_profiles: Vec::new() }))
+    Ok((
+        crx,
+        ExtInfo {
+            id: id.to_string(),
+            name,
+            version,
+            dir,
+            icon,
+            popup,
+            options,
+            enabled: true,
+            profiles: vec![String::new()],
+            disabled_profiles: Vec::new(),
+            pending_update: None,
+            stale_profiles: Vec::new(),
+            stale_profile_dirs: std::collections::HashMap::new(),
+            updated_version: None,
+            last_error: None,
+        },
+    ))
 }
 
-fn permissions(zip: &[u8]) -> Vec<String> {
-    let Ok(m) = crx::manifest(zip) else { return Vec::new() };
+fn permissions(manifest: &Value) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for key in ["permissions", "host_permissions"] {
-        for p in m[key].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            let label = match p {
-                "<all_urls>" | "*://*/*" | "http://*/*" | "https://*/*" => "Read and change all your data on all websites",
-                "tabs" => "Read your browsing history",
-                "history" => "Read and change your browsing history",
-                "cookies" => "Read and change cookies",
-                "clipboardRead" => "Read data you copy and paste",
-                "clipboardWrite" => "Modify data you copy and paste",
-                "downloads" => "Manage your downloads",
-                "nativeMessaging" => "Communicate with cooperating native applications",
-                "privacy" => "Change your privacy-related settings",
-                "management" => "Manage your apps, extensions, and themes",
-                "webRequest" | "declarativeNetRequest" | "declarativeNetRequestWithHostAccess" => "Block content on any page",
-                "proxy" => "Control proxy settings",
-                "debugger" => "Access the page debugger backend",
-                _ => continue,
-            };
-            if !out.iter().any(|o| o == label) {
-                out.push(label.to_string());
+        for p in manifest[key].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if let Some(label) = permission_label(p) {
+                if !out.iter().any(|item| item == &label) {
+                    out.push(label);
+                }
             }
         }
     }
     out
+}
+
+fn permission_label(permission: &str) -> Option<String> {
+    let label = match permission {
+        "<all_urls>" | "*://*/*" | "http://*/*" | "https://*/*" => return Some("Read and change all your data on all websites".into()),
+        host if host.contains("://") => {
+            let authority = host.split_once("://").map(|(_, rest)| rest.split('/').next().unwrap_or(rest)).unwrap_or(host);
+            return Some(format!("Read and change your data on {authority}"));
+        }
+        "tabs" => "Read your browsing history",
+        "history" => "Read and change your browsing history",
+        "cookies" => "Read and change cookies",
+        "clipboardRead" => "Read data you copy and paste",
+        "clipboardWrite" => "Modify data you copy and paste",
+        "downloads" => "Manage your downloads",
+        "nativeMessaging" => "Communicate with cooperating native applications",
+        "privacy" => "Change your privacy-related settings",
+        "management" => "Manage your apps, extensions, and themes",
+        "webRequest" | "declarativeNetRequest" | "declarativeNetRequestWithHostAccess" => "Block content on any page",
+        "proxy" => "Control proxy settings",
+        "debugger" => "Access the page debugger backend",
+        _ => return None,
+    };
+    Some(label.into())
+}
+
+pub(super) fn unreferenced_stale_dirs(info: &ExtInfo, candidates: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let retained: std::collections::HashSet<PathBuf> = info.stale_profile_dirs.values().cloned().collect();
+    let mut remove = Vec::new();
+    for dir in candidates {
+        if dir != info.dir && !retained.contains(&dir) && !remove.contains(&dir) {
+            remove.push(dir);
+        }
+    }
+    remove
 }
 
 /// "Turn off" when the extension isn't loaded right now: just record the choice.
@@ -214,6 +305,35 @@ fn toggle_locally(id: String, key: String) -> impl FnOnce(&mut Host) + 'static {
 
 fn profile_of(core: &ICoreWebView2) -> Option<ICoreWebView2Profile7> {
     unsafe { core.cast::<ICoreWebView2_13>().ok()?.Profile().ok()?.cast().ok() }
+}
+
+type FindResult = Result<Option<(String, ICoreWebView2BrowserExtension)>, String>;
+type FindCallback = Box<dyn FnOnce(&mut Host, FindResult) + 'static>;
+type AddCallback = Box<dyn FnOnce(&mut Host, Result<String, String>) + 'static>;
+type SwapCallback = Box<dyn FnOnce(&mut Host, Result<String, SwapError>) + 'static>;
+
+pub(super) struct SwapError {
+    pub(super) message: String,
+    pub(super) kept_dir: Option<PathBuf>,
+    pub(super) uncertain: bool,
+}
+
+fn finish_find(callback: std::rc::Rc<std::cell::RefCell<Option<FindCallback>>>, result: FindResult) {
+    if let Some(done) = callback.borrow_mut().take() {
+        defer(move |h| done(h, result));
+    }
+}
+
+fn finish_add(callback: std::rc::Rc<std::cell::RefCell<Option<AddCallback>>>, result: Result<String, String>) {
+    if let Some(done) = callback.borrow_mut().take() {
+        defer(move |h| done(h, result));
+    }
+}
+
+fn finish_swap(callback: std::rc::Rc<std::cell::RefCell<Option<SwapCallback>>>, h: &mut Host, result: Result<String, SwapError>) {
+    if let Some(done) = callback.borrow_mut().take() {
+        done(h, result);
+    }
 }
 
 impl Host {
@@ -245,7 +365,7 @@ impl Host {
         if let Some(v) = self.views.get(&tab) {
             let key = self.pw_key_tab(tab);
             let ids = self.ext.installed_ids_for(&key);
-            let msg = json!({ "installed": ids, "busy": self.ext.busy }).to_string();
+            let msg = json!({ "installed": ids, "busy": self.ext.busy || self.ext.update_running }).to_string();
             unsafe {
                 let _ = v.core.PostWebMessageAsJson(&HSTRING::from(msg));
             }
@@ -272,7 +392,7 @@ impl Host {
     }
 
     fn start_install(&mut self, tab: TabId, id: String) {
-        if self.ext.busy {
+        if self.ext.busy || self.ext.update_running {
             return;
         }
         self.ext.busy = true;
@@ -287,7 +407,7 @@ impl Host {
     fn install_prepared(&mut self, tab: TabId, id: String, result: Result<(crx::Crx, ExtInfo), String>) {
         match result {
             Ok((crx, info)) => {
-                let perms = permissions(&crx.zip);
+                let perms = crx::manifest(&crx.zip).map(|manifest| permissions(&manifest)).unwrap_or_default();
                 let key = self.pw_key_tab(tab);
                 self.send_for_tab(tab, json!({ "kind": "install", "phase": "confirm", "id": id, "name": info.name, "icon": info.icon, "permissions": perms,
                     "update": self.ext.is_installed_in(&id, &key) }));
@@ -306,8 +426,14 @@ impl Host {
     }
 
     pub fn on_extension_message(&mut self, w: crate::state::WindowId, msg: &Value) {
+        if self.ext.update_running {
+            return;
+        }
         let id = msg["id"].as_str().unwrap_or_default().to_string();
         match msg["op"].as_str() {
+            Some("checkUpdates") => self.check_extension_updates(),
+            Some("approveUpdate") => self.approve_extension_update(&id),
+            Some("dismissUpdate") => self.dismiss_extension_update(&id),
             Some("confirm") => {
                 let Some(p) = self.ext.pending.take() else { return };
                 if !msg["ok"].as_bool().unwrap_or(false) || p.id != id {
@@ -384,19 +510,7 @@ impl Host {
         }
     }
 
-    fn forget_extension(&mut self, id: &str) {
-        let key = self.pw_key_current();
-        if let Some(e) = self.ext.list.iter_mut().find(|e| e.id == id) {
-            e.profiles.retain(|p| *p != key);
-            e.disabled_profiles.retain(|p| *p != key);
-        }
-        let orphaned = self.ext.get(id).is_some_and(|e| e.profiles.is_empty());
-        if orphaned {
-            if let Some(i) = self.ext.list.iter().position(|e| e.id == id) {
-                let e = self.ext.list.remove(i);
-                let _ = std::fs::remove_dir_all(e.dir.parent().unwrap_or(&e.dir));
-            }
-        }
+    pub(super) fn close_extension_popups(&mut self, id: &str) {
         let popups: Vec<_> = self
             .wins
             .iter()
@@ -404,6 +518,29 @@ impl Host {
             .collect();
         for w in popups {
             self.close_popup(w);
+        }
+    }
+
+    fn forget_extension(&mut self, id: &str) {
+        self.close_extension_popups(id);
+        let key = self.pw_key_current();
+        let stale_dirs = self.ext.get(id).map(|info| info.stale_profile_dirs.values().cloned().collect::<Vec<_>>()).unwrap_or_default();
+        if let Some(e) = self.ext.list.iter_mut().find(|e| e.id == id) {
+            e.profiles.retain(|p| *p != key);
+            e.disabled_profiles.retain(|p| *p != key);
+            e.stale_profiles.retain(|p| *p != key);
+            e.stale_profile_dirs.remove(&key);
+        }
+        let orphaned = self.ext.get(id).is_some_and(|e| e.profiles.is_empty());
+        if orphaned {
+            if let Some(i) = self.ext.list.iter().position(|e| e.id == id) {
+                let e = self.ext.list.remove(i);
+                let _ = std::fs::remove_dir_all(e.dir.parent().unwrap_or(&e.dir));
+            }
+        } else if let Some(info) = self.ext.get(id) {
+            for dir in unreferenced_stale_dirs(info, stale_dirs) {
+                let _ = std::fs::remove_dir_all(dir);
+            }
         }
         self.ext.save();
         self.emit_extensions();
@@ -462,6 +599,314 @@ impl Host {
         }
     }
 
+    fn find_extension_in_profile(&mut self, profile: ICoreWebView2Profile7, id: &str, done: impl FnOnce(&mut Host, FindResult) + 'static) {
+        let callback = std::rc::Rc::new(std::cell::RefCell::new(Some(Box::new(done) as FindCallback)));
+        let callback_async = callback.clone();
+        let id = id.to_string();
+        let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |hr, list| {
+            let result: FindResult = (|| unsafe {
+                hr.map_err(|e| e.to_string())?;
+                let Some(list) = list else { return Ok(None) };
+                let mut count = 0;
+                list.Count(&mut count).map_err(|e| e.to_string())?;
+                for i in 0..count {
+                    let ext = list.GetValueAtIndex(i).map_err(|e| e.to_string())?;
+                    let mut p = PWSTR::null();
+                    ext.Id(&mut p).map_err(|e| e.to_string())?;
+                    let loaded_id = webview2_com::take_pwstr(p);
+                    if loaded_id == id {
+                        return Ok(Some((loaded_id, ext)));
+                    }
+                }
+                Ok(None)
+            })();
+            if let Some(done) = callback_async.borrow_mut().take() {
+                defer(move |h| done(h, result));
+            }
+            Ok(())
+        }));
+        if let Err(e) = unsafe { profile.GetBrowserExtensions(&handler) } {
+            finish_find(callback, Err(e.to_string()));
+        }
+    }
+
+    fn add_extension_to_profile(
+        &mut self,
+        profile: ICoreWebView2Profile7,
+        id: String,
+        dir: PathBuf,
+        disabled: bool,
+        done: impl FnOnce(&mut Host, Result<String, String>) + 'static,
+    ) {
+        let callback = std::rc::Rc::new(std::cell::RefCell::new(Some(Box::new(done) as AddCallback)));
+        let callback_async = callback.clone();
+        let expected_id = id;
+        let path = HSTRING::from(dir.as_os_str());
+        let handler = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |hr, extension| {
+            let result = match hr {
+                Ok(()) => extension.ok_or_else(|| "WebView2 did not return the extension".to_string()),
+                Err(e) => Err(format!("WebView2 refused the extension: {e}")),
+            };
+            let extension = match result {
+                Ok(extension) => extension,
+                Err(error) => {
+                    finish_add(callback_async, Err(error));
+                    return Ok(());
+                }
+            };
+            let mut p = PWSTR::null();
+            if let Err(e) = unsafe { extension.Id(&mut p) } {
+                finish_add(callback_async, Err(format!("could not read extension id: {e}")));
+                return Ok(());
+            }
+            let loaded_id = webview2_com::take_pwstr(p);
+            if loaded_id != expected_id {
+                finish_add(callback_async, Err(format!("WebView2 loaded {loaded_id}, expected {expected_id}")));
+                return Ok(());
+            }
+            if !disabled {
+                finish_add(callback_async, Ok(loaded_id));
+                return Ok(());
+            }
+            let callback_enable = callback_async.clone();
+            let enable = BrowserExtensionEnableCompletedHandler::create(Box::new(move |hr| {
+                finish_add(callback_enable, hr.map(|_| loaded_id).map_err(|e| format!("could not keep extension disabled: {e}")));
+                Ok(())
+            }));
+            if let Err(e) = unsafe { extension.Enable(false, &enable) } {
+                finish_add(callback_async, Err(format!("could not keep extension disabled: {e}")));
+            }
+            Ok(())
+        }));
+        if let Err(e) = unsafe { profile.AddBrowserExtension(&path, &handler) } {
+            finish_add(callback, Err(format!("WebView2 refused the extension: {e}")));
+        }
+    }
+
+    fn add_swap_target(
+        &mut self,
+        profile: ICoreWebView2Profile7,
+        id: String,
+        current_dir: Option<PathBuf>,
+        target_dir: PathBuf,
+        current_disabled: bool,
+        target_disabled: bool,
+        done: std::rc::Rc<std::cell::RefCell<Option<SwapCallback>>>,
+    ) {
+        let profile_restore = profile.clone();
+        let id_restore = id.clone();
+        let target_restore = target_dir.clone();
+        self.add_extension_to_profile(profile, id, target_dir, target_disabled, move |h, result| match result {
+            Ok(id) => finish_swap(done, h, Ok(id)),
+            Err(error) => {
+                let Some(current_dir) = current_dir else {
+                    finish_swap(
+                        done,
+                        h,
+                        Err(SwapError { message: error, kept_dir: None, uncertain: false }),
+                    );
+                    return;
+                };
+                let done_restore = done.clone();
+                let id_find = id_restore.clone();
+                h.find_extension_in_profile(profile_restore.clone(), &id_find, move |h, found| match found {
+                    Err(find_error) => finish_swap(
+                        done_restore,
+                        h,
+                        Err(SwapError {
+                            message: format!("{error}; could not inspect the profile during rollback: {find_error}"),
+                            kept_dir: None,
+                            uncertain: true,
+                        }),
+                    ),
+                    Ok(Some((_, ext))) => {
+                        let profile_after_remove = profile_restore.clone();
+                        let id_after_remove = id_restore.clone();
+                        let current_after_remove = current_dir.clone();
+                        let target_after_remove = target_restore.clone();
+                        let done_after_remove = done_restore.clone();
+                        let remove_error_prefix = error.clone();
+                        let remove = BrowserExtensionRemoveCompletedHandler::create(Box::new(move |hr| {
+                            let result = hr.map_err(|e| e.to_string());
+                            defer(move |h| match result {
+                                Err(remove_error) => finish_swap(
+                                    done_after_remove,
+                                    h,
+                                    Err(SwapError {
+                                        message: format!("{error}; could not remove the failed copy during rollback: {remove_error}"),
+                                        kept_dir: Some(target_after_remove),
+                                        uncertain: true,
+                                    }),
+                                ),
+                                Ok(()) => h.add_extension_to_profile(
+                                    profile_after_remove.clone(),
+                                    id_after_remove.clone(),
+                                    current_after_remove.clone(),
+                                    current_disabled,
+                                    move |h, restored| match restored {
+                                        Ok(_) => finish_swap(
+                                            done_after_remove,
+                                            h,
+                                            Err(SwapError { message: error, kept_dir: Some(current_after_remove), uncertain: false }),
+                                        ),
+                                        Err(restore_error) => {
+                                            let done_retry = done_after_remove.clone();
+                                            h.add_extension_to_profile(
+                                                profile_after_remove,
+                                                id_after_remove,
+                                                target_after_remove.clone(),
+                                                target_disabled,
+                                                move |h, retried| {
+                                                    let (kept_dir, uncertain) = if retried.is_ok() {
+                                                        (Some(target_after_remove), false)
+                                                    } else {
+                                                        (None, true)
+                                                    };
+                                                    finish_swap(
+                                                        done_retry,
+                                                        h,
+                                                        Err(SwapError {
+                                                            message: format!("{error}; could not restore the previous copy: {restore_error}"),
+                                                            kept_dir,
+                                                            uncertain,
+                                                        }),
+                                                    );
+                                                },
+                                            );
+                                        }
+                                    },
+                                ),
+                            });
+                            Ok(())
+                        }));
+                        if let Err(e) = unsafe { ext.Remove(&remove) } {
+                            finish_swap(
+                                done_restore,
+                                h,
+                                Err(SwapError {
+                                    message: format!("{remove_error_prefix}; could not remove the failed copy during rollback: {e}"),
+                                    kept_dir: Some(target_restore),
+                                    uncertain: true,
+                                }),
+                            );
+                        }
+                    }
+                    Ok(None) => {
+                        let done_restore = done_restore.clone();
+                        let profile_after_find = profile_restore.clone();
+                        let id_after_find = id_restore.clone();
+                        h.add_extension_to_profile(
+                            profile_after_find,
+                            id_after_find,
+                            current_dir.clone(),
+                            current_disabled,
+                            move |h, restored| match restored {
+                                Ok(_) => finish_swap(
+                                    done_restore,
+                                    h,
+                                    Err(SwapError { message: error, kept_dir: Some(current_dir), uncertain: false }),
+                                ),
+                                Err(restore_error) => {
+                                    let done_retry = done_restore.clone();
+                                    h.add_extension_to_profile(
+                                        profile_restore,
+                                        id_restore,
+                                        target_restore.clone(),
+                                        target_disabled,
+                                        move |h, retried| {
+                                            let (kept_dir, uncertain) = if retried.is_ok() {
+                                                (Some(target_restore), false)
+                                            } else {
+                                                (None, true)
+                                            };
+                                            finish_swap(
+                                                done_retry,
+                                                h,
+                                                Err(SwapError {
+                                                    message: format!("{error}; could not restore the previous copy: {restore_error}"),
+                                                    kept_dir,
+                                                    uncertain,
+                                                }),
+                                            );
+                                        },
+                                    );
+                                }
+                            },
+                        );
+                    }
+                });
+            }
+        });
+    }
+
+    pub(super) fn swap_profile_extension(
+        &mut self,
+        profile: ICoreWebView2Profile7,
+        id: String,
+        current_dir: Option<PathBuf>,
+        target_dir: PathBuf,
+        current_disabled: bool,
+        target_disabled: bool,
+        done: impl FnOnce(&mut Host, Result<String, SwapError>) + 'static,
+    ) {
+        let done = std::rc::Rc::new(std::cell::RefCell::new(Some(Box::new(done) as SwapCallback)));
+        let done_find = done.clone();
+        let profile_add = profile.clone();
+        let id_add = id.clone();
+        let current_dir_add = current_dir.clone();
+        let target_dir_add = target_dir.clone();
+        self.find_extension_in_profile(profile, &id, move |h, found| match found {
+            Err(error) => finish_swap(
+                done_find,
+                h,
+                Err(SwapError { message: error, kept_dir: current_dir.clone(), uncertain: true }),
+            ),
+            Ok(Some((_, extension))) => {
+                let done_remove = done_find.clone();
+                let profile_after = profile_add.clone();
+                let id_after = id_add.clone();
+                let current_after = current_dir_add.clone();
+                let target_after = target_dir_add.clone();
+                let remove = BrowserExtensionRemoveCompletedHandler::create(Box::new(move |hr| {
+                    let result = hr.map_err(|e| e.to_string());
+                    defer(move |h| match result {
+                        Err(error) => finish_swap(
+                            done_remove,
+                            h,
+                            Err(SwapError { message: error, kept_dir: current_after, uncertain: false }),
+                        ),
+                        Ok(()) => h.add_swap_target(
+                            profile_after,
+                            id_after,
+                            current_after,
+                            target_after,
+                            current_disabled,
+                            target_disabled,
+                            done_remove,
+                        ),
+                    });
+                    Ok(())
+                }));
+                if let Err(e) = unsafe { extension.Remove(&remove) } {
+                    finish_swap(
+                        done_find,
+                        h,
+                        Err(SwapError { message: e.to_string(), kept_dir: current_dir_add, uncertain: false }),
+                    );
+                }
+            }
+            Ok(None) => h.add_swap_target(
+                profile_add,
+                id_add,
+                current_dir_add,
+                target_dir_add,
+                current_disabled,
+                target_disabled,
+                done_find,
+            ),
+        });
+    }
+
     fn load_extension(&mut self, tab: TabId, info: ExtInfo) {
         let key = self.pw_key_tab(tab);
         let Some(profile) = self
@@ -473,57 +918,24 @@ impl Host {
         else {
             return self.install_failed(tab, "no browser profile available");
         };
-        // Updating: unload any existing copy in THIS profile first (WebView2 refuses duplicate ids).
         let old = self.ext.get(&info.id).cloned();
-        let can_delete_old_dir = old.as_ref().is_some_and(|o| o.profiles.iter().all(|p| p == &key));
-        let old_dir = old.as_ref().map(|o| o.dir.clone());
-        let path = HSTRING::from(info.dir.as_os_str());
-        let add = move |profile: ICoreWebView2Profile7, info: ExtInfo| unsafe {
-            let res = profile.AddBrowserExtension(
-                &path,
-                &ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |hr, ext| {
-                    let loaded_id = ext.and_then(|e| {
-                        let mut p = PWSTR::null();
-                        e.Id(&mut p).ok()?;
-                        Some(webview2_com::take_pwstr(p))
-                    });
-                    defer(move |h| match hr {
-                        Ok(()) => h.install_done(tab, info, loaded_id),
-                        Err(e) => h.install_failed(tab, &format!("WebView2 refused the extension: {e}")),
-                    });
-                    Ok(())
-                })),
-            );
-            if let Err(e) = res {
-                eprintln!("[mirage] AddBrowserExtension: {e}");
-            }
-        };
+        let old_dir = old
+            .as_ref()
+            .map(|old| old.stale_profile_dirs.get(&key).cloned().unwrap_or_else(|| old.dir.clone()));
         let id = info.id.clone();
-        // Check the target tab's own WebView2 profile: if already loaded there, remove first.
-        let pending = std::rc::Rc::new(std::cell::RefCell::new(Some((add, profile.clone(), info))));
-        let fallback = pending.clone();
-        self.with_extension_in_profile(
+        let current_disabled = old.as_ref().is_some_and(|e| !e.is_enabled_in(&key));
+        let target_dir = info.dir.clone();
+        self.close_extension_popups(&id);
+        self.swap_profile_extension(
             profile,
-            &id,
-            move |_| {
-                if let Some((add, profile, info)) = fallback.borrow_mut().take() {
-                    add(profile, info);
-                }
-            },
-            move |_, (_, ext)| unsafe {
-                let _ = ext.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(move |_| {
-                    if let Some((add, profile, info)) = pending.borrow_mut().take() {
-                        if can_delete_old_dir {
-                            if let Some(ref od) = old_dir {
-                                if od != &info.dir {
-                                    let _ = std::fs::remove_dir_all(od);
-                                }
-                            }
-                        }
-                        add(profile, info);
-                    }
-                    Ok(())
-                })));
+            id,
+            old_dir.clone(),
+            target_dir.clone(),
+            current_disabled,
+            false,
+            move |h, result| match result {
+                Ok(loaded_id) => h.install_done(tab, info, Some(loaded_id)),
+                Err(error) => h.install_failed(tab, &error.message),
             },
         );
     }
@@ -533,17 +945,39 @@ impl Host {
             eprintln!("[mirage] extension loaded with id {loaded_id:?}, expected {}", info.id);
         }
         let key = self.pw_key_tab(tab);
-        // Merge with an existing entry (same files, more profiles).
-        let (existing_profiles, existing_disabled) = self
-            .ext
-            .get(&info.id)
-            .map(|e| (e.profiles.clone(), e.disabled_profiles.clone()))
-            .unwrap_or_default();
+        let old = self.ext.get(&info.id).cloned();
         self.ext.list.retain(|e| e.id != info.id);
         let name = info.name.clone();
-        info.profiles = existing_profiles;
-        info.disabled_profiles = existing_disabled;
+        let id = info.id.clone();
+        let cleanup_dirs = old
+            .as_ref()
+            .map(|old| old.stale_profile_dirs.values().cloned().chain([old.dir.clone()]).collect::<Vec<_>>())
+            .unwrap_or_default();
+        info.profiles = old.as_ref().map(|e| e.profiles.clone()).unwrap_or_default();
+        info.disabled_profiles = old.as_ref().map(|e| e.disabled_profiles.clone()).unwrap_or_default();
         info.disabled_profiles.retain(|p| p != &key);
+        info.stale_profiles = old.as_ref().map(|e| e.stale_profiles.clone()).unwrap_or_default();
+        info.stale_profiles.retain(|profile| profile != &key);
+        info.stale_profile_dirs = old.as_ref().map(|e| e.stale_profile_dirs.clone()).unwrap_or_default();
+        info.stale_profile_dirs.remove(&key);
+        if let Some(old) = &old {
+            if old.dir != info.dir {
+                for profile in old.profiles.iter().filter(|profile| *profile != &key) {
+                    if !info.stale_profiles.iter().any(|stale| stale == profile) {
+                        info.stale_profiles.push(profile.clone());
+                    }
+                    info.stale_profile_dirs.entry(profile.clone()).or_insert_with(|| old.dir.clone());
+                }
+            }
+            if let Some(pending) = &old.pending_update {
+                if pending.dir != info.dir {
+                    let _ = std::fs::remove_dir_all(&pending.dir);
+                }
+            }
+            if old.version != info.version {
+                info.updated_version = Some(info.version.clone());
+            }
+        }
         if !info.profiles.iter().any(|p| *p == key) {
             info.profiles.push(key.clone());
         }
@@ -552,6 +986,11 @@ impl Host {
         }
         self.ext.list.push(info);
         self.ext.save();
+        if let Some(updated) = self.ext.get(&id) {
+            for dir in unreferenced_stale_dirs(updated, cleanup_dirs) {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
         self.ext.busy = false;
         self.send_for_tab(tab, json!({ "kind": "install", "phase": "done", "name": name }));
         self.emit_extensions();
@@ -563,53 +1002,103 @@ impl Host {
     /// verify the registered ones are actually loaded and add any that are missing.
     pub fn ensure_profile_extensions(&mut self, tab: TabId) {
         let key = self.pw_key_tab(tab);
-        if key.starts_with("agent-") || self.ext.checked.contains(&key) {
+        if key.starts_with("agent-") {
             return;
         }
-        let registered: Vec<(String, std::path::PathBuf)> = self
+        let has_stale = self.ext.list.iter().any(|e| e.stale_profiles.iter().any(|profile| profile == &key));
+        if self.ext.checked.contains(&key) && !has_stale {
+            return;
+        }
+        let registered: Vec<(String, PathBuf, bool, bool, Option<PathBuf>, Vec<PathBuf>)> = self
             .ext
             .list
             .iter()
-            .filter(|e| e.profiles.iter().any(|p| *p == key) && e.dir.join("manifest.json").is_file())
-            .map(|e| (e.id.clone(), e.dir.clone()))
+            .filter(|e| e.has_profile(&key) && e.dir.join("manifest.json").is_file())
+            .map(|e| {
+                (
+                    e.id.clone(),
+                    e.dir.clone(),
+                    !e.is_enabled_in(&key),
+                    e.stale_profiles.iter().any(|profile| profile == &key),
+                    e.stale_profile_dirs.get(&key).cloned(),
+                    e.stale_profile_dirs.values().cloned().collect(),
+                )
+            })
             .collect();
         self.ext.checked.insert(key.clone());
         if registered.is_empty() {
             return;
         }
         let Some(profile) = self.views.get(&tab).map(|v| &v.core).and_then(profile_of) else { return };
-        let profile_inner = profile.clone();
-        unsafe {
-            let _ = profile.GetBrowserExtensions(&ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |hr, list| {
-                hr?;
-                let mut loaded: Vec<String> = Vec::new();
-                if let Some(list) = list {
-                    let mut count = 0u32;
-                    list.Count(&mut count)?;
-                    for i in 0..count {
-                        let ext = list.GetValueAtIndex(i)?;
-                        let mut p = PWSTR::null();
-                        ext.Id(&mut p)?;
-                        loaded.push(webview2_com::take_pwstr(p));
+        for (id, dir, disabled, stale, old_dir, cleanup_dirs) in registered {
+            if stale {
+                let id_done = id.clone();
+                let key_done = key.clone();
+                self.close_extension_popups(&id);
+                self.swap_profile_extension(profile.clone(), id, old_dir, dir, disabled, disabled, move |h, result| match result {
+                    Ok(_) => {
+                        let mut candidates = cleanup_dirs;
+                        if let Some(old_dir) = h
+                            .ext
+                            .get(&id_done)
+                            .and_then(|info| info.stale_profile_dirs.get(&key_done))
+                            .cloned()
+                        {
+                            candidates.push(old_dir);
+                        }
+                        if let Some(info) = h.ext.list.iter_mut().find(|info| info.id == id_done) {
+                            info.stale_profiles.retain(|profile| profile != &key_done);
+                            info.stale_profile_dirs.remove(&key_done);
+                            info.last_error = None;
+                        }
+                        let remove = h.ext.get(&id_done).map(|info| unreferenced_stale_dirs(info, candidates)).unwrap_or_default();
+                        h.ext.save();
+                        for dir in remove {
+                            let _ = std::fs::remove_dir_all(dir);
+                        }
+                        h.emit_extensions();
                     }
-                }
-                for (id, dir) in &registered {
-                    if loaded.iter().any(|l| l == id) {
-                        continue;
+                    Err(error) => {
+                        eprintln!("[mirage] updating extension {} in profile {} failed: {}", id_done, key_done, error.message);
+                        if let Some(info) = h.ext.list.iter_mut().find(|info| info.id == id_done) {
+                            info.last_error = Some(error.message);
+                        }
+                        h.ext.save();
+                        h.emit_extensions();
                     }
-                    let path = HSTRING::from(dir.as_os_str());
-                    let _ = profile_inner.AddBrowserExtension(
-                        &path,
-                        &ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |hr, _| {
+                });
+            } else {
+                let profile_add = profile.clone();
+                let id_add = id.clone();
+                let dir_add = dir.clone();
+                self.find_extension_in_profile(profile.clone(), &id, move |h, found| match found {
+                    Ok(Some((_, extension))) if disabled => {
+                        let id = id_add.clone();
+                        let enabled = BrowserExtensionEnableCompletedHandler::create(Box::new(move |hr| {
                             if let Err(e) = hr {
-                                eprintln!("[mirage] re-adding extension to profile failed: {e}");
+                                defer(move |h| {
+                                    if let Some(info) = h.ext.list.iter_mut().find(|info| info.id == id) {
+                                        info.last_error = Some(format!("could not keep extension disabled: {e}"));
+                                    }
+                                    h.ext.save();
+                                    h.emit_extensions();
+                                });
                             }
                             Ok(())
-                        })),
-                    );
-                }
-                Ok(())
-            })));
+                        }));
+                        if let Err(e) = unsafe { extension.Enable(false, &enabled) } {
+                            eprintln!("[mirage] could not disable extension {}: {e}", id_add);
+                        }
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) => h.add_extension_to_profile(profile_add, id_add, dir_add, disabled, move |_, result| {
+                        if let Err(e) = result {
+                            eprintln!("[mirage] re-adding extension to profile failed: {e}");
+                        }
+                    }),
+                    Err(e) => eprintln!("[mirage] could not inspect profile extensions: {e}"),
+                });
+            }
         }
     }
 }
@@ -630,6 +1119,11 @@ mod tests {
             enabled: true,
             profiles: profiles.iter().map(|s| s.to_string()).collect(),
             disabled_profiles: Vec::new(),
+            pending_update: None,
+            stale_profiles: Vec::new(),
+            stale_profile_dirs: std::collections::HashMap::new(),
+            updated_version: None,
+            last_error: None,
         }
     }
 
@@ -660,5 +1154,18 @@ mod tests {
         assert!(!e.is_enabled_in("user-work-1"));
         e.set_enabled_in("user-work-1", true);
         assert!(e.is_enabled_in("user-work-1"));
+    }
+
+    #[test]
+    fn old_extension_registry_entries_default_new_update_fields() {
+        let e: ExtInfo = serde_json::from_str(
+            r#"{"id":"extension","name":"Old","version":"1.0","dir":"Extensions/extension/1.0","icon":null,"popup":null,"options":null}"#,
+        )
+        .unwrap();
+        assert!(e.pending_update.is_none());
+        assert!(e.stale_profiles.is_empty());
+        assert!(e.stale_profile_dirs.is_empty());
+        assert!(e.updated_version.is_none());
+        assert!(e.last_error.is_none());
     }
 }

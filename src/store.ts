@@ -7,6 +7,7 @@ import {
   send,
   type AutofillState,
   type Extension,
+  type ExtensionUpdateState,
   type PasswordVaultState,
   type PwPromptState,
   type SavedCredential,
@@ -45,6 +46,13 @@ export const [maxHover, setMaxHover] = createSignal(false);
 export const [windowActive, setWindowActive] = createSignal(true);
 export const [hoverLink, setHoverLink] = createSignal("");
 export const [extensions, setExtensions] = createSignal<Extension[]>([]);
+export const [extensionUpdate, setExtensionUpdate] = createSignal<ExtensionUpdateState>({
+  updateRunning: false,
+  updateStatus: "idle",
+  updateCount: 0,
+  updateError: null,
+  lastUpdateCheck: null,
+});
 export const [vault, setVault] = createSignal<PasswordVaultState>({ items: [], neverSave: [] });
 export const [vaultProfileName, setVaultProfileName] = createSignal<string>("Personal");
 export const [autofill, setAutofill] = createSignal<AutofillState | null>(null);
@@ -195,7 +203,16 @@ export function initStore() {
   on("active", (m) => setWindowActive(m.on));
   on("peek", (m) => setPeek(m.on));
   on("link", (m) => setHoverLink(m.url));
-  on("extensions", (m) => setExtensions(m.list));
+  on("extensions", (m) => {
+    setExtensions(m.list);
+    setExtensionUpdate({
+      updateRunning: m.updateRunning ?? false,
+      updateStatus: m.updateStatus ?? "idle",
+      updateCount: m.updateCount ?? 0,
+      updateError: m.updateError ?? null,
+      lastUpdateCheck: m.lastUpdateCheck ?? null,
+    });
+  });
   on("passwords", (m) => {
     setVault(m.vault);
     if (m.profileName) setVaultProfileName(m.profileName);

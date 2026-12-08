@@ -1742,3 +1742,27 @@
   border-radius: 50%;
   background: oklch(0.65 0.15 var(--h, 262));
 }
+
+.ext-update-card {
+  margin: 8px 12px 14px 44px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--m-group);
+  box-shadow: var(--m-group-shadow);
+}
+.ext-update-card-title {
+  color: var(--m-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.ext-update-permission {
+  margin-top: 5px;
+  color: var(--m-text-2);
+  font-size: 12px;
+}
+.ext-update-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
