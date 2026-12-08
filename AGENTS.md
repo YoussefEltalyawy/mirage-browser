@@ -78,6 +78,11 @@ repo under `docs/`.
   dialogs continue through CDP, while page prompts use Mirage UI. Downloads are
   routed through the agent path. Agent tabs in non-visible Spaces stay rendering
   (`bg_render`/hibernation exemptions).
+- Restart releases agent ownership because pipe connections do not survive it.
+  Agent Spaces without a live connection are released after 10 minutes; the
+  delegated-to-user limit is 60 minutes. Debug builds accept
+  `MIRAGE_AGENT_IDLE_MS` to shorten the ordinary limit. Finished agent-profile
+  Spaces appear under Past agent tasks and are pruned after 7 days.
 - **CDP/Target emulation (`agent/cdp.rs`):** per-webview flat CDP scoped to the
   selected Space. Page targets = space tabs with REAL WebView2 devtools
   targetIds (`Target.getTargetInfo`, fallback `Page.getFrameTree` frame id).
@@ -139,8 +144,10 @@ repo under `docs/`.
   downloading; some CDP methods WV2 rejects outright (`0x80070057`:
   automation hooks, load-state extras); hit-target JSON key order is
   WV2-side; concurrent cross-Space page sessions can lose events (session
-  churn edge); snapshot text misses some label roles; mouse-wheel scroll
-  unimplemented.
+  churn edge); snapshot text misses some label roles.
+- **Wheel input:** baseline QA confirmed CDP `Input.dispatchMouseEvent`
+  `mouseWheel` events scroll in both visible and background agent Spaces, so
+  no native `SendMouseInput` fallback is needed.
 - **QA/e2e:** start `MIRAGE_DATA=G:\Mirage\.shots\agent-qa MIRAGE_UI=embedded
 target\debug\mirage.exe`, then from `G:\dev\ego-lite\package\ego-browser`:
   `MIRAGE_DATA=G:\Mirage\.shots\agent-qa MIRAGE_AGENT=qa-agent

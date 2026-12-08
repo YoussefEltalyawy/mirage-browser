@@ -44,6 +44,7 @@ pub const WM_APP_DRAIN: u32 = WM_APP + 1;
 pub const WM_APP_RUN: u32 = WM_APP + 2;
 const TIMER_SWEEP: usize = 1;
 const FIRST_ONESHOT_TIMER: usize = 100;
+const AGENT_IDLE_CHECK_MS: u32 = 60_000;
 /// Tab switch cross-fade.
 pub const FADE_MS: f64 = 140.0;
 /// Sidebar collapse/expand; keep in sync with `--motion-sidebar` in styles.css.
@@ -446,7 +447,11 @@ impl Host {
             };
             host.schedule_extension_updates();
             host.schedule_app_update_check(2 * 60 * 1000);
+            host.schedule_agent_idle_check();
             host.apply_theme();
+            host.dispatch(Action::PruneAgentSpaces {
+                before: crate::state::now_ms().saturating_sub(7 * 24 * 60 * 60 * 1000),
+            });
             Ok(host)
         }
     }
@@ -482,6 +487,29 @@ impl Host {
         }
         if let Some(job) = self.timers.remove(&id) {
             job(self);
+        }
+    }
+
+    fn schedule_agent_idle_check(&mut self) {
+        self.after(AGENT_IDLE_CHECK_MS, |h| {
+            h.release_idle_agent_spaces();
+            h.schedule_agent_idle_check();
+        });
+    }
+
+    fn release_idle_agent_spaces(&mut self) {
+        let idle_ms = cfg!(debug_assertions)
+            .then(|| std::env::var("MIRAGE_AGENT_IDLE_MS").ok().and_then(|value| value.parse::<u64>().ok()))
+            .flatten()
+            .unwrap_or(10 * 60 * 1000);
+        let live_tasks: HashSet<crate::state::SpaceId> = self.agent.conns.values().filter_map(|conn| conn.task).collect();
+        let expired = self.agent.idle_release_candidates(&self.state, &live_tasks, crate::state::now_ms(), idle_ms);
+        for id in &expired {
+            self.dispatch(Action::AgentCompleteSpace { id: *id });
+            self.agent.last_activity.remove(id);
+        }
+        if !expired.is_empty() {
+            self.emit_agents();
         }
     }
 
@@ -779,6 +807,29 @@ impl Host {
         let profile_before = self.state.current_profile();
         let focused_before = self.state.focused_window;
         let visible_before = self.visible_tab(focused_before);
+        let agent_spaces_changed = matches!(
+            &action,
+            Action::AgentNewSpace { .. }
+                | Action::AgentClaimSpace { .. }
+                | Action::AgentCompleteSpace { .. }
+                | Action::AgentCloseSpace { .. }
+                | Action::AgentHandOff { .. }
+                | Action::AgentTakeOver { .. }
+                | Action::AgentSetStatus { .. }
+                | Action::PruneAgentSpaces { .. }
+                | Action::DeleteSpacesOfProfile { .. }
+        ) || matches!(
+            &action,
+            Action::DeleteSpace { id }
+                if self
+                    .state
+                    .space(*id)
+                    .is_some_and(|space| crate::state::is_agent_profile(&space.profile))
+        );
+        let clear_activity = match &action {
+            Action::AgentCompleteSpace { id } | Action::AgentCloseSpace { id } => Some(*id),
+            _ => None,
+        };
         let persist = !matches!(
             action,
             Action::FocusOmnibox
@@ -801,6 +852,9 @@ impl Host {
         );
         self.dismiss_autofill(focused_before);
         let fx = self.state.reduce(action);
+        if let Some(id) = clear_activity {
+            self.agent.last_activity.remove(&id);
+        }
         if typed {
             for effect in &fx {
                 match effect {
@@ -834,6 +888,10 @@ impl Host {
             self.writer.save(&self.state);
         }
         self.apply_all(ui);
+        if agent_spaces_changed {
+            self.agent.last_activity.retain(|id, _| self.state.space(*id).is_some());
+            self.emit_agents();
+        }
         // Passwords and extensions are per profile: re-emit when a space switch crossed profiles.
         if self.state.current_profile() != profile_before {
             self.emit_passwords();

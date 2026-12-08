@@ -208,6 +208,8 @@ pub struct Space {
     /// Set while an agent owns this space as a task space; None = user space.
     #[serde(default)]
     pub agent: Option<AgentSpace>,
+    #[serde(default)]
+    pub finished_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -348,7 +350,15 @@ impl Default for Settings {
 impl Default for State {
     fn default() -> Self {
         Self {
-            spaces: vec![Space { id: 1, name: "Personal".into(), hue: HUES[0], active: None, profile: None, agent: None }],
+            spaces: vec![Space {
+                id: 1,
+                name: "Personal".into(),
+                hue: HUES[0],
+                active: None,
+                profile: None,
+                agent: None,
+                finished_at: None,
+            }],
             current_space: 1,
             windows: vec![WindowState { id: 1, space: 1, sidebar_collapsed: false, placement: None }],
             focused_window: 1,
@@ -449,6 +459,12 @@ pub enum Action {
     AgentCompleteSpace { id: SpaceId },
     /// closeTaskSpace: remove the Space and its tabs.
     AgentCloseSpace { id: SpaceId },
+    /// Startup/settings cleanup of finished agent-profile Spaces.
+    #[serde(skip)]
+    PruneAgentSpaces { before: u64 },
+    /// Delete every Space belonging to a profile.
+    #[serde(skip)]
+    DeleteSpacesOfProfile { profile: String },
     /// handOffTaskSpace / user takeover request: control goes to the user.
     AgentHandOff { id: SpaceId, reason: String },
     /// takeOverTaskSpace / give-back: control returns to the agent.
@@ -563,6 +579,13 @@ impl State {
             return Self::default();
         }
         let spaces: Vec<SpaceId> = self.spaces.iter().map(|s| s.id).collect();
+        let now = now_ms();
+        for space in &mut self.spaces {
+            space.agent = None;
+            if is_agent_profile(&space.profile) && space.finished_at.is_none() {
+                space.finished_at = Some(now);
+            }
+        }
         let first = spaces[0];
         if !spaces.contains(&self.current_space) {
             self.current_space = first;
@@ -991,7 +1014,7 @@ impl State {
                     .unwrap_or_else(|| "Personal".into()),
             };
             let hue = HUES[self.spaces.len() % HUES.len()];
-            self.spaces.push(Space { id, name, hue, active: None, profile: target, agent: None });
+            self.spaces.push(Space { id, name, hue, active: None, profile: target, agent: None, finished_at: None });
             self.switch_space(id, fx);
         }
     }
@@ -1662,7 +1685,7 @@ impl State {
                         .filter(|s| !s.is_agent())
                         .and_then(|s| s.profile.clone())
                 });
-                self.spaces.push(Space { id, name, hue, active: None, profile, agent: None });
+                self.spaces.push(Space { id, name, hue, active: None, profile, agent: None, finished_at: None });
                 self.switch_space(id, fx);
             }
             Action::SwitchSpace { id } => self.switch_space(id, fx),
@@ -1898,6 +1921,7 @@ impl State {
                         active: None,
                         profile,
                         agent: None,
+                        finished_at: None,
                     });
                     for (url, title) in items {
                         let id = self.next_id();
@@ -2138,10 +2162,12 @@ impl State {
                     active: None,
                     profile,
                     agent: Some(AgentSpace { agent, ..Default::default() }),
+                    finished_at: None,
                 });
             }
             Action::AgentClaimSpace { agent, id, name } => {
                 if let Some(s) = self.space_mut(id) {
+                    s.finished_at = None;
                     match s.agent.as_mut() {
                         Some(a) => {
                             a.agent = agent;
@@ -2158,11 +2184,41 @@ impl State {
             Action::AgentCompleteSpace { id } => {
                 if let Some(s) = self.space_mut(id) {
                     s.agent = None;
+                    s.finished_at = is_agent_profile(&s.profile).then(|| now_ms());
                 }
             }
             Action::AgentCloseSpace { id } => {
                 let agent_owned = self.space(id).is_some_and(|s| s.agent.is_some());
                 if agent_owned && self.spaces.len() > 1 {
+                    self.delete_space(id, fx);
+                }
+            }
+            Action::PruneAgentSpaces { before } => {
+                let ids: Vec<SpaceId> = self
+                    .spaces
+                    .iter()
+                    .filter(|s| is_agent_profile(&s.profile) && s.agent.is_none() && s.finished_at.is_some_and(|t| t < before))
+                    .map(|s| s.id)
+                    .collect();
+                for id in ids {
+                    self.delete_space(id, fx);
+                }
+            }
+            Action::DeleteSpacesOfProfile { profile } => {
+                let ids: Vec<SpaceId> = self.spaces.iter().filter(|s| s.profile.as_deref() == Some(profile.as_str())).map(|s| s.id).collect();
+                if !ids.is_empty() && ids.len() == self.spaces.len() {
+                    let id = self.next_id();
+                    self.spaces.push(Space {
+                        id,
+                        name: "Personal".into(),
+                        hue: HUES[0],
+                        active: None,
+                        profile: None,
+                        agent: None,
+                        finished_at: None,
+                    });
+                }
+                for id in ids {
                     self.delete_space(id, fx);
                 }
             }
@@ -2310,6 +2366,7 @@ impl State {
             active: None,
             profile,
             agent: None,
+            finished_at: None,
         });
         let window_id = self.next_id();
         self.windows.push(WindowState {
@@ -2357,6 +2414,7 @@ impl State {
             active: Some(id),
             profile,
             agent: None,
+            finished_at: None,
         });
         self.windows.push(WindowState {
             id: window_id,
@@ -2419,6 +2477,7 @@ impl State {
                 active: None,
                 profile: None,
                 agent: None,
+                finished_at: None,
             });
             replacement = Some(space_id);
         }
@@ -2517,6 +2576,7 @@ mod tests {
             active,
             profile: None,
             agent: None,
+            finished_at: None,
         });
     }
 
@@ -2886,6 +2946,86 @@ mod tests {
         assert!(s.reduce(Action::AgentCloseSpace { id: 1 }).is_empty());
         assert!(s.space(1).is_some());
         let _ = id;
+    }
+
+    #[test]
+    fn restoring_releases_agent_space_ownership() {
+        let mut s = State::default();
+        let personal = s.spaces[0].id;
+        let agent = agent_space(&mut s, "agent-run", Some("agent-qa"));
+        assert!(s.space(agent).unwrap().agent.is_some());
+
+        let restored = s.restored();
+
+        assert!(restored.space(personal).unwrap().agent.is_none());
+        assert!(restored.space(agent).unwrap().agent.is_none());
+        assert!(restored.space(agent).unwrap().finished_at.is_some());
+    }
+
+    #[test]
+    fn pruning_only_removes_old_finished_agent_spaces() {
+        let mut s = State::default();
+        let old = agent_space(&mut s, "old", Some("agent-qa"));
+        let exact = agent_space(&mut s, "exact", Some("agent-qa"));
+        let future = agent_space(&mut s, "future", Some("agent-qa"));
+        let owned = agent_space(&mut s, "owned", Some("agent-qa"));
+        let user_profile = agent_space(&mut s, "user-profile", Some("work-profile"));
+        for (id, finished_at) in [(old, Some(999)), (exact, Some(1000)), (future, Some(1001)), (owned, Some(1)), (user_profile, Some(1))] {
+            let space = s.spaces.iter_mut().find(|space| space.id == id).unwrap();
+            space.finished_at = finished_at;
+            if id != owned {
+                space.agent = None;
+            }
+        }
+        let personal = s.spaces[0].id;
+        s.spaces[0].finished_at = Some(1);
+
+        s.reduce(Action::PruneAgentSpaces { before: 1000 });
+
+        assert!(s.space(old).is_none());
+        assert!(s.space(exact).is_some());
+        assert!(s.space(future).is_some());
+        assert!(s.space(owned).is_some());
+        assert!(s.space(user_profile).is_some());
+        assert!(s.space(personal).is_some());
+    }
+
+    #[test]
+    fn pruning_repairs_a_window_showing_the_removed_space() {
+        let mut s = State::default();
+        let id = agent_space(&mut s, "finished", Some("agent-qa"));
+        let space = s.spaces.iter_mut().find(|space| space.id == id).unwrap();
+        space.agent = None;
+        space.finished_at = Some(10);
+        s.current_space = id;
+        s.windows[0].space = id;
+
+        s.reduce(Action::PruneAgentSpaces { before: 11 });
+
+        assert!(s.space(id).is_none());
+        assert_eq!(s.current_space, 1);
+        assert_eq!(s.windows[0].space, 1);
+    }
+
+    #[test]
+    fn deleting_only_spaces_of_a_profile_creates_personal_and_repairs_window() {
+        let mut s = State::default();
+        let id = s.spaces[0].id;
+        s.spaces[0].profile = Some("agent-qa".into());
+        s.spaces[0].agent = Some(AgentSpace::default());
+        s.current_space = id;
+        s.windows[0].space = id;
+
+        s.reduce(Action::DeleteSpacesOfProfile { profile: "agent-qa".into() });
+
+        assert!(s.space(id).is_none());
+        assert_eq!(s.spaces.len(), 1);
+        let personal = &s.spaces[0];
+        assert_eq!(personal.name, "Personal");
+        assert!(personal.profile.is_none());
+        assert!(personal.agent.is_none());
+        assert_eq!(s.current_space, personal.id);
+        assert_eq!(s.windows[0].space, personal.id);
     }
 
     #[test]
