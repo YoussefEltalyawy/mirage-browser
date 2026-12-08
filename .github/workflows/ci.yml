@@ -26,3 +26,53 @@ jobs:
 
       - run: cargo test -p mirage --locked
       - run: cargo build -p mirage --locked
+
+  agent-e2e:
+    name: Agent E2E
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo build -p mirage --locked
+
+      - name: Ensure WebView2 Runtime
+        shell: pwsh
+        run: |
+          $registryPath = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $runtime = Get-ItemProperty -Path $registryPath -Name pv -ErrorAction SilentlyContinue
+          $version = $runtime.pv
+          if ([string]::IsNullOrWhiteSpace($version)) {
+            $installer = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebView2Setup.exe'
+            Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $installer
+            $install = Start-Process -FilePath $installer -ArgumentList @('/silent', '/install') -Wait -PassThru
+            if ($install.ExitCode -notin @(0, 3010)) {
+              throw "WebView2 Runtime installer failed with exit code $($install.ExitCode)"
+            }
+            $runtime = Get-ItemProperty -Path $registryPath -Name pv -ErrorAction SilentlyContinue
+            $version = $runtime.pv
+          }
+          if ([string]::IsNullOrWhiteSpace($version)) {
+            throw 'WebView2 Runtime was not found after installation.'
+          }
+          Write-Host "WebView2 Runtime version: $version"
+
+      - run: npm run e2e:agent
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-e2e
+          path: target/agent-e2e/
+          if-no-files-found: warn

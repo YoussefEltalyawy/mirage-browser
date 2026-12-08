@@ -1,0 +1,14 @@
+Vendored from https://github.com/citrolabs/ego-lite
+commit: f499162d1b911ba9b320ed31b741dba7ebc2e4d6
+package: package/ego-browser/scripts/real-browser-e2e
+
+Local patches applied after vendoring:
+- runner.mjs uses the prebuilt absolute agent/sdk/index.js as --sdk-path.
+- runner.mjs resolves packageDir to agent/ from agent/e2e, so CLI cases run
+  with cwd = the repo's agent/ directory.
+- runner.mjs fingerprints agent/sdk and stores its last-pass record under
+  target/agent-e2e/ instead of node_modules.
+- runner.mjs invokes runRealBrowserE2e() when executed directly; ego-lite
+  normally calls it from an adjacent run-real-browser-e2e.mjs wrapper.
+- runner.mjs skips the ego-lite npm build; the SDK is already vendored in
+  agent/sdk/.

@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "app:dev": "cargo run -p mirage",
-    "app:build": "npm run build && cargo build --release -p mirage"
+    "app:build": "npm run build && cargo build --release -p mirage",
+    "e2e:agent": "node scripts/agent-e2e.mjs"
   },
   "dependencies": {
     "pdf-lib": "^1.17.1",
