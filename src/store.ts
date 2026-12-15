@@ -9,6 +9,7 @@ import {
   send,
   type AutofillState,
   type AppUpdateState,
+  type DownloadEntry,
   type Extension,
   type ExtensionUpdateState,
   type ImportResult,
@@ -125,7 +126,8 @@ export const openSettings = (sec: SettingsSection = "appearance") => {
 export const [overviewOpen, setOverviewOpen] = createSignal(false);
 
 // ---------- Downloads ----------
-export const [downloads, setDownloads] = createSignal<import("./ipc").DownloadEntry[]>([]);
+const [dlStore, setDlStore] = createStore<{ list: DownloadEntry[] }>({ list: [] });
+export const downloads = () => dlStore.list;
 export const [downloadsDir, setDownloadsDir] = createSignal("");
 export const [downloadsPanelOpen, setDownloadsPanelOpen] = createSignal(false);
 /** A download finished while the panel was closed (dot badge until opened). */
@@ -268,7 +270,7 @@ export function initStore() {
   on("agents", (m) => setAgentsInfo(m));
   on("agentActivity", (m) => setAgentActivity(m.space, m.entries));
   on("downloads", (m) => {
-    setDownloads(m.list);
+    setDlStore("list", reconcile(m.list, { key: "id" }));
     setDownloadsDir(m.dir);
   });
 }

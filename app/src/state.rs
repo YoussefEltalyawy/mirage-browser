@@ -156,6 +156,8 @@ pub struct Tab {
     pub can_go_forward: bool,
     #[serde(default)]
     pub audible: bool,
+    #[serde(skip)]
+    pub downloading: bool,
     #[serde(default)]
     pub muted: bool,
     #[serde(default)]
@@ -452,6 +454,8 @@ pub enum Action {
     DownloadsPage,
     /// Toggle the hibernation exemption of a tab (default: active).
     ToggleKeepAwake { id: Option<TabId> },
+    #[serde(skip)]
+    SetTabDownloading { id: TabId, on: bool },
     /// Open an internal mirage:// page (settings/downloads) as a real tab.
     OpenInternal { url: String },
     /// A link or file opened from another app: routed to the profile chosen in Settings.
@@ -647,6 +651,7 @@ impl State {
             t.life = Life::Discarded;
             t.loading = false;
             t.audible = false;
+            t.downloading = false;
             t.can_go_back = false;
             t.can_go_forward = false;
             if t.essential {
@@ -1163,6 +1168,7 @@ impl State {
                 can_go_back: false,
                 can_go_forward: false,
                 audible: false,
+                downloading: false,
                 muted: false,
                 life: Life::Discarded,
                 last_active: now_ms(),
@@ -1911,6 +1917,11 @@ impl State {
                     t.keep_awake = !t.keep_awake;
                 }
             }
+            Action::SetTabDownloading { id, on } => {
+                if let Some(t) = self.tab_mut(id) {
+                    t.downloading = on;
+                }
+            }
             Action::CopyUrl => fx.push(Effect::Ui("copy-url")),
             Action::OpenPdf => fx.push(Effect::OpenPdf),
             Action::OpenSettings => {
@@ -2087,6 +2098,7 @@ impl State {
                             can_go_back: false,
                             can_go_forward: false,
                             audible: false,
+                            downloading: false,
                             muted: false,
                             life: Life::Discarded,
                             last_active: now_ms(),
@@ -2129,6 +2141,7 @@ impl State {
                             can_go_back: false,
                             can_go_forward: false,
                             audible: false,
+                            downloading: false,
                             muted: false,
                             life: Life::Live,
                             last_active: now_ms(),
@@ -2462,6 +2475,7 @@ impl State {
                 can_go_back: false,
                 can_go_forward: false,
                 audible: false,
+                downloading: false,
                 muted: false,
                 life: Life::Discarded,
                 last_active: now_ms(),
@@ -2666,7 +2680,7 @@ impl State {
         self.spaces.retain(|s| s.id != id);
     }
 
-    /// Hibernation tiers for background tabs (never the visible one, never one playing audio):
+    /// Hibernation tiers for background tabs (never the visible one, audible, or downloading):
     /// hidden → suspended after `suspend_after` ms → discarded after `discard_after` ms.
     /// Also caps how many background webviews may stay alive.
     fn sweep(&mut self, now: u64, suspend_after: u64, discard_after: u64) -> Vec<Effect> {
@@ -2684,7 +2698,7 @@ impl State {
             .map(|s| s.id)
             .collect();
         for t in &mut self.tabs {
-            if visible.contains(&t.id) || t.life == Life::Discarded || t.audible {
+            if visible.contains(&t.id) || t.life == Life::Discarded || t.audible || t.downloading {
                 continue;
             }
             // PDFs, open documents/editors, internal pages and user-pinned-awake
@@ -3068,6 +3082,29 @@ mod tests {
         // A suspended tab is shown again when activated.
         let fx = s.reduce(Action::Activate { id: 2 });
         assert!(matches!(fx[..], [Effect::Hide(4), Effect::Create(2, _)]));
+    }
+
+    #[test]
+    fn sweep_keeps_downloading_tabs_live() {
+        let mut s = with(2);
+        assert!(s.reduce(Action::SetTabDownloading { id: 2, on: true }).is_empty());
+        s.tab_mut(2).unwrap().last_active = 0;
+        let fx = s.reduce(Action::Sweep { now: 10_000, suspend_after: 100, discard_after: 200 });
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Suspend(2) | Effect::Close(2))));
+        assert_eq!(s.tab(2).unwrap().life, Life::Live);
+    }
+
+    #[test]
+    fn downloading_flag_is_not_persisted() {
+        let mut s = with(1);
+        let id = s.active().unwrap();
+        s.tab_mut(id).unwrap().downloading = true;
+        let value = serde_json::to_value(&s).unwrap();
+        let tab = value["tabs"].as_array().unwrap().iter().find(|tab| tab["id"].as_u64() == Some(id)).unwrap();
+        assert!(tab.get("downloading").is_none());
+        let restored: State = serde_json::from_value(value).unwrap();
+        assert!(!restored.tab(id).unwrap().downloading);
+        assert!(!s.restored().tab(id).unwrap().downloading);
     }
 
     #[test]
