@@ -1010,7 +1010,6 @@ function PdfApp() {
               </button>
               <button class="more-item" disabled={!rawBytes()} onClick={() => { setMoreOpen(false); void save("save-as"); }}>
                 <span>Save as…</span>
-                <span class="more-hint">Ctrl+Shift+S</span>
               </button>
               <Show when={anns().length > 0}>
                 <button class="more-item" onClick={() => { setMoreOpen(false); pushAnns([]); }}>
