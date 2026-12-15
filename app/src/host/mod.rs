@@ -757,7 +757,8 @@ impl Host {
             let Some(v) = self.views.get_mut(&id) else { continue };
             let rect = rects[&id];
             let old = v.rect;
-            let sliding = animate && visible.contains(&id) && (old.left - rect.left).abs() > 1;
+            let origin_x = v.current_x();
+            let sliding = animate && visible.contains(&id) && (origin_x - rect.left as f32).abs() > 1.0;
             if !sliding {
                 v.set_rect(rect, radius);
                 continue;
@@ -769,7 +770,7 @@ impl Host {
             } else {
                 v.set_rect(rect, radius);
             }
-            v.slide_from(&self.dcomp, old.left as f32, SIDEBAR_MS);
+            v.slide_from(origin_x, SIDEBAR_MS);
         }
         if !settle.is_empty() {
             self.after(SIDEBAR_MS as u32 + 10, move |h| {

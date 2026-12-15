@@ -1797,13 +1797,14 @@ kbd {
 .essential-tile.active {
   background: #ffffff;
   box-shadow:
-    0 0 0 1.5px color-mix(in srgb, var(--accent) 45%, rgba(0, 0, 0, 0.08)),
+    0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent),
     0 2px 8px rgba(0, 0, 0, 0.07);
 }
 
 [data-theme="dark"] .essential-tile.active {
   background: color-mix(in oklch, oklch(0.32 0.05 var(--hue)) calc(55% * var(--tint-k, 0.5)), rgba(255, 255, 255, 0.13));
   box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent),
     inset 0 0 0 1px rgba(255, 255, 255, 0.16),
     0 3px 10px rgba(0, 0, 0, 0.24);
 }
@@ -3118,6 +3119,21 @@ kbd {
 :root:not([data-theme="dark"])[data-material="acrylic"] .essential-tile {
   background: rgba(255, 255, 255, 0.64);
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06);
+}
+
+:root:not([data-theme="dark"])[data-material="acrylic"] .essential-tile.active {
+  background: #ffffff;
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent),
+    0 2px 8px rgba(0, 0, 0, 0.07);
+}
+
+:root[data-theme="dark"][data-material="acrylic"] .essential-tile.active {
+  background: color-mix(in oklch, oklch(0.32 0.05 var(--hue)) calc(55% * var(--tint-k, 0.5)), rgba(255, 255, 255, 0.13));
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.16),
+    0 3px 10px rgba(0, 0, 0, 0.24);
 }
 
 /* An unfocused Acrylic window already loses DWM saturation; don't fade the
