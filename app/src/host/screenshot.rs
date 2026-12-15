@@ -33,6 +33,16 @@ fn region_to_crop(region: [f64; 4], scale: f64, view_rect: RECT) -> WICRect {
     WICRect { X: left, Y: top, Width: right - left, Height: bottom - top }
 }
 
+fn region_tab(region: [f64; 4], scale: f64, views: &[(TabId, RECT)], fallback: TabId) -> TabId {
+    let [x, y, w, h] = region;
+    let cx = ((x + w / 2.0) * scale).round() as i32;
+    let cy = ((y + h / 2.0) * scale).round() as i32;
+    views
+        .iter()
+        .find_map(|(id, rect)| (cx >= rect.left && cx < rect.right && cy >= rect.top && cy < rect.bottom).then_some(*id))
+        .unwrap_or(fallback)
+}
+
 /// Keeps a crop inside the captured bitmap: position clamps first (a pick fully
 /// past the right/bottom edge must still yield a valid 1-px strip at the edge),
 /// then the size is clamped to what's left of the bitmap.
@@ -127,8 +137,19 @@ impl Host {
     }
 
     pub fn screenshot(&mut self, w: WindowId, id: TabId, mode: &str, region: Option<[f64; 4]>) {
-        let Some(v) = self.views.get(&id) else { return };
         let Some(win) = self.win(w) else { return };
+        let id = if let Some(region) = region {
+            let views: Vec<_> = self
+                .state
+                .visible_tabs_in(self.state.space_of(w))
+                .into_iter()
+                .filter_map(|tab| self.views.get(&tab).filter(|v| v.win == w && v.visible).map(|v| (tab, v.rect)))
+                .collect();
+            region_tab(region, win.scale, &views, id)
+        } else {
+            id
+        };
+        let Some(v) = self.views.get(&id) else { return };
         // Region: convert the window-space selection to page-local physical pixels.
         let crop = region.map(|r| region_to_crop(r, win.scale, v.rect));
         let core = v.core.clone();
@@ -388,6 +409,18 @@ mod tests {
 
     fn rect(l: i32, t: i32, r: i32, b: i32) -> RECT {
         RECT { left: l, top: t, right: r, bottom: b }
+    }
+
+    #[test]
+    fn region_selects_view_containing_scaled_center() {
+        let views = [(1, rect(0, 0, 500, 800)), (2, rect(500, 0, 1000, 800))];
+        assert_eq!(region_tab([320.0, 100.0, 100.0, 50.0], 1.5, &views, 1), 2);
+    }
+
+    #[test]
+    fn region_falls_back_when_center_is_outside_views() {
+        let views = [(1, rect(0, 0, 500, 800)), (2, rect(500, 0, 1000, 800))];
+        assert_eq!(region_tab([700.0, 100.0, 100.0, 50.0], 1.5, &views, 3), 3);
     }
 
     #[test]

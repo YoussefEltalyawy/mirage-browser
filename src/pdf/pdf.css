@@ -569,6 +569,38 @@ button:disabled {
   font-weight: 500;
 }
 
+@media (max-width: 720px) {
+  .tb-center {
+    position: fixed;
+    left: 50%;
+    bottom: 12px;
+    transform: translateX(-50%);
+    max-width: calc(100vw - 24px);
+    overflow-x: auto;
+    padding: 0 4px;
+    border-radius: 24px;
+    background: var(--toolbar-bg);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+    z-index: 40;
+  }
+
+  .side-panel {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: 68px;
+    width: auto;
+    max-height: 40vh;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    z-index: 35;
+  }
+
+  .pdf-viewport {
+    padding-bottom: 96px;
+  }
+}
+
 @media print {
   .pdf-topbar,
   .thumb-sidebar,
