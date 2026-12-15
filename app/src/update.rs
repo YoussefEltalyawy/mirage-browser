@@ -29,9 +29,17 @@ pub struct PersistedState {
 }
 
 #[derive(Clone, Debug)]
+pub struct AvailableUpdate {
+    pub manifest: Manifest,
+    pub archive_url: String,
+}
+
+#[derive(Clone, Debug)]
 pub struct RuntimeState {
     pub persisted: PersistedState,
     pub checking: bool,
+    pub downloading: bool,
+    pub available: Option<AvailableUpdate>,
     pub progress: Option<(u64, Option<u64>)>,
     pub installed: bool,
     pub configured: bool,
@@ -44,11 +52,30 @@ impl RuntimeState {
         Self {
             persisted,
             checking: false,
+            downloading: false,
+            available: None,
             progress: None,
             installed: is_installed(),
             configured: key_is_configured(),
             cleanup_scheduled: false,
         }
+    }
+
+    pub fn has_ready_update(&self) -> bool {
+        let (Some(version), Some(dir)) = (
+            self.persisted.staged.as_deref(),
+            self.persisted.dir.as_deref(),
+        ) else {
+            return false;
+        };
+        crate::ext::update::version_newer(version, env!("CARGO_PKG_VERSION"))
+            && installed_dir().is_some_and(|install| staged_update_matches(&install, dir, version))
+    }
+
+    pub fn staged_version(&self) -> Option<&str> {
+        self.has_ready_update()
+            .then(|| self.persisted.staged.as_deref())
+            .flatten()
     }
 
     pub fn status(&self) -> &'static str {
@@ -58,20 +85,19 @@ impl RuntimeState {
             "notInstalled"
         } else if self.checking {
             "checking"
-        } else if let (Some(version), Some(dir)) = (
-            self.persisted.staged.as_deref(),
-            self.persisted.dir.as_deref(),
-        ) {
-            if installed_dir().is_some_and(|install| staged_update_matches(&install, dir, version))
-            {
-                "ready"
-            } else {
-                "error"
-            }
-        } else if self.persisted.staged.is_some() || self.persisted.dir.is_some() {
+        } else if self.downloading {
+            "downloading"
+        } else if self.has_ready_update() {
+            "ready"
+        } else if self.persisted.staged.as_deref().is_some_and(|version| {
+            crate::ext::update::version_newer(version, env!("CARGO_PKG_VERSION"))
+        }) || (self.persisted.staged.is_none() && self.persisted.dir.is_some())
+        {
             "error"
         } else if self.persisted.error.is_some() {
             "error"
+        } else if self.available.is_some() {
+            "available"
         } else if self.persisted.checked_at.is_some() {
             "upToDate"
         } else {
@@ -230,9 +256,7 @@ fn unix_time_ms() -> u64 {
         .as_millis() as u64
 }
 
-pub fn check_and_stage(
-    progress: &mut dyn FnMut(u64, Option<u64>),
-) -> Result<Option<(String, PathBuf)>, String> {
+pub fn check_latest() -> Result<Option<AvailableUpdate>, String> {
     if !is_installed() {
         return Err("Updates apply to installed builds only.".into());
     }
@@ -261,18 +285,31 @@ pub fn check_and_stage(
         return Ok(None);
     }
     let archive_url = asset_url(&release.assets, &manifest.asset)?;
-    let archive_size = manifest.size;
+    Ok(Some(AvailableUpdate {
+        manifest,
+        archive_url,
+    }))
+}
+
+pub fn download_and_stage(
+    available: &AvailableUpdate,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<(String, PathBuf), String> {
+    if !is_installed() {
+        return Err("Updates apply to installed builds only.".into());
+    }
+    let archive_size = available.manifest.size;
     let archive = crate::net::get_with_progress(
-        &archive_url,
+        &available.archive_url,
         ARCHIVE_MAX_BYTES,
         HTTP_TIMEOUT_MS,
         &[],
         &mut |downloaded, total| progress(downloaded, total.or(Some(archive_size))),
     )?;
-    verify_archive(&manifest, &archive)?;
+    verify_archive(&available.manifest, &archive)?;
     let install_dir = installed_dir().ok_or("The installed directory is unavailable.")?;
-    let staged_dir = stage_archive(&archive, &install_dir, &manifest.version)?;
-    Ok(Some((manifest.version, staged_dir)))
+    let staged_dir = stage_archive(&archive, &install_dir, &available.manifest.version)?;
+    Ok((available.manifest.version.clone(), staged_dir))
 }
 
 fn asset_url(assets: &[ReleaseAsset], name: &str) -> Result<String, String> {
@@ -758,12 +795,67 @@ mod tests {
         let state = RuntimeState {
             persisted: PersistedState::default(),
             checking: false,
+            downloading: false,
+            available: None,
             progress: None,
             installed: false,
             configured: false,
             cleanup_scheduled: false,
         };
         assert_eq!(state.status(), "unconfigured");
+    }
+
+    #[test]
+    fn ignores_staged_version_matching_or_older_than_current() {
+        let state = RuntimeState {
+            persisted: PersistedState {
+                staged: Some(env!("CARGO_PKG_VERSION").to_string()),
+                dir: Some(PathBuf::from("C:\\nonexistent\\update")),
+                checked_at: Some(1234),
+                error: None,
+            },
+            checking: false,
+            downloading: false,
+            available: None,
+            progress: None,
+            installed: true,
+            configured: true,
+            cleanup_scheduled: false,
+        };
+        assert_eq!(state.status(), "upToDate");
+        assert_eq!(state.staged_version(), None);
+        assert!(!state.has_ready_update());
+    }
+
+    #[test]
+    fn reports_available_and_downloading_states() {
+        let manifest = Manifest {
+            version: "99.0.0".into(),
+            asset: "Mirage-99.0.0-x64.zip".into(),
+            size: 40_000_000,
+            sha256: "0".repeat(64),
+            notes: String::new(),
+            published: "2026-01-01T00:00:00Z".into(),
+        };
+        let mut state = RuntimeState {
+            persisted: PersistedState {
+                checked_at: Some(1234),
+                ..PersistedState::default()
+            },
+            checking: false,
+            downloading: false,
+            available: Some(AvailableUpdate {
+                manifest,
+                archive_url: "https://example.invalid/Mirage-99.0.0-x64.zip".into(),
+            }),
+            progress: None,
+            installed: true,
+            configured: true,
+            cleanup_scheduled: false,
+        };
+        assert_eq!(state.status(), "available");
+        state.downloading = true;
+        assert_eq!(state.status(), "downloading");
     }
 
     #[test]
