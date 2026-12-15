@@ -575,13 +575,21 @@ button:disabled {
     left: 50%;
     bottom: 12px;
     transform: translateX(-50%);
+    flex-wrap: nowrap;
     max-width: calc(100vw - 24px);
     overflow-x: auto;
+    scrollbar-width: none;
     padding: 0 4px;
     border-radius: 24px;
     background: var(--toolbar-bg);
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
     z-index: 40;
+    white-space: nowrap;
+  }
+
+  .page-counter {
+    flex: none;
+    white-space: nowrap;
   }
 
   .side-panel {
