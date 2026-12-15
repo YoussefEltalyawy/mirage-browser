@@ -341,6 +341,22 @@ impl Host {
         self.focus_from_window(w);
         self.capture_placement(w);
         self.dispatch(Action::CloseWindow { id: w });
+        let parked: Vec<_> = self
+            .parked_views
+            .iter()
+            .filter_map(|(id, view)| (view.win == w).then_some(*id))
+            .collect();
+        let tabs_layer = self.win(w).map(|win| win.tabs_layer.clone());
+        for id in parked {
+            if let Some(view) = self.parked_views.remove(&id) {
+                if let Some(layer) = &tabs_layer {
+                    view.close(layer);
+                } else {
+                    view.close_detached();
+                }
+                eprintln!("[downloads] closing parked source tab {id} because window {w} is closing");
+            }
+        }
         let target = self.state.focused_window;
         let tabs: Vec<_> = self.views.iter().filter_map(|(id, view)| (view.win == w).then_some(*id)).collect();
         for id in tabs {

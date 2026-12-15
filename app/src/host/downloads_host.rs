@@ -133,6 +133,34 @@ impl Host {
         self.emit_downloads();
     }
 
+    pub(super) fn tab_has_active_download(&self, tab: TabId) -> bool {
+        self.downloads
+            .iter()
+            .any(|d| d.tab == tab && matches!(d.state, DlState::InProgress | DlState::Paused))
+    }
+
+    fn close_parked_if_idle(&mut self, tab: TabId) {
+        if self.tab_has_active_download(tab) {
+            return;
+        }
+        let Some(view) = self.parked_views.remove(&tab) else { return };
+        let layer = self.win(view.win).map(|win| win.tabs_layer.clone());
+        if let Some(layer) = layer {
+            view.close(&layer);
+        } else {
+            view.close_detached();
+        }
+        eprintln!("[downloads] released parked source tab {tab}");
+    }
+
+    fn sync_tab_downloading(&mut self, tab: TabId) {
+        let on = self.tab_has_active_download(tab);
+        if self.state.tab(tab).is_some_and(|t| t.downloading != on) {
+            self.dispatch(Action::SetTabDownloading { id: tab, on });
+        }
+        self.close_parked_if_idle(tab);
+    }
+
     /// WebView2 DownloadStarting for every tab. Agent-profile tabs with an
     /// active setDownloadBehavior stay on the CDP emulation path; everything
     /// else is managed here. `deferral` was taken synchronously in the event
@@ -248,6 +276,7 @@ impl Host {
                     && d.state != DlState::Completed
                     && crate::state::now_ms().saturating_sub(d.started) < 15_000
             });
+            let retry_tab = retry_idx.map(|i| self.downloads[i].tab);
             let (id, is_retry) = match retry_idx {
                 Some(i) => (self.downloads[i].id, true),
                 None => {
@@ -322,6 +351,10 @@ impl Host {
             self.downloads.insert(0, d);
             self.download_ops.insert(id, op.clone());
             self.download_emit_at.remove(&id);
+            self.sync_tab_downloading(tab);
+            if let Some(retry_tab) = retry_tab.filter(|retry_tab| *retry_tab != tab) {
+                self.sync_tab_downloading(retry_tab);
+            }
             self.emit_downloads();
             downloads::save(&self.downloads);
             if self.state.settings.download_open_panel {
@@ -436,12 +469,14 @@ impl Host {
                 d.reason.clear();
             }
             let terminal = d.state.terminal();
+            let tab = d.tab;
             self.refresh_download(id, true);
             if terminal {
                 self.download_ops.remove(&id);
                 self.download_emit_at.remove(&id);
                 downloads::save(&self.downloads);
             }
+            self.sync_tab_downloading(tab);
         }
     }
 
@@ -474,6 +509,7 @@ impl Host {
             Some("pause") | Some("resume") | Some("cancel") => {
                 let op = msg["op"].as_str().unwrap_or("").to_owned();
                 let id = msg["id"].as_u64().unwrap_or(0);
+                let tab = self.downloads.iter().find(|d| d.id == id).map(|d| d.tab);
                 if let Some(dlop) = self.download_ops.get(&id).cloned() {
                     unsafe {
                         match op.as_str() {
@@ -490,6 +526,9 @@ impl Host {
                         }
                     }
                     self.refresh_download(id, true);
+                    if let Some(tab) = tab {
+                        self.sync_tab_downloading(tab);
+                    }
                 }
             }
             Some("retry") => self.download_retry(msg["id"].as_u64().unwrap_or(0)),
@@ -520,12 +559,13 @@ impl Host {
             }
             Some("remove") => {
                 let id = msg["id"].as_u64().unwrap_or(0);
-                if self.downloads.iter().any(|d| d.id == id) {
+                if let Some(tab) = self.downloads.iter().find(|d| d.id == id).map(|d| d.tab) {
                     if let Some(op) = self.download_ops.remove(&id) {
                         unsafe { let _ = op.Cancel(); }
                     }
                     self.download_emit_at.remove(&id);
                     self.downloads.retain(|d| d.id != id);
+                    self.sync_tab_downloading(tab);
                     self.emit_downloads();
                     downloads::save(&self.downloads);
                 }
@@ -536,6 +576,7 @@ impl Host {
                 downloads::save(&self.downloads);
             }
             Some("clearAll") => {
+                let tabs: Vec<_> = self.downloads.iter().map(|d| d.tab).collect();
                 for (_, op) in self.download_ops.drain() {
                     unsafe { let _ = op.Cancel(); }
                 }
@@ -543,6 +584,9 @@ impl Host {
                 self.downloads.clear();
                 self.emit_downloads();
                 downloads::save(&self.downloads);
+                for tab in tabs {
+                    self.sync_tab_downloading(tab);
+                }
             }
             _ => {}
         }

@@ -299,6 +299,7 @@ pub struct Host {
     pub wins: HashMap<crate::state::WindowId, Win>,
     pub env: Option<ICoreWebView2Environment>,
     pub views: HashMap<TabId, View>,
+    pub parked_views: HashMap<TabId, View>,
     /// Tab -> (page scheme, normalized host, username, ms timestamp) for two-step sign-in pages.
     pub pw_identifiers: HashMap<TabId, (String, String, String, u64)>,
     pub finds: HashMap<TabId, ICoreWebView2Find>,
@@ -434,6 +435,7 @@ impl Host {
                 wins: HashMap::from([(win.id, win)]),
                 env: None,
                 views: HashMap::new(),
+                parked_views: HashMap::new(),
                 pw_identifiers: HashMap::new(),
                 finds: HashMap::new(),
                 tab_errors: HashMap::new(),
@@ -1256,9 +1258,20 @@ impl Host {
                         let _ = deferral.Complete();
                     }
                 }
+                let keep_for_download = self.tab_has_active_download(id);
                 let tabs_layer = self.views.get(&id).and_then(|view| self.win(view.win).map(|win| win.tabs_layer.clone()));
                 if let Some(v) = self.views.remove(&id) {
-                    if let Some(layer) = tabs_layer {
+                    if keep_for_download {
+                        if let Some(layer) = tabs_layer {
+                            let mut v = v;
+                            v.set_visible(false);
+                            v.set_gpu_hidden(&layer, true);
+                            self.parked_views.insert(id, v);
+                            eprintln!("[downloads] parked source tab {id}");
+                        } else {
+                            v.close_detached();
+                        }
+                    } else if let Some(layer) = tabs_layer {
                         v.close(&layer);
                     }
                 }

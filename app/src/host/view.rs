@@ -207,6 +207,12 @@ impl View {
         }
     }
 
+    pub fn close_detached(self) {
+        unsafe {
+            let _ = self.ctl.Close();
+        }
+    }
+
     /// Moves this view to the top of its parent's z-order.
     pub fn raise(&mut self, parent: &IDCompositionVisual2) {
         self.gpu_hidden = false;
