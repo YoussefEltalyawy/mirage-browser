@@ -52,14 +52,22 @@ const appUpdateLabel = () => {
   switch (update.status) {
     case "notInstalled": return "Updates apply to installed builds only.";
     case "unconfigured": return "Updates aren't configured for this build.";
-    case "checking": {
+    case "checking": return "Checking for updates…";
+    case "available": {
+      const size = update.availableSize != null
+        ? ` (${(update.availableSize / (1024 * 1024)).toFixed(1)} MB)`
+        : "";
+      return `Update ${update.available ?? ""} available${size}`;
+    }
+    case "downloading": {
+      const ver = update.available ? ` ${update.available}` : "";
       if (update.downloaded != null) {
         const downloaded = (update.downloaded / (1024 * 1024)).toFixed(1);
         return update.total == null
-          ? `Downloading ${downloaded} MB`
-          : `Downloading ${downloaded} of ${(update.total / (1024 * 1024)).toFixed(1)} MB`;
+          ? `Downloading${ver} — ${downloaded} MB`
+          : `Downloading${ver} — ${downloaded} of ${(update.total / (1024 * 1024)).toFixed(1)} MB`;
       }
-      return "Checking for updates…";
+      return `Downloading${ver}…`;
     }
     case "upToDate": return "Up to date";
     case "ready": return `Ready to install ${update.staged ?? ""}`;
@@ -741,11 +749,22 @@ function SectionBody(p: { sec: SettingsSection }) {
           >
             <Button
               variant="ghost"
-              disabled={!appUpdate().installed || !appUpdate().configured || appUpdate().status === "checking" || appUpdate().status === "ready"}
+              disabled={
+                !appUpdate().installed
+                || !appUpdate().configured
+                || appUpdate().status === "checking"
+                || appUpdate().status === "downloading"
+                || appUpdate().status === "ready"
+              }
               onClick={() => appUpdateOp("check")}
             >
               Check for updates
             </Button>
+            <Show when={appUpdate().status === "available" || (appUpdate().status === "error" && !!appUpdate().available)}>
+              <Button variant="primary" onClick={() => appUpdateOp("download")}>
+                Download update
+              </Button>
+            </Show>
             <Show when={appUpdate().status === "ready"}>
               <Button variant="primary" onClick={() => appUpdateOp("restart")}>
                 Restart to update

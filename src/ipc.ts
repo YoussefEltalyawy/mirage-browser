@@ -204,10 +204,12 @@ export interface ExtensionUpdateState {
   lastUpdateCheck: number | null;
 }
 
-export type AppUpdateStatus = "idle" | "notInstalled" | "unconfigured" | "checking" | "upToDate" | "ready" | "error";
+export type AppUpdateStatus = "idle" | "notInstalled" | "unconfigured" | "checking" | "available" | "downloading" | "upToDate" | "ready" | "error";
 export interface AppUpdateState {
   status: AppUpdateStatus;
   version: string;
+  available?: string | null;
+  availableSize?: number | null;
   staged: string | null;
   error: string | null;
   checkedAt: number | null;
@@ -335,7 +337,7 @@ export interface HostMessages {
     lastUpdateCheck?: number | null;
   };
   appUpdate: AppUpdateState;
-  appUpdateNotice: { version: string };
+  appUpdateNotice: { version: string; phase?: "available" | "ready" };
   importSources: { sources: ImportSource[] };
   importResult: ImportResult;
   install: { phase: "loading" | "confirm" | "installing" | "done" | "error" | "cancelled"; id?: string; name?: string; icon?: string | null; permissions?: string[]; update?: boolean; error?: string };
@@ -409,7 +411,7 @@ export const act = (action: Action) => send({ kind: "action", action });
 export const actTyped = (action: Action) => send({ kind: "action", action, typed: true });
 export const windowOp = (op: "minimize" | "toggleMaximize" | "close") => send({ kind: "window", op });
 export const extensionOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "extension", op, ...extra });
-export const appUpdateOp = (op: "check" | "restart") => send({ kind: "appUpdate", op });
+export const appUpdateOp = (op: "check" | "download" | "restart") => send({ kind: "appUpdate", op });
 export const importOp = (op: "detect" | "run", extra: Record<string, unknown> = {}) => send({ kind: "import", op, ...extra });
 export const passwordOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "password", op, ...extra });
 export const screenshotOp = (op: "pickDir" | "openDir") => send({ kind: "screenshot", op });
@@ -453,6 +455,8 @@ function mock(msg: { kind: string; [k: string]: unknown }) {
       kind: "appUpdate",
       status: "unconfigured",
       version: "",
+      available: null,
+      availableSize: null,
       staged: null,
       error: null,
       checkedAt: null,

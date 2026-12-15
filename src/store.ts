@@ -62,6 +62,8 @@ export const [extensionUpdate, setExtensionUpdate] = createSignal<ExtensionUpdat
 export const [appUpdate, setAppUpdate] = createSignal<AppUpdateState>({
   status: "idle",
   version: "",
+  available: null,
+  availableSize: null,
   staged: null,
   error: null,
   checkedAt: null,
@@ -70,7 +72,7 @@ export const [appUpdate, setAppUpdate] = createSignal<AppUpdateState>({
   downloaded: null,
   total: null,
 });
-let appUpdateNoticeVersion = "";
+let appUpdateNoticeKey = "";
 export const [vault, setVault] = createSignal<PasswordVaultState>({ items: [], neverSave: [] });
 export const [vaultProfileName, setVaultProfileName] = createSignal<string>("Personal");
 export const [autofill, setAutofill] = createSignal<AutofillState | null>(null);
@@ -248,9 +250,15 @@ export function initStore() {
     if (m.text) showToast(m.text);
   });
   on("appUpdateNotice", (m) => {
-    if (!m.version || appUpdateNoticeVersion === m.version) return;
-    appUpdateNoticeVersion = m.version;
-    showToast(`Mirage ${m.version} is ready — Restart to update`, 6000);
+    const phase = m.phase ?? "ready";
+    const key = `${phase}:${m.version}`;
+    if (!m.version || appUpdateNoticeKey === key) return;
+    appUpdateNoticeKey = key;
+    if (phase === "available") {
+      showToast(`Mirage ${m.version} is available — open Settings to update`, 6000);
+    } else {
+      showToast(`Mirage ${m.version} is ready — Restart to update`, 6000);
+    }
   });
   on("passwords", (m) => {
     setVault(m.vault);
