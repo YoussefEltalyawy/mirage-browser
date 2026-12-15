@@ -7,7 +7,7 @@ use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::{Host, Regions, Target};
+use super::{Host, Regions, Target, SIDEBAR_MS};
 use crate::state::{Action, TabId, WindowId, SIDEBAR_WIDTH};
 
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -24,6 +24,7 @@ pub struct InputState {
     /// Disarmed right after collapsing under the pointer until the pointer leaves the button area.
     pub peek_armed: bool,
     pub peek_waiting: bool,
+    pub peek_block_until: u64,
 }
 
 impl Default for InputState {
@@ -36,8 +37,13 @@ impl Default for InputState {
             peek: false,
             peek_armed: true,
             peek_waiting: false,
+            peek_block_until: 0,
         }
     }
+}
+
+fn peek_blocked(now: u64, until: u64) -> bool {
+    now < until
 }
 
 fn contains(r: &[f64; 4], x: f64, y: f64) -> bool {
@@ -323,14 +329,19 @@ impl Host {
         let collapsed = self.state.sidebar_collapsed_of(w);
         self.set_peek(w, false);
         let at_trigger = self.cursor_logical(w).is_some_and(|(lx, _)| lx <= 24.0);
+        let block_until = if collapsed { crate::state::now_ms().saturating_add(SIDEBAR_MS as u64 + 60) } else { 0 };
         if let Some(win) = self.win_mut(w) {
             win.input.peek_waiting = false;
             win.input.peek_armed = if collapsed { !at_trigger } else { true };
+            win.input.peek_block_until = block_until;
         }
     }
 
     pub fn update_peek_hover(&mut self, w: WindowId, x: i32, y: i32, buttons_down: bool) {
         let Some(win) = self.win(w) else { return };
+        if peek_blocked(crate::state::now_ms(), win.input.peek_block_until) {
+            return;
+        }
         let collapsed = self.state.sidebar_collapsed_of(w);
         let (scale, height, fullscreen, peek, armed, waiting, modal, keep, capture) = (
             win.scale,
@@ -365,6 +376,9 @@ impl Host {
             self.after(90, move |h| {
                 if let Some(win) = h.win_mut(w) {
                     win.input.peek_waiting = false;
+                }
+                if h.win(w).is_some_and(|win| peek_blocked(crate::state::now_ms(), win.input.peek_block_until)) {
+                    return;
                 }
                 if !h.state.sidebar_collapsed_of(w)
                     || h.win(w).is_some_and(|win| win.fullscreen.is_some() || win.regions.modal || win.input.capture.is_some())
@@ -414,6 +428,12 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peek_block_expires_at_deadline() {
+        assert!(peek_blocked(99, 100));
+        assert!(!peek_blocked(100, 100));
+    }
 
     fn regions(modal: bool, overlays: &[[f64; 4]], toast: bool) -> Regions {
         Regions { drag: vec![], max: None, overlays: overlays.to_vec(), modal, keep_peek: false, toast }

@@ -7,8 +7,17 @@ use webview2_com::CreateCoreWebView2CompositionControllerCompletedHandler;
 use windows::core::{Interface, Result, HSTRING};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::DirectComposition::*;
+use std::time::Instant;
 
 use crate::state::WindowId;
+
+#[derive(Clone, Copy)]
+struct Slide {
+    from: f32,
+    to: f32,
+    start: Instant,
+    ms: f64,
+}
 
 pub struct View {
     pub win: WindowId,
@@ -23,6 +32,8 @@ pub struct View {
     /// The DComp visual is detached from the tree while the WebView2 stays
     /// "visible" — background agent pages keep rendering without being seen.
     gpu_hidden: bool,
+    dcomp: IDCompositionDesktopDevice,
+    slide: Option<Slide>,
 }
 
 /// Creates a composition controller asynchronously; `done` runs on the UI thread.
@@ -74,7 +85,19 @@ impl View {
                 ctl.cast::<ICoreWebView2Controller2>()?.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 0, R: 0, G: 0, B: 0 })?;
             }
             let core = ctl.CoreWebView2()?;
-            Ok(Self { win, ctl, comp, core, visual, clip, rect: RECT::default(), visible: true, gpu_hidden: false })
+            Ok(Self {
+                win,
+                ctl,
+                comp,
+                core,
+                visual,
+                clip,
+                rect: RECT::default(),
+                visible: true,
+                gpu_hidden: false,
+                dcomp: dcomp.clone(),
+                slide: None,
+            })
         }
     }
 
@@ -84,10 +107,22 @@ impl View {
         if w <= 0 || h <= 0 {
             return;
         }
+        let active_slide = self.slide.filter(|slide| slide.start.elapsed().as_secs_f64() * 1000.0 < slide.ms);
+        let current_x = active_slide.map(|_| self.current_x());
         let changed = rect != self.rect;
         self.rect = rect;
+        if let Some(slide) = active_slide {
+            if rect.left as f32 != slide.to {
+                let remaining_ms = (slide.ms - slide.start.elapsed().as_secs_f64() * 1000.0).max(80.0);
+                self.slide_from(current_x.unwrap_or(rect.left as f32), remaining_ms);
+            }
+        } else {
+            self.slide = None;
+        }
         unsafe {
-            let _ = self.visual.SetOffsetX2(rect.left as f32);
+            if active_slide.is_none() {
+                let _ = self.visual.SetOffsetX2(rect.left as f32);
+            }
             let _ = self.visual.SetOffsetY2(rect.top as f32);
             // Bounds carry the real client position too: WebView2 places its own popups
             // (context menus, <select>, autofill, IME) from them. Mouse input stays view-local.
@@ -95,6 +130,18 @@ impl View {
                 let _ = self.ctl.SetBounds(rect);
             }
             self.set_clip(w as f32, h as f32, radius);
+        }
+    }
+
+    pub fn current_x(&self) -> f32 {
+        let Some(slide) = self.slide else {
+            return self.rect.left as f32;
+        };
+        let u = (slide.start.elapsed().as_secs_f64() * 1000.0 / slide.ms).clamp(0.0, 1.0) as f32;
+        if u >= 1.0 {
+            self.rect.left as f32
+        } else {
+            slide.from + (slide.to - slide.from) * (1.0 - (1.0 - u).powi(3))
         }
     }
 
@@ -180,10 +227,17 @@ impl View {
     }
 
     /// Slides horizontally from `from_x` to the current position (GPU only; no page relayout).
-    pub fn slide_from(&self, dcomp: &IDCompositionDesktopDevice, from_x: f32, ms: f64) {
-        if let Some(anim) = ease_out(dcomp, from_x, self.rect.left as f32, ms) {
+    pub fn slide_from(&mut self, from_x: f32, ms: f64) {
+        let to = self.rect.left as f32;
+        if let Some(anim) = ease_out(&self.dcomp, from_x, to, ms) {
             unsafe {
                 let _ = self.visual.SetOffsetX(&anim);
+            }
+            self.slide = Some(Slide { from: from_x, to, start: Instant::now(), ms });
+        } else {
+            self.slide = None;
+            unsafe {
+                let _ = self.visual.SetOffsetX2(to);
             }
         }
     }
