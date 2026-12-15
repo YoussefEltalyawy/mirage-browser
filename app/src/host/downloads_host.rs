@@ -133,15 +133,32 @@ impl Host {
         self.emit_downloads();
     }
 
+    pub(super) fn tab_has_active_download(&self, tab: TabId) -> bool {
+        self.downloads
+            .iter()
+            .any(|d| d.tab == tab && matches!(d.state, DlState::InProgress | DlState::Paused))
+    }
+
+    fn close_parked_if_idle(&mut self, tab: TabId) {
+        if self.tab_has_active_download(tab) {
+            return;
+        }
+        let Some(view) = self.parked_views.remove(&tab) else { return };
+        let layer = self.win(view.win).map(|win| win.tabs_layer.clone());
+        if let Some(layer) = layer {
+            view.close(&layer);
+        } else {
+            view.close_detached();
+        }
+        eprintln!("[downloads] released parked source tab {tab}");
+    }
+
     fn sync_tab_downloading(&mut self, tab: TabId) {
-        let on = self.downloads.iter().any(|d| {
-            d.tab == tab
-                && !d.state.terminal()
-                && matches!(d.state, DlState::InProgress | DlState::Paused)
-        });
+        let on = self.tab_has_active_download(tab);
         if self.state.tab(tab).is_some_and(|t| t.downloading != on) {
             self.dispatch(Action::SetTabDownloading { id: tab, on });
         }
+        self.close_parked_if_idle(tab);
     }
 
     /// WebView2 DownloadStarting for every tab. Agent-profile tabs with an
