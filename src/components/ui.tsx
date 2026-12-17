@@ -310,6 +310,28 @@ export function TextInput(p: {
   );
 }
 
+/* ------------------------------------------------------------------ Select */
+
+export function Select(p: {
+  value: string;
+  options: { value: string; label: string }[];
+  onChange: (v: string) => void;
+  ariaLabel?: string;
+  disabled?: boolean;
+}) {
+  return (
+    <select
+      class="m-select"
+      aria-label={p.ariaLabel}
+      value={p.value}
+      disabled={p.disabled}
+      onChange={(e) => p.onChange(e.currentTarget.value)}
+    >
+      <For each={p.options}>{(option) => <option value={option.value}>{option.label}</option>}</For>
+    </select>
+  );
+}
+
 /* --------------------------------------------- inline destructive confirm */
 
 /** Inline confirm state machine: the second `arm` call fires; the first auto-cancels. */

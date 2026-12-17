@@ -80,6 +80,7 @@ export interface Settings {
   navInPage: boolean;
   navStyle: "framed" | "adaptive";
   tint: number;
+  uiFont: string;
   search: "google" | "bing" | "duckduckgo" | "brave";
   searchSuggestions: boolean;
   savePasswords: boolean;
@@ -320,6 +321,7 @@ export interface HostMessages {
   downloads: { list: DownloadEntry[]; dir: string };
   suggest: { reqId: number; history?: HistoryHit[]; inline?: string | null; search?: string[] };
   historyList: { reqId: number; items: HistoryVisit[]; more: boolean };
+  fonts: { items: string[] };
   screenshot: { path?: string | null; copied?: boolean; thumb?: string; error?: string };
   screenshotInfo: { defaultDir: string };
   pdfSaved: { path?: string; name?: string; error?: string };
@@ -423,6 +425,7 @@ export const downloadOp = (op: "pause" | "resume" | "cancel" | "retry" | "open" 
 let nextHistoryRequest = 0;
 export const nextHistoryRequestId = () => ++nextHistoryRequest;
 export const historyOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "history", op, ...extra });
+export const fontsOp = (op: string) => send({ kind: "fonts", op });
 
 // ---------------------------------------------------------------- in-browser mock
 
@@ -440,7 +443,7 @@ const tabs = demo
 const mockState: Snapshot = {
   spaces: [{ id: 1, name: "Personal", hue: 262, active: tabs[4]?.id ?? null }, ...(demo ? [{ id: 2, name: "Work", hue: 200, active: null }] : [])],
   currentSpace: 1, windowId: 1, focused: true, otherWindowSpaces: [], tabs, sidebarCollapsed: false, closed: [],
-  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", searchSuggestions: true, savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false, externalLinkProfile: "current" },
+  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, uiFont: "", search: "google", searchSuggestions: true, savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false, externalLinkProfile: "current" },
 };
 
 function mock(msg: { kind: string; [k: string]: unknown }) {
@@ -464,6 +467,13 @@ function mock(msg: { kind: string; [k: string]: unknown }) {
       configured: false,
       downloaded: null,
       total: null,
+    } as never);
+    return;
+  }
+  if (msg.kind === "fonts") {
+    dispatch({
+      kind: "fonts",
+      items: ["Arial", "Bahnschrift", "Calibri", "Cascadia Mono", "Consolas", "Georgia", "Segoe UI", "Segoe UI Variable Text", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"],
     } as never);
     return;
   }
@@ -500,6 +510,17 @@ function mock(msg: { kind: string; [k: string]: unknown }) {
     case "findNext": return dispatch({ kind: "ui-action", name: "find-next" } as never);
     case "findPrev": return dispatch({ kind: "ui-action", name: "find-prev" } as never);
     case "activate": space().active = a.id; break;
+    case "openInternal": {
+      const t = mockState.tabs.find((t) => t.id === space().active) ?? mockState.tabs[0];
+      if (t) {
+        t.url = a.url;
+        t.title = a.url.startsWith("mirage://bookmarks") ? "Bookmarks" : a.url.startsWith("mirage://downloads") ? "Downloads" : a.url.startsWith("mirage://history") ? "History" : "Settings";
+        t.pinned = false;
+        t.essential = false;
+        space().active = t.id;
+      }
+      break;
+    }
     case "closeTab": mockState.tabs = mockState.tabs.filter((t) => t.id !== (a.id ?? space().active)); break;
     case "forceCloseTab": mockState.tabs = mockState.tabs.filter((t) => t.id !== a.id); break;
     case "togglePin": { const t = mockState.tabs.find((t) => t.id === (a.id ?? space().active)); if (t) { t.essential = false; t.pinned = !t.pinned; } break; }

@@ -41,6 +41,8 @@ import { DownloadsPage, useDownloadEvents } from "./components/Downloads";
 import HistoryPage from "./components/History";
 import PagePrompts, { pagePromptsOpen, usePagePromptEvents } from "./components/PagePrompts";
 
+const cssFontFamily = (name: string) => `"${name.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+
 export default function App() {
   const collapsed = () => state.sidebarCollapsed;
   const [popupRect, setPopupRect] = createSignal<[number, number, number, number] | null>(null);
@@ -91,6 +93,15 @@ export default function App() {
     document.documentElement.dataset.theme = dark() ? "dark" : "light";
     document.documentElement.dataset.material = state.settings.material || "mica";
     document.documentElement.classList.toggle("reduce-motion", !!state.settings.reduceMotion);
+    const font = state.settings.uiFont.trim();
+    if (font) {
+      const family = `${cssFontFamily(font)}, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif`;
+      document.documentElement.style.setProperty("--font-ui", family);
+      document.documentElement.style.setProperty("--font-display", family);
+    } else {
+      document.documentElement.style.removeProperty("--font-ui");
+      document.documentElement.style.removeProperty("--font-display");
+    }
   });
 
   const peeking = () => collapsed() && peek();

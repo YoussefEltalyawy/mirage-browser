@@ -210,6 +210,9 @@ impl Host {
                     self.window_op(w, op);
                 }
             }
+            Some("fonts") => {
+                self.send_to(w, json!({ "kind": "fonts", "items": crate::fonts::installed_fonts() }));
+            }
             Some("extension") => self.on_extension_message(w, &msg),
             Some("appUpdate") => self.on_app_update_message(&msg),
             Some("agentPromptResult") => {

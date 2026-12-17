@@ -5,6 +5,7 @@ mod agents;
 mod update;
 mod downloads;
 mod ext;
+mod fonts;
 mod host;
 mod history;
 mod import;
