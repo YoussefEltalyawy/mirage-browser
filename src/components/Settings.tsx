@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import { act, appUpdateOp, downloadOp, extensionOp, importOp, on, screenshotOp, send, sitesOp, type Settings as S } from "../ipc";
+import { act, appUpdateOp, downloadOp, extensionOp, fontsOp, importOp, on, screenshotOp, send, sitesOp, type Settings as S } from "../ipc";
 import { currentSpace,
   currentProfileKey,
   appUpdate,
@@ -11,6 +11,7 @@ import { currentSpace,
   importRunning,
   importSources,
   importSourcesReady,
+  localFonts,
   setImportResult,
   setImportRunning,
   setImportSourcesReady,
@@ -25,13 +26,23 @@ import { currentSpace,
 import { IconBot, IconCamera, IconClose, IconDownload, IconFolder, IconGlobe, IconKey, IconPlus, IconPuzzle, IconSidebar, IconSparkle, IconSun, IconUser } from "./icons";
 import { AgentsSettings } from "./AgentsSettings";
 import { PasswordsSettings } from "./Passwords";
-import { Button, Dots, Group, IconButton, Kbd, Row, SearchField, Segmented, Slider, Switch, TextInput, useInlineConfirm } from "./ui";
+import { Button, Dots, Group, IconButton, Kbd, Row, SearchField, Segmented, Select, Slider, Switch, TextInput, useInlineConfirm } from "./ui";
 import { openMenu, reopenMenu, type MenuItem } from "./Menu";
 
 const PRESETS = [262, 228, 200, 172, 152, 96, 46, 24, 0, 340, 300];
 const STORE_URL = "https://chromewebstore.google.com/category/extensions";
 
 const set = (patch: Partial<S>) => act({ type: "updateSettings", patch });
+
+const interfaceFontOptions = () => {
+  const selected = state.settings.uiFont;
+  const missing = selected && !localFonts().includes(selected) ? [{ value: selected, label: `${selected} (not installed)` }] : [];
+  return [
+    { value: "", label: "Mirage default" },
+    ...missing,
+    ...localFonts().map((font) => ({ value: font, label: font })),
+  ];
+};
 
 const extensionUpdateLabel = () => {
   const status = extensionUpdate();
@@ -259,6 +270,10 @@ export default function SettingsPage(p: { url?: string }) {
   let searchInput: HTMLInputElement | undefined;
   let navEl: HTMLDivElement | undefined;
   const [indPos, setIndPos] = createSignal<{ y: number; h: number } | null>(null);
+
+  createEffect(() => {
+    if (sec() === "appearance") fontsOp("list");
+  });
 
   // Sliding rail indicator follows the active item.
   createEffect(() => {
@@ -822,6 +837,16 @@ function SectionBody(p: { sec: SettingsSection }) {
                 { value: "solid", label: "Solid" },
               ]}
               onChange={(v) => set({ material: v })}
+            />
+          </Row>
+        </Group>
+        <Group title="Typography">
+          <Row label="Interface font" desc="Use a font installed on this Windows PC for Mirage's interface.">
+            <Select
+              value={state.settings.uiFont}
+              ariaLabel="Interface font"
+              options={interfaceFontOptions()}
+              onChange={(font) => set({ uiFont: font })}
             />
           </Row>
         </Group>

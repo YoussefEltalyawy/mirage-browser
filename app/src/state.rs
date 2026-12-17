@@ -287,6 +287,9 @@ pub struct Settings {
     pub nav_style: String,
     /// Strength of the space colour tint, 0..1.
     pub tint: f64,
+    /// Browser chrome font family (empty = Mirage's default Segoe UI stack).
+    #[serde(default)]
+    pub ui_font: String,
     /// "google" | "bing" | "duckduckgo" | "brave"
     pub search: String,
     /// Fetch search-engine suggestions as the user types in the omnibox.
@@ -342,6 +345,7 @@ impl Default for Settings {
             nav_in_page: false,
             nav_style: "framed".into(),
             tint: 0.5,
+            ui_font: String::new(),
             search: "google".into(),
             search_suggestions: true,
             save_passwords: true,

@@ -34,7 +34,7 @@ const [state, setState] = createStore<Snapshot>({
   tabs: [],
   sidebarCollapsed: false,
   closed: [],
-  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", searchSuggestions: true, savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false, externalLinkProfile: "current" },
+  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, uiFont: "", search: "google", searchSuggestions: true, savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false, externalLinkProfile: "current" },
 });
 
 export { state };
@@ -99,6 +99,7 @@ export const [siteSettings, setSiteSettings] = createSignal<{
   zoom: { host: string; percent: number }[];
   permissions: { origin: string; kind: string; allow: boolean }[];
 }>({ zoom: [], permissions: [] });
+export const [localFonts, setLocalFonts] = createSignal<string[]>([]);
 
 export const currentSpace = (): Space | undefined => state.spaces.find((s) => s.id === state.currentSpace);
 
@@ -255,6 +256,7 @@ export function initStore() {
   on("appUpdate", (m) => setAppUpdate(m));
   on("bookmarks", (m) => setBookmarks(m.items));
   on("sites", (m) => setSiteSettings({ zoom: m.zoom, permissions: m.permissions }));
+  on("fonts", (m) => setLocalFonts(m.items));
   on("toast", (m) => {
     if (m.text) showToast(m.text);
   });
