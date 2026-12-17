@@ -180,6 +180,10 @@ export default function Omnibox(p: { adaptive?: boolean }) {
       act({ type: "openInternal", url: "mirage://downloads" });
       return;
     }
+    if (/^(mirage:\/\/bookmarks|about:bookmarks)$/i.test(text)) {
+      act({ type: "openInternal", url: "mirage://bookmarks" });
+      return;
+    }
     if (/^(mirage:\/\/history|about:history)$/i.test(text)) {
       act({ type: "openInternal", url: "mirage://history" });
       return;

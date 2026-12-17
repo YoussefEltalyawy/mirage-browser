@@ -242,25 +242,24 @@ pub fn read_bookmarks(dir: &Path) -> Result<Vec<(String, String)>, String> {
     Ok(items)
 }
 
+const MAX_IMPORTED_BOOKMARKS: usize = 500;
+
 fn flatten_bookmarks(node: &Value, items: &mut Vec<(String, String)>) {
-    if items.len() >= 50 {
+    if items.len() >= MAX_IMPORTED_BOOKMARKS {
         return;
     }
     match node.get("type").and_then(Value::as_str) {
         Some("url") => {
             let Some(raw_url) = node.get("url").and_then(Value::as_str) else { return };
-            let Ok(url) = url::Url::parse(raw_url) else { return };
-            if !matches!(url.scheme(), "http" | "https") {
-                return;
-            }
+            let Ok(url) = crate::bookmarks::validate_url(raw_url) else { return };
             let name = node.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
-            items.push((url.to_string(), name));
+            items.push((url, name));
         }
         Some("folder") => {
             if let Some(children) = node.get("children").and_then(Value::as_array) {
                 for child in children {
                     flatten_bookmarks(child, items);
-                    if items.len() >= 50 {
+                    if items.len() >= MAX_IMPORTED_BOOKMARKS {
                         break;
                     }
                 }
@@ -570,23 +569,22 @@ mod tests {
     }
 
     #[test]
-    fn bookmark_bar_flattens_folders_skips_non_http_and_caps_at_fifty() {
-        let mut children = vec![
+    fn bookmark_bar_flattens_folders_keeps_bookmarklets_and_skips_other_schemes() {
+        let children = vec![
             serde_json::json!({"type":"url","name":"One","url":"https://one.example"}),
             serde_json::json!({"type":"url","name":"Internal","url":"chrome://settings"}),
+            serde_json::json!({"type":"url","name":"Let","url":"javascript:alert(%22hi%22)"}),
             serde_json::json!({"type":"folder","name":"Nested","children":[
                 {"type":"url","name":"Two","url":"http://two.example/path"}
             ]}),
         ];
-        for index in 0..55 {
-            children.push(serde_json::json!({"type":"url","name":format!("Page {index}"),"url":format!("https://page{index}.example/")}));
-        }
         let value = serde_json::json!({"roots":{"bookmark_bar":{"type":"folder","children":children}}});
         let mut items = Vec::new();
         flatten_bookmarks(&value["roots"]["bookmark_bar"], &mut items);
-        assert_eq!(items.len(), 50);
+        assert_eq!(items.len(), 3);
         assert_eq!(items[0], ("https://one.example/".into(), "One".into()));
-        assert_eq!(items[1], ("http://two.example/path".into(), "Two".into()));
+        assert_eq!(items[1], ("javascript:alert(%22hi%22)".into(), "Let".into()));
+        assert_eq!(items[2], ("http://two.example/path".into(), "Two".into()));
     }
 
     #[test]

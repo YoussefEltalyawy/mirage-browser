@@ -3,6 +3,7 @@ import { act } from "../ipc";
 import { currentSpace, setSettingsOpen, settingsOpen, state } from "../store";
 import { IconGear, IconMirage, IconSearch, IconSidebar } from "./icons";
 import ExtensionsButton from "./Extensions";
+import BookmarksButton from "./Bookmarks";
 import NavButtons from "./NavButtons";
 import Omnibox from "./Omnibox";
 import { SpaceBar, SpaceHeader } from "./Spaces";
@@ -43,6 +44,7 @@ export default function Sidebar() {
       <Show when={!state.settings.navInPage}>
         <div class="omni-row">
           <Omnibox />
+          <BookmarksButton />
           <ExtensionsButton />
         </div>
       </Show>

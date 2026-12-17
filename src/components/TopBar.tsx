@@ -8,6 +8,7 @@ import { aggregateProgress, DownloadsPanel } from "./Downloads";
 import { IconCamera, IconDownload, IconGrid, IconSidebar, IconSplit } from "./icons";
 import { openMenuAt } from "./Menu";
 import ExtensionsButton from "./Extensions";
+import BookmarksButton from "./Bookmarks";
 import NavButtons from "./NavButtons";
 import Omnibox from "./Omnibox";
 import WindowControls from "./WindowControls";
@@ -98,6 +99,7 @@ export default function TopBar() {
         <div class="topbar-nav" classList={{ adaptive: adaptiveOn() }}>
           <NavButtons />
           <Omnibox adaptive={adaptiveOn()} />
+          <BookmarksButton />
           <Show when={!adaptiveOn()}>
             <ExtensionsButton />
           </Show>
