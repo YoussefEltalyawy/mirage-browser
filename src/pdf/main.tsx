@@ -286,14 +286,15 @@ function PageView(p: {
       if (cancelled) return;
       renderTask?.cancel();
       textLayerInstance?.cancel();
-      const vpHi = page.getViewport({ scale: scale * dpr, rotation: rot });
+      const totalRot = (((page.rotate + rot) % 360) + 360) % 360;
+      const vpHi = page.getViewport({ scale: scale * dpr, rotation: totalRot });
       pdfCv.width = Math.ceil(vpHi.width);
       pdfCv.height = Math.ceil(vpHi.height);
       const ctx = pdfCv.getContext("2d")!;
       renderTask = page.render({ canvasContext: ctx, canvas: pdfCv, viewport: vpHi });
       renderTask.promise.catch(() => {});
 
-      const vpCss = page.getViewport({ scale, rotation: rot });
+      const vpCss = page.getViewport({ scale, rotation: totalRot });
       textDiv.innerHTML = "";
       textDiv.style.setProperty("--total-scale-factor", String(scale));
       const tc = await page.getTextContent();
