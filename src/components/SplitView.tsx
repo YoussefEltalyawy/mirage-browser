@@ -3,6 +3,8 @@ import { act, send, type Tab } from "../ipc";
 import { activeSplit, activeTab, state, tabById } from "../store";
 import SettingsPage from "./Settings";
 import { DownloadsPage } from "./Downloads";
+import { BookmarksPage } from "./Bookmarks";
+import HistoryPage from "./History";
 import { IconGlobe, IconSearch } from "./icons";
 import { openMenuAt } from "./Menu";
 
@@ -93,7 +95,17 @@ function PaneContent(p: { tab: Tab }) {
         when={!p.tab.url.startsWith("mirage://downloads")}
         fallback={<DownloadsPage />}
       >
-        <SettingsPage url={p.tab.url} />
+        <Show
+          when={!p.tab.url.startsWith("mirage://bookmarks")}
+          fallback={<BookmarksPage />}
+        >
+          <Show
+            when={!p.tab.url.startsWith("mirage://history")}
+            fallback={<HistoryPage />}
+          >
+            <SettingsPage url={p.tab.url} />
+          </Show>
+        </Show>
       </Show>
     </Show>
   );

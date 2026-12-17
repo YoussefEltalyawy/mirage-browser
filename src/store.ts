@@ -9,6 +9,7 @@ import {
   send,
   type AutofillState,
   type AppUpdateState,
+  type Bookmark,
   type DownloadEntry,
   type Extension,
   type ExtensionUpdateState,
@@ -72,6 +73,8 @@ export const [appUpdate, setAppUpdate] = createSignal<AppUpdateState>({
   downloaded: null,
   total: null,
 });
+export const [bookmarks, setBookmarks] = createSignal<Bookmark[]>([]);
+export const [bookmarksPanelOpen, setBookmarksPanelOpen] = createSignal(false);
 let appUpdateNoticeKey = "";
 export const [vault, setVault] = createSignal<PasswordVaultState>({ items: [], neverSave: [] });
 export const [vaultProfileName, setVaultProfileName] = createSignal<string>("Personal");
@@ -100,9 +103,10 @@ export const [localFonts, setLocalFonts] = createSignal<string[]>([]);
 
 export const currentSpace = (): Space | undefined => state.spaces.find((s) => s.id === state.currentSpace);
 
-/** Settings, Downloads, and History are real internal tabs (mirage://...) — derived, not overlays. */
+/** Settings, Downloads, Bookmarks, and History are real internal tabs (mirage://...) — derived, not overlays. */
 export const isSettingsTab = () => (activeTab()?.url ?? "").startsWith("mirage://settings");
 export const isDownloadsTab = () => (activeTab()?.url ?? "").startsWith("mirage://downloads");
+export const isBookmarksTab = () => (activeTab()?.url ?? "").startsWith("mirage://bookmarks");
 export const isHistoryTab = () => (activeTab()?.url ?? "").startsWith("mirage://history");
 export const isInternalTab = () => (activeTab()?.url ?? "").startsWith("mirage://");
 const SECTIONS: SettingsSection[] = ["general", "profiles", "appearance", "layout", "screenshots", "downloads", "passwords", "sites", "agents", "extensions", "shortcuts"];
@@ -153,6 +157,10 @@ export const toggleDownloadsPage = () => {
     const id = activeTab()?.id;
     if (id != null) act({ type: "closeTab", id });
   } else openDownloadsPage();
+};
+export const openBookmarksPage = () => {
+  act({ type: "openInternal", url: "mirage://bookmarks" });
+  setBookmarksPanelOpen(false);
 };
 export const [regionPicking, setRegionPicking] = createSignal(false);
 
@@ -246,6 +254,7 @@ export function initStore() {
     });
   });
   on("appUpdate", (m) => setAppUpdate(m));
+  on("bookmarks", (m) => setBookmarks(m.items));
   on("sites", (m) => setSiteSettings({ zoom: m.zoom, permissions: m.permissions }));
   on("fonts", (m) => setLocalFonts(m.items));
   on("toast", (m) => {

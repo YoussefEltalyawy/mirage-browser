@@ -7,6 +7,7 @@
 
 pub mod downloads_host;
 pub mod app_update;
+pub mod bookmarks_host;
 pub mod recover;
 pub mod import_host;
 pub mod errorpage;
@@ -332,6 +333,7 @@ pub struct Host {
     pub writer: Writer,
     pub app_update: crate::update::RuntimeState,
     import_running: bool,
+    bookmarks: crate::bookmarks::Bookmarks,
     history: crate::history::History,
     history_last_visit: HashMap<TabId, (String, String, u64)>,
     history_typed: HashSet<TabId>,
@@ -456,6 +458,7 @@ impl Host {
                 writer,
                 app_update: crate::update::RuntimeState::load(),
                 import_running: false,
+                bookmarks: crate::bookmarks::Bookmarks::load(),
                 history: crate::history::History::start(crate::session::data_dir().join("history.sqlite")),
                 history_last_visit: HashMap::new(),
                 history_typed: HashSet::new(),
@@ -1123,6 +1126,7 @@ impl Host {
         if self.state.current_profile() != profile_before {
             self.emit_passwords();
             self.emit_extensions();
+            self.emit_bookmarks();
         }
     }
 
@@ -1135,6 +1139,8 @@ impl Host {
         self.site_permissions.clear_profile(id);
         self.site_permissions.save();
         self.clear_profile_site_zooms(id);
+        let _ = self.bookmarks.delete_profile(id);
+        self.emit_bookmarks();
         // Extensions: drop the profile's membership; delete files when unused.
         let mut removed_files = false;
         for e in self.ext.list.iter_mut() {

@@ -148,6 +148,15 @@ export interface HistoryVisit {
   time: number;
 }
 
+export interface Bookmark {
+  id: number;
+  title: string;
+  url: string;
+  createdAt: number;
+  updatedAt: number;
+  bookmarklet: boolean;
+}
+
 export interface AutofillState {
   open: boolean;
   tab?: number;
@@ -322,6 +331,7 @@ export interface HostMessages {
   suggest: { reqId: number; history?: HistoryHit[]; inline?: string | null; search?: string[] };
   historyList: { reqId: number; items: HistoryVisit[]; more: boolean };
   fonts: { items: string[] };
+  bookmarks: { items: Bookmark[]; profile?: string };
   screenshot: { path?: string | null; copied?: boolean; thumb?: string; error?: string };
   screenshotInfo: { defaultDir: string };
   pdfSaved: { path?: string; name?: string; error?: string };
@@ -426,6 +436,7 @@ let nextHistoryRequest = 0;
 export const nextHistoryRequestId = () => ++nextHistoryRequest;
 export const historyOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "history", op, ...extra });
 export const fontsOp = (op: string) => send({ kind: "fonts", op });
+export const bookmarkOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "bookmark", op, ...extra });
 
 // ---------------------------------------------------------------- in-browser mock
 
@@ -454,6 +465,16 @@ function mock(msg: { kind: string; [k: string]: unknown }) {
     dispatch({ kind: "window", maximized: false, fullscreen: false } as never);
     dispatch({ kind: "extensions", list: demo ? [{ id: "ddkjiahejlhfcafbddmgiahcphecmpfh", name: "uBlock Origin Lite", icon: null, enabled: true, popup: true, options: true }] : [] } as never);
     dispatch({ kind: "agents", enabled: true, profiles: [], spaces: [], past: [], setup: null } as never);
+    dispatch({
+      kind: "bookmarks",
+      profile: "",
+      items: demo
+        ? [
+            { id: 1, title: "GitHub", url: "https://github.com/", createdAt: Date.now(), updatedAt: Date.now(), bookmarklet: false },
+            { id: 2, title: "Dark mode toggle", url: "javascript:document.documentElement.dataset.theme=document.documentElement.dataset.theme==='dark'?'light':'dark'", createdAt: Date.now(), updatedAt: Date.now(), bookmarklet: true },
+          ]
+        : [],
+    } as never);
     dispatch({
       kind: "appUpdate",
       status: "unconfigured",

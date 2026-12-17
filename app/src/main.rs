@@ -2,6 +2,7 @@
 
 mod agent;
 mod agents;
+mod bookmarks;
 mod update;
 mod downloads;
 mod ext;

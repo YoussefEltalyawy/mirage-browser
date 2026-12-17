@@ -149,6 +149,7 @@ impl Host {
                 self.emit_extensions();
                 self.emit_app_update_to(w);
                 self.emit_passwords();
+                self.emit_bookmarks_to(w);
                 self.emit_screenshot_info();
                 self.emit_agents();
                 self.schedule_agent_setup_auto_refresh();
@@ -257,6 +258,7 @@ impl Host {
                 }
             }
             Some("download") => self.on_download_message(w, &msg),
+            Some("bookmark") => self.on_bookmark_message(w, &msg),
             Some("history") => self.on_history_message(w, &msg),
             Some("sites") => self.on_sites_message(w, &msg),
             Some("import") => self.on_import_message(w, &msg),
