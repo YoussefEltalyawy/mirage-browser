@@ -106,6 +106,14 @@ export const IconTrash = () => (
 export const IconEdit = () => (
   <Svg size={14}><path d="M10.8 2.6a1.4 1.4 0 0 1 2 2L5.5 12l-2.8.7.7-2.8z" /></Svg>
 );
+export const IconStar = (p: { filled?: boolean }) => (
+  <Svg>
+    <path
+      d="M8 2.2 9.8 5.8l4 .6-2.9 2.8.7 4L8 11.3l-3.6 1.9.7-4L2.2 6.4l4-.6z"
+      fill={p.filled ? "currentColor" : "none"}
+    />
+  </Svg>
+);
 export const IconCheck = () => <Svg size={14}><path d="M3.5 8.5l3 3 6-7" /></Svg>;
 export const IconBot = () => (
   <Svg>

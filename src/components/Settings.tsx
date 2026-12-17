@@ -158,8 +158,8 @@ function BrowserImportSettings() {
         <Row label="Passwords">
           <Switch checked={passwords()} onChange={setPasswords} label="Passwords" disabled={agentSpace() || importRunning()} />
         </Row>
-        <Row label="Bookmarks bar as pinned tabs in a new Space">
-          <Switch checked={bookmarks()} onChange={setBookmarks} label="Bookmarks bar as pinned tabs in a new Space" disabled={agentSpace() || importRunning()} />
+        <Row label="Bookmarks and bookmarklets">
+          <Switch checked={bookmarks()} onChange={setBookmarks} label="Bookmarks and bookmarklets" disabled={agentSpace() || importRunning()} />
         </Row>
         <Row label="Import">
           <Button variant="primary" disabled={agentSpace() || importRunning() || !selected()} onClick={startImport}>

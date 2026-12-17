@@ -97,6 +97,7 @@ function commands(): Item[] {
     { key: "agents", title: "AI Agents", subtitle: "mirage://agents", kind: "command" as const, run: () => { setCommandOpen(false); openSettings("agents"); } },
     { key: "ov", title: "Spaces overview", subtitle: "Ctrl+Shift+O", kind: "command" as const, run: () => { setCommandOpen(false); setOverviewOpen(true); } },
     { key: "downloads", title: "Downloads", subtitle: "mirage://downloads · Ctrl+J", kind: "command" as const, run: () => { setCommandOpen(false); act({ type: "downloadsPage" }); } },
+    { key: "bookmarks", title: "Bookmarks", subtitle: "mirage://bookmarks", kind: "command" as const, run: () => { setCommandOpen(false); act({ type: "openInternal", url: "mirage://bookmarks" }); } },
     { key: "history", title: "History", subtitle: "mirage://history · Ctrl+H", kind: "command" as const, run: () => { setCommandOpen(false); act({ type: "openInternal", url: "mirage://history" }); } },
     { key: "genpw", title: "Suggest Strong Password", subtitle: "Fill & save", kind: "command" as const, run: () => { setCommandOpen(false); passwordOp("fillGenerated"); } },
     { key: "settings", title: "Settings", subtitle: "Ctrl+,", kind: "command" as const, run: () => { setCommandOpen(false); openSettings("appearance"); } },

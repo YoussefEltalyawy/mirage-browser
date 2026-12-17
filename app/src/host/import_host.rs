@@ -3,7 +3,6 @@ use std::thread;
 use serde_json::{json, Value};
 
 use crate::import::ImportedUrl;
-use crate::state::Action;
 
 use super::Host;
 
@@ -98,7 +97,7 @@ impl Host {
     fn finish_import(
         &mut self,
         w: crate::state::WindowId,
-        browser: &'static str,
+        _browser: &'static str,
         profile_key: String,
         space_profile: Option<String>,
         mut result: WorkerResult,
@@ -110,22 +109,26 @@ impl Host {
             }
             (added, existing, skipped)
         });
+        let bookmark_profile = space_profile.unwrap_or_default();
         let bookmarks = result.bookmarks.take().map(|items| {
-            let count = items.len();
-            if count > 0 {
-                self.dispatch(Action::ImportBookmarks {
-                    name: format!("{browser} bookmarks"),
-                    profile: space_profile,
-                    items,
-                });
+            match self.bookmarks.import(&bookmark_profile, items) {
+                Ok(count) => {
+                    if count > 0 {
+                        self.emit_bookmarks();
+                    }
+                    count
+                }
+                Err(error) => {
+                    result.errors.push(format!("Bookmarks: {error}"));
+                    0
+                }
             }
-            count
         });
 
         if let Some(urls) = result.history.take() {
             self.history.import(profile_key, urls, move |host, count| {
                 host.import_running = false;
-            host.send_import_result(w, Some(count), passwords, bookmarks, result.errors);
+                host.send_import_result(w, Some(count), passwords, bookmarks, result.errors);
             });
         } else {
             self.import_running = false;

@@ -147,6 +147,15 @@ export interface HistoryVisit {
   time: number;
 }
 
+export interface Bookmark {
+  id: number;
+  title: string;
+  url: string;
+  createdAt: number;
+  updatedAt: number;
+  bookmarklet: boolean;
+}
+
 export interface AutofillState {
   open: boolean;
   tab?: number;
@@ -320,6 +329,7 @@ export interface HostMessages {
   downloads: { list: DownloadEntry[]; dir: string };
   suggest: { reqId: number; history?: HistoryHit[]; inline?: string | null; search?: string[] };
   historyList: { reqId: number; items: HistoryVisit[]; more: boolean };
+  bookmarks: { items: Bookmark[]; profile?: string };
   screenshot: { path?: string | null; copied?: boolean; thumb?: string; error?: string };
   screenshotInfo: { defaultDir: string };
   pdfSaved: { path?: string; name?: string; error?: string };
@@ -423,6 +433,7 @@ export const downloadOp = (op: "pause" | "resume" | "cancel" | "retry" | "open" 
 let nextHistoryRequest = 0;
 export const nextHistoryRequestId = () => ++nextHistoryRequest;
 export const historyOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "history", op, ...extra });
+export const bookmarkOp = (op: string, extra: Record<string, unknown> = {}) => send({ kind: "bookmark", op, ...extra });
 
 // ---------------------------------------------------------------- in-browser mock
 
@@ -451,6 +462,16 @@ function mock(msg: { kind: string; [k: string]: unknown }) {
     dispatch({ kind: "window", maximized: false, fullscreen: false } as never);
     dispatch({ kind: "extensions", list: demo ? [{ id: "ddkjiahejlhfcafbddmgiahcphecmpfh", name: "uBlock Origin Lite", icon: null, enabled: true, popup: true, options: true }] : [] } as never);
     dispatch({ kind: "agents", enabled: true, profiles: [], spaces: [], past: [], setup: null } as never);
+    dispatch({
+      kind: "bookmarks",
+      profile: "",
+      items: demo
+        ? [
+            { id: 1, title: "GitHub", url: "https://github.com/", createdAt: Date.now(), updatedAt: Date.now(), bookmarklet: false },
+            { id: 2, title: "Dark mode toggle", url: "javascript:document.documentElement.dataset.theme=document.documentElement.dataset.theme==='dark'?'light':'dark'", createdAt: Date.now(), updatedAt: Date.now(), bookmarklet: true },
+          ]
+        : [],
+    } as never);
     dispatch({
       kind: "appUpdate",
       status: "unconfigured",
@@ -500,6 +521,17 @@ function mock(msg: { kind: string; [k: string]: unknown }) {
     case "findNext": return dispatch({ kind: "ui-action", name: "find-next" } as never);
     case "findPrev": return dispatch({ kind: "ui-action", name: "find-prev" } as never);
     case "activate": space().active = a.id; break;
+    case "openInternal": {
+      const t = mockState.tabs.find((t) => t.id === space().active) ?? mockState.tabs[0];
+      if (t) {
+        t.url = a.url;
+        t.title = a.url.startsWith("mirage://bookmarks") ? "Bookmarks" : a.url.startsWith("mirage://downloads") ? "Downloads" : a.url.startsWith("mirage://history") ? "History" : "Settings";
+        t.pinned = false;
+        t.essential = false;
+        space().active = t.id;
+      }
+      break;
+    }
     case "closeTab": mockState.tabs = mockState.tabs.filter((t) => t.id !== (a.id ?? space().active)); break;
     case "forceCloseTab": mockState.tabs = mockState.tabs.filter((t) => t.id !== a.id); break;
     case "togglePin": { const t = mockState.tabs.find((t) => t.id === (a.id ?? space().active)); if (t) { t.essential = false; t.pinned = !t.pinned; } break; }
