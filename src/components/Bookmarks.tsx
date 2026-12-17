@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { bookmarkOp, type Bookmark } from "../ipc";
-import { activeTab, bookmarks, bookmarksPanelOpen, openBookmarksPage, setBookmarksPanelOpen } from "../store";
+import { activeTab, bookmarks, bookmarksPanelOpen, currentSpace, openBookmarksPage, setBookmarksPanelOpen } from "../store";
 import { IconEdit, IconGlobe, IconPlus, IconStar, IconTrash } from "./icons";
 import { Button, IconButton, SearchField, TextInput } from "./ui";
 
@@ -117,18 +117,21 @@ export function BookmarksPanel() {
 /** Navigation-bar button + panel; works in both sidebar and in-page navigation layouts. */
 export default function BookmarksButton() {
   const currentBookmark = () => bookmarks().find((item) => item.url === activeTab()?.url);
+  const unavailable = () => !!(currentSpace()?.private || currentSpace()?.agent);
   return (
-    <div class="bm-wrap">
-      <button
-        class="icon-btn bm-btn"
-        classList={{ on: bookmarksPanelOpen() || !!currentBookmark() }}
-        title="Bookmarks"
-        onClick={() => setBookmarksPanelOpen(!bookmarksPanelOpen())}
-      >
-        <IconStar filled={!!currentBookmark()} />
-      </button>
-      <BookmarksPanel />
-    </div>
+    <Show when={!unavailable()}>
+      <div class="bm-wrap">
+        <button
+          class="icon-btn bm-btn"
+          classList={{ on: bookmarksPanelOpen() || !!currentBookmark() }}
+          title="Bookmarks"
+          onClick={() => setBookmarksPanelOpen(!bookmarksPanelOpen())}
+        >
+          <IconStar filled={!!currentBookmark()} />
+        </button>
+        <BookmarksPanel />
+      </div>
+    </Show>
   );
 }
 
