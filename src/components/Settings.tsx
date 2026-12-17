@@ -47,30 +47,39 @@ const lastExtensionCheck = () => {
   return timestamp ? new Date(timestamp).toLocaleString() : "Not checked yet";
 };
 
+const updateMb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+
+const appUpdatePercent = () => {
+  const update = appUpdate();
+  if (update.downloaded == null || update.total == null || update.total <= 0) return null;
+  return Math.max(0, Math.min(100, Math.round((update.downloaded / update.total) * 100)));
+};
+
 const appUpdateLabel = () => {
   const update = appUpdate();
+  const target = update.available ?? update.staged;
   switch (update.status) {
     case "notInstalled": return "Updates apply to installed builds only.";
     case "unconfigured": return "Updates aren't configured for this build.";
     case "checking": return "Checking for updates…";
     case "available": {
-      const size = update.availableSize != null
-        ? ` (${(update.availableSize / (1024 * 1024)).toFixed(1)} MB)`
-        : "";
-      return `Update ${update.available ?? ""} available${size}`;
+      const size = update.availableSize != null ? ` — ${updateMb(update.availableSize)}` : "";
+      return `Update found: Mirage ${update.available ?? "unknown"}${size}`;
     }
     case "downloading": {
-      const ver = update.available ? ` ${update.available}` : "";
+      const name = target ? ` Mirage ${target}` : " the update";
       if (update.downloaded != null) {
-        const downloaded = (update.downloaded / (1024 * 1024)).toFixed(1);
+        const downloaded = updateMb(update.downloaded);
+        const percent = appUpdatePercent();
+        const suffix = percent == null ? "" : ` — ${percent}%`;
         return update.total == null
-          ? `Downloading${ver} — ${downloaded} MB`
-          : `Downloading${ver} — ${downloaded} of ${(update.total / (1024 * 1024)).toFixed(1)} MB`;
+          ? `Downloading${name} — ${downloaded}${suffix}`
+          : `Downloading${name} — ${downloaded} of ${updateMb(update.total)}${suffix}`;
       }
-      return `Downloading${ver}…`;
+      return `Downloading${name}…`;
     }
-    case "upToDate": return "Up to date";
-    case "ready": return `Ready to install ${update.staged ?? ""}`;
+    case "upToDate": return update.version ? `Mirage ${update.version} is up to date` : "Up to date";
+    case "ready": return `Mirage ${update.staged ?? "update"} downloaded — restart to install`;
     case "error": return update.error ?? "Update check failed";
     default: return "Not checked yet";
   }
@@ -745,7 +754,19 @@ function SectionBody(p: { sec: SettingsSection }) {
         <Group title="Mirage updates">
           <Row
             label={appUpdate().version ? `Mirage ${appUpdate().version}` : "Mirage"}
-            desc={appUpdateLabel()}
+            desc={(
+              <>
+                <span>{appUpdateLabel()}</span>
+                <Show when={appUpdate().status === "downloading"}>
+                  <span class="dl-progress app-update-progress" classList={{ indeterminate: appUpdatePercent() == null }}>
+                    <span
+                      class="dl-progress-fill"
+                      style={appUpdatePercent() == null ? undefined : { width: `${appUpdatePercent()}%` }}
+                    />
+                  </span>
+                </Show>
+              </>
+            )}
           >
             <Button
               variant="ghost"
