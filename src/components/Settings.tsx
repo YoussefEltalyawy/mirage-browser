@@ -69,11 +69,11 @@ const appUpdateLabel = () => {
     case "downloading": {
       const name = target ? ` Mirage ${target}` : " the update";
       if (update.downloaded != null) {
-        const downloaded = updateMb(update.downloaded);
+        const downloaded = (update.downloaded / (1024 * 1024)).toFixed(1);
         const percent = appUpdatePercent();
         const suffix = percent == null ? "" : ` — ${percent}%`;
         return update.total == null
-          ? `Downloading${name} — ${downloaded}${suffix}`
+          ? `Downloading${name} — ${downloaded} MB${suffix}`
           : `Downloading${name} — ${downloaded} of ${updateMb(update.total)}${suffix}`;
       }
       return `Downloading${name}…`;
