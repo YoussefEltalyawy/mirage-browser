@@ -36,6 +36,18 @@ if (Test-Path -LiteralPath $signaturePath) { Remove-Item -LiteralPath $signature
 New-Item -ItemType Directory -Force -Path $staging | Out-Null
 Copy-Item -LiteralPath $exe -Destination (Join-Path $staging "Mirage.exe")
 
+# Keep license and attribution material with binary distributions.
+foreach ($noticeFile in @("LICENSE", "NOTICE.md", "THIRD_PARTY_NOTICES.md")) {
+  $noticeSource = Join-Path $root $noticeFile
+  if (Test-Path -LiteralPath $noticeSource -PathType Leaf) {
+    Copy-Item -LiteralPath $noticeSource -Destination (Join-Path $staging $noticeFile)
+  }
+}
+$noticesSource = Join-Path $root "third_party"
+if (Test-Path -LiteralPath $noticesSource -PathType Container) {
+  Copy-Item -LiteralPath $noticesSource -Destination (Join-Path $staging "third_party") -Recurse
+}
+
 $agentSource = Join-Path $root "agent"
 $agentDestination = Join-Path $staging "agent"
 if (-not (Test-Path -LiteralPath $agentSource -PathType Container)) {

@@ -1,0 +1,58 @@
+name: Bug report
+description: Report a reproducible problem in Mirage
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a Mirage bug. Please do not include passwords, cookies, private browsing data, or security exploit details in this public issue.
+  - type: input
+    id: version
+    attributes:
+      label: Mirage version
+      description: For example, 0.13.0. Check Settings or the release file name.
+      placeholder: "0.13.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: For example, Windows 11 24H2.
+      placeholder: "Windows 11"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered steps are easiest to verify.
+      placeholder: |
+        1. Open Mirage
+        2. Go to ...
+        3. Click ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Screenshots, recordings, or logs
+      description: Attach evidence if useful. Remove personal data first.
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional context
+      description: Does it happen every time? Does Microsoft Edge behave differently? Did it start after a specific Mirage version?

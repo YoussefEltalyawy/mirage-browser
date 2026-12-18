@@ -1,5 +1,10 @@
 * text=auto eol=lf
 *.pdf binary
 *.png binary
+*.gif binary
+*.mp4 binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
 *.ico binary
 *.cmd text eol=crlf
