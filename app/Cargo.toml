@@ -3,6 +3,8 @@ name = "mirage"
 version = "0.13.0"
 edition = "2021"
 description = "Mirage - a fast, minimal browser"
+license = "MIT"
+repository = "https://github.com/YoussefEltalyawy/mirage-browser"
 
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
