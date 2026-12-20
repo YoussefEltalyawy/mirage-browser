@@ -3,11 +3,14 @@
 #   -Type "hello"                   type text into the focused element
 #   -Keys "ctrl+t"                  key chords (space separated)
 #   -Wheel -240 -At 600,400         mouse wheel at client coords
-param([string]$Proc = "mirage", [int]$ProcId = 0, [string]$Drag, [string]$Move, [string]$Click, [string]$Type, [string]$Keys, [int]$Wheel = 0, [string]$At, [switch]$Right)
+param([string]$Proc = "mirage", [int]$ProcId = 0, [string]$Drag, [string]$Move, [string]$Click, [string]$Type, [string]$Keys, [int]$Wheel = 0, [string]$At, [switch]$Right, [switch]$WaitForDrop)
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type @"
 using System; using System.Runtime.InteropServices;
 public static class I {
+  public static bool WaitForDrop() {
+    return System.Threading.Tasks.Task.Run(() => Console.ReadLine()).Wait(7000);
+  }
   public delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
@@ -60,7 +63,16 @@ if ($Keys) {
 if ($Drag) {
   $c = $Drag.Split(","); $a = ToScreen "$($c[0]),$($c[1])"; $b = ToScreen "$($c[2]),$($c[3])"
   [I]::SetCursorPos($a.X, $a.Y) | Out-Null; Start-Sleep -Milliseconds 80
-  [I]::mouse_event(0x02, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60
-  for ($i = 1; $i -le 12; $i++) { [I]::SetCursorPos([int]($a.X + ($b.X - $a.X) * $i / 12), [int]($a.Y + ($b.Y - $a.Y) * $i / 12)) | Out-Null; Start-Sleep -Milliseconds 16 }
-  [I]::mouse_event(0x04, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 100
+  [I]::mouse_event(0x02, 0, 0, 0, [UIntPtr]::Zero)
+  try {
+    Start-Sleep -Milliseconds 60
+    for ($i = 1; $i -le 12; $i++) { [I]::SetCursorPos([int]($a.X + ($b.X - $a.X) * $i / 12), [int]($a.Y + ($b.Y - $a.Y) * $i / 12)) | Out-Null; Start-Sleep -Milliseconds 16 }
+    if ($WaitForDrop) {
+      [Console]::WriteLine("At destination")
+      if (-not [I]::WaitForDrop()) { throw "Timed out waiting to drop" }
+    }
+  } finally {
+    [I]::mouse_event(0x04, 0, 0, 0, [UIntPtr]::Zero)
+  }
+  Start-Sleep -Milliseconds 100
 }

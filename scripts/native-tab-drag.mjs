@@ -39,11 +39,6 @@ async function run(ui, pid, origin) {
     chrome.webview.addEventListener("message", ({ data }) => {
       if (data.kind === "state") window.snapshot = data.state;
     });
-    // Observe transient feedback before pointerup removes the preview.
-    new MutationObserver(() => {
-      const preview = document.querySelector(".drop-line, .tab-drop-pane, .tab-drop-space");
-      if (preview) window.preview = preview.textContent || "insertion";
-    }).observe(document.body, { childList: true, subtree: true, characterData: true });
   });
   const setup = (action) => ui.evaluate((action) => chrome.webview.postMessage({ kind: "action", action }), action);
   const state = () => ui.evaluate(() => window.snapshot);
@@ -52,18 +47,29 @@ async function run(ui, pid, origin) {
     const r = el.getBoundingClientRect();
     return [Math.round((r.left + r.width * x) * devicePixelRatio), Math.round((r.top + r.height * y) * devicePixelRatio)];
   }, [x, y]);
-  function input(kind, coords) {
+  function input(kind, coords, ...flags) {
     return execute("powershell.exe", [
       "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(root, "scripts/input.ps1"),
-      "-ProcId", String(pid), kind, coords.join(","),
+      "-ProcId", String(pid), kind, coords.join(","), ...flags,
     ], { windowsHide: true, timeout: 15000 });
   }
   async function drag(id, to, expected) {
-    await ui.evaluate(() => { window.preview = null; });
     const from = await point(tab(id));
-    await input("-Drag", [...from, ...to]);
-    await ui.waitForFunction(() => window.preview && !document.querySelector(".lifted"));
-    assert.equal(await ui.evaluate(() => window.preview), expected);
+    // WebView2 can coalesce the final move with pointerup on a busy desktop.
+    // Hold the mouse until the actual destination preview is rendered.
+    const motion = input("-Drag", [...from, ...to], "-WaitForDrop");
+    const { child } = motion;
+    try {
+      await Promise.race([once(child.stdout, "data"), motion]);
+      const preview = expected === "insertion" ? ".drop-line"
+        : expected.startsWith("Split ") ? ".tab-drop-pane" : ".tab-drop-space";
+      await ui.locator(preview).waitFor();
+      assert.equal(await ui.locator(preview).textContent() || "insertion", expected);
+    } finally {
+      child.stdin.end("drop\n");
+      await motion;
+    }
+    await ui.locator(".lifted").waitFor({ state: "detached" });
   }
   async function undo() {
     const button = ".tab-drop-undo button:first-of-type";
