@@ -25,6 +25,7 @@ import SplitView, { splitHasWebview } from "./components/SplitView";
 import { TearOffGhost } from "./components/TabList";
 import { trackRegions } from "./regions";
 import Sidebar from "./components/Sidebar";
+import CloseWarning, { closeWarningOpen } from "./components/CloseWarning";
 import { MenuHost } from "./components/Menu";
 import CommandBar from "./components/CommandBar";
 import InstallDialog, { installOpen } from "./components/InstallDialog";
@@ -62,6 +63,7 @@ export default function App() {
   }));
 
   const onKey = (e: KeyboardEvent) => {
+    if (closeWarningOpen()) return;
     // Fullscreen escape hatch: when the fullscreen tab is gone or we switched away,
     // the page can't exit fullscreen itself — ask the host to.
     if (fullscreen() && !regionPicking() && !commandOpen() && !installOpen() && !overviewOpen() && e.key === "Escape") {
@@ -80,7 +82,7 @@ export default function App() {
 
   // Note: settingsOpen uses [data-overlay] on .settings-page rather than global modal,
   // so the sidebar and window drag bar stay naturally interactive beside Settings!
-  trackRegions(() => commandOpen() || installOpen() || regionPicking() || overviewOpen() || pagePromptsOpen());
+  trackRegions(() => closeWarningOpen() || commandOpen() || installOpen() || regionPicking() || overviewOpen() || pagePromptsOpen());
   useBrowserActions();
   usePasswordEvents();
   useAgentEvents();
@@ -180,6 +182,7 @@ export default function App() {
       <ToastHost />
       <MenuHost />
       <TearOffGhost />
+      <CloseWarning />
     </div>
   );
 }

@@ -123,7 +123,8 @@ function commands(): Item[] {
 function suggestions(): Item[] {
   const tab = activeTab();
   const split = activeSplit() ? "swapsplit" : "splitview";
-  const keys = !tab || tab.url.startsWith("mirage://")
+  const keys = currentSpace()?.agent ? ["shot", "theme", "settings"]
+    : !tab || tab.url.startsWith("mirage://")
     ? currentSpace()?.private ? ["pdf", "theme", "settings"] : ["ov", "bookmarks", "downloads"]
     : tab.url.startsWith("https://mirage.pdf/") ? ["shot", split, "fit"]
     : activeSplit() ? ["swapsplit", "unsplit", "shot"] : ["splitview", "shot", "copy"];

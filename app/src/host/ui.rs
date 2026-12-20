@@ -222,6 +222,11 @@ impl Host {
                 self.send_to(w, json!({ "kind": "fonts", "items": crate::fonts::installed_fonts() }));
             }
             Some("extension") => self.on_extension_message(w, &msg),
+            Some("answerClose") => {
+                if let Some(token) = msg["token"].as_u64() {
+                    self.answer_close(w, token, msg["confirmed"].as_bool() == Some(true));
+                }
+            }
             Some("appUpdate") => self.on_app_update_message(&msg),
             Some("agentPromptResult") => {
                 if let (Some(id), Some(allow)) = (msg["id"].as_u64(), msg["allow"].as_bool()) {

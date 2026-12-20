@@ -986,6 +986,9 @@ fn configure(v: &View, id: TabId, agent_tab: bool) -> windows::core::Result<()> 
                 wv.Source(&mut p)?;
                 let url = take(p);
                 if !url.is_empty() {
+                    if !same_document {
+                        defer(move |h| { h.dirty_pdfs.remove(&id); });
+                    }
                     sample_core(&wv, id);
                     defer(move |h| {
                         // While the error page is up the webview sits on about:blank;

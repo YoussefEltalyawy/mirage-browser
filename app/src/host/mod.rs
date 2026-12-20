@@ -8,6 +8,7 @@
 pub mod downloads_host;
 pub mod app_update;
 pub mod bookmarks_host;
+mod close_guard;
 pub mod recover;
 pub mod import_host;
 pub mod errorpage;
@@ -253,6 +254,7 @@ pub struct Win {
     pub popup_layer: IDCompositionVisual2,
     pub ui: Option<View>,
     pub ui_ready: bool,
+    pending_close: Option<close_guard::Pending>,
     pub scale: f64,
     pub client: (i32, i32),
     pub regions: Regions,
@@ -283,6 +285,7 @@ impl Win {
                 popup_layer,
                 ui: None,
                 ui_ready: false,
+                pending_close: None,
                 scale: 1.0,
                 client: (0, 0),
                 regions: Regions::default(),
@@ -322,6 +325,8 @@ pub struct Host {
     /// Tab -> ms timestamp of a deliberately cancelled PDF navigation
     /// (redirected into the viewer); its failure must not error-page.
     pub pdf_nav: HashMap<TabId, u64>,
+    dirty_pdfs: HashSet<TabId>,
+    close_seq: u64,
     /// Tabs whose controller is being created (Create effect issued, not finished).
     pub creating: HashMap<TabId, (String, WindowId)>,
     /// New-window requests waiting for their tab's controller (window.open / tabs.create).
@@ -449,6 +454,8 @@ impl Host {
                 cert_allow: HashSet::new(),
                 download_nav: HashMap::new(),
                 pdf_nav: HashMap::new(),
+                dirty_pdfs: HashSet::new(),
+                close_seq: 0,
                 download_poll_armed: false,
                 creating: HashMap::new(),
                 adopt: HashMap::new(),
@@ -992,6 +999,21 @@ impl Host {
     }
 
     fn dispatch_inner(&mut self, action: Action, typed: bool) {
+        if self.win(self.state.focused_window).is_some_and(|win| win.pending_close.is_some())
+            && matches!(action, Action::FocusContent | Action::CommandBar | Action::FocusOmnibox) {
+            return;
+        }
+        if (matches!(action, Action::Quit) || (!self.dirty_pdfs.is_empty() && matches!(action,
+            Action::CloseTab { .. } | Action::ForceCloseTab { .. } | Action::ClearToday | Action::ResetPinned { .. }
+            | Action::Navigate { .. } | Action::Reload | Action::Back | Action::Forward | Action::DeleteSpace { .. }
+            | Action::DeleteProfile { .. } | Action::SetSpaceProfile { .. } | Action::MoveToSpace { .. })))
+            && self.warn_before_close(self.state.focused_window, close_guard::Request::Dispatch(action.clone(), typed)) {
+            return;
+        }
+        self.dispatch_confirmed(action, typed);
+    }
+
+    fn dispatch_confirmed(&mut self, action: Action, typed: bool) {
         let profile_before = self.state.current_profile();
         let focused_before = self.state.focused_window;
         let visible_before = self.visible_tab(focused_before);
@@ -1247,6 +1269,7 @@ impl Host {
                 }
             }
             Effect::Close(id) => {
+                self.dirty_pdfs.remove(&id);
                 crate::agent::activity::flush_tab(self, id);
                 self.activity_titles.remove(&id);
                 self.agent.metrics_override.remove(&id);

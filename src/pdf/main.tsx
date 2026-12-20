@@ -719,11 +719,13 @@ function PdfApp() {
 
   const [history, setHistory] = createSignal<Ann[][]>([[]]);
   const [histIdx, setHistIdx] = createSignal(0);
-  const [savedIdx, setSavedIdx] = createSignal(0);
+  const [saved, setSaved] = createSignal({ annotations: history()[0], rotation: 0 });
+  let pendingSave: { revision: string; annotations: Ann[]; rotation: number } | undefined;
   const [saving, setSaving] = createSignal(false);
 
   const anns = () => history()[histIdx()] ?? [];
-  const dirty = () => histIdx() !== savedIdx() || rotation() % 360 !== 0;
+  const dirty = createMemo(() => anns() !== saved().annotations || rotation() !== saved().rotation);
+  createEffect(() => webview?.postMessage({ mirage: "pdf-dirty", dirty: dirty() }));
 
   const pushAnns = (next: Ann[]) => {
     const base = history().slice(0, histIdx() + 1);
@@ -805,10 +807,13 @@ function PdfApp() {
     if (!bytes || saving()) return;
     setSaving(true);
     try {
-      const out = await exportPdfBytes(bytes, anns(), rotation());
+      const snapshot = { annotations: anns(), rotation: rotation(), revision: crypto.randomUUID() };
+      const out = await exportPdfBytes(bytes, snapshot.annotations, snapshot.rotation);
       if (webview) {
+        pendingSave = snapshot;
         webview.postMessage({
           mirage: "pdf-save",
+          revision: snapshot.revision,
           mode,
           src: srcUrl,
           name: mode === "save" ? fileName : fileName.replace(/\.pdf$/i, "-annotated.pdf"),
@@ -820,7 +825,7 @@ function PdfApp() {
         a.href = URL.createObjectURL(blob);
         a.download = fileName;
         a.click();
-        setSavedIdx(histIdx());
+        setSaved(snapshot);
       }
     } finally {
       setSaving(false);
@@ -830,9 +835,12 @@ function PdfApp() {
   onMount(async () => {
     document.title = fileName;
     webview?.addEventListener("message", (e) => {
-      const d = e.data as { saved?: boolean; fitWidth?: boolean } | null;
+      const d = e.data as { saved?: boolean; revision?: string; fitWidth?: boolean } | null;
       if (d?.fitWidth) toggleFit(true);
-      if (d?.saved) setSavedIdx(histIdx());
+      if (d?.saved && pendingSave && d.revision === pendingSave.revision) {
+        setSaved(pendingSave);
+        pendingSave = undefined;
+      }
     });
 
     const closeMenu = (e: PointerEvent) => {
