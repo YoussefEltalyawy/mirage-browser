@@ -985,12 +985,18 @@
   .dl-title { flex-basis: 100%; }
 }
 
+/* The top bar normally sits below the sidebar. Its popovers must cover tabs
+   even during their exit animation, without lifting it over modal surfaces. */
+.topbar:has(.bm-panel, .dl-panel) { z-index: 7; }
+
 /* downloads popover panel */
 .dl-panel {
   position: absolute;
   top: 38px;
   right: 8px;
   width: 340px;
+  max-height: calc(100vh - 56px);
+  overflow-y: auto;
   z-index: 70;
   background: var(--m-popover);
   border-radius: var(--m-r-pop);
@@ -1027,6 +1033,9 @@
   right: 0;
   width: 340px;
   max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 96px);
+  display: flex;
+  flex-direction: column;
   z-index: 70;
   background: var(--m-popover);
   border-radius: var(--m-r-pop);
@@ -1036,6 +1045,16 @@
   transform-origin: top right;
 }
 .bm-panel.closing { animation: m-pop-out 100ms var(--m-ease) forwards; }
+@supports (left: anchor(right)) {
+  .topbar .bm-wrap { anchor-name: --bookmarks; }
+  .topbar .bm-panel {
+    position: fixed;
+    position-anchor: --bookmarks;
+    top: var(--topbar);
+    left: clamp(12px, anchor(right) - 340px, 100vw - 352px);
+    right: auto;
+  }
+}
 .omni-row .bm-panel { width: calc(var(--sidebar-w, 248px) - 20px); right: -38px; }
 .bm-panel-head {
   display: flex;
