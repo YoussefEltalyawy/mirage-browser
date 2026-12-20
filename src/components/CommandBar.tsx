@@ -1,7 +1,11 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
 import { act, actTyped, historyOp, nextHistoryRequestId, on, passwordOp, send, type Action, type HistoryHit, type Tab } from "../ipc";
-import { activeSplit, activeTab, commandOpen, currentProfileKey, currentSpace, dark, openSettings, setCommandOpen, setOverviewOpen, setSettingsOpen, state } from "../store";
-import { IconCamera, IconCopy, IconDownload, IconFilePdf, IconGear, IconGlobe, IconGrid, IconMask, IconPlus, IconSearch, IconSplit, IconStar } from "./icons";
+import { activeSplit, activeTab, commandOpen, currentProfileKey, currentSpace, dark, openSettings, setCommandOpen, setOverviewOpen, state } from "../store";
+import { realTabUrl, searchName } from "./Omnibox";
+import { clearSiteHost } from "../managerUtils";
+import { showToast } from "../toast";
+import { Button, Kbd } from "./ui";
+import { IconCamera, IconCopy, IconDownload, IconFilePdf, IconGear, IconGlobe, IconGrid, IconMask, IconPlus, IconSearch, IconSplit, IconStar, IconSun } from "./icons";
 
 interface Item {
   key: string;
@@ -14,7 +18,6 @@ interface Item {
 
 const run = (a: Action, typed = false) => () => {
   setCommandOpen(false);
-  if (a.type === "activate" || a.type === "newTab" || a.type === "reopenClosed") setSettingsOpen(false);
   (typed ? actTyped : act)(a);
 };
 
@@ -41,15 +44,11 @@ function host(url: string) {
   }
 }
 
-function httpSiteHost(url: string): string | null {
-  try {
-    const parsed = new URL(url);
-    return (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname !== "mirage.pdf"
-      ? parsed.hostname
-      : null;
-  } catch {
-    return null;
-  }
+function activeSite() {
+  const url = activeTab()?.url;
+  if (!url || !/^https?:\/\//i.test(url) || currentSpace()?.private || currentSpace()?.agent) return null;
+  const site = clearSiteHost(url);
+  return site === "mirage.pdf" || site === "mirage.ui" ? null : site;
 }
 
 const TabIcon = (p: { tab?: Tab; favicon?: string | null }) => {
@@ -59,8 +58,7 @@ const TabIcon = (p: { tab?: Tab; favicon?: string | null }) => {
 
 function commands(): Item[] {
   const t = activeTab();
-  const site = t ? httpSiteHost(t.url) : null;
-  const privateSpace = currentSpace()?.private ?? false;
+  const privateSpace = !!(currentSpace()?.private || currentSpace()?.agent);
   const c = (key: string, title: string, a: Action, subtitle?: string): Item => ({ key, title, subtitle, kind: "command", run: run(a) });
   return [
     ...(t ? [...(!privateSpace ? [c("ess", t.essential ? "Remove from Essentials" : "Add to Essentials", { type: "toggleEssential", id: t.id }, "Ctrl+Shift+D")] : []),
@@ -70,18 +68,15 @@ function commands(): Item[] {
              c("reload", "Reload", { type: "reload" }, "Ctrl+R"),
              c("print", "Print…", { type: "print" }, "Ctrl+P"),
              c("mute", t.muted ? "Unmute tab" : "Mute tab", { type: "toggleMute", id: t.id }),
-             { key: "copy", title: "Copy URL", kind: "command" as const, run: () => void navigator.clipboard.writeText(t.url).finally(() => { setCommandOpen(false); act({ type: "focusContent" }); }) }]
+             { key: "copy", title: "Copy URL", kind: "command" as const, run: async () => {
+               try {
+                 await navigator.clipboard.writeText(realTabUrl(t.url));
+                 showToast("Link copied");
+               } catch { showToast("Couldn’t copy the link"); }
+               setCommandOpen(false);
+               act({ type: "focusContent" });
+             } }]
         : []),
-    ...(site && !privateSpace ? [{
-      key: "clear-site",
-      title: "Clear data for this site",
-      subtitle: site,
-      kind: "command" as const,
-      run: () => {
-        setCommandOpen(false);
-        send({ kind: "sites", op: "clearSite", site });
-      },
-    }] : []),
     ...(!privateSpace ? [c("reopen", "Reopen closed tab", { type: "reopenClosed" }, "Ctrl+Shift+T")] : []),
     c("pdf", "Open & Edit PDF…", { type: "openPdf" }, "Ctrl+O"),
     ...(t?.url.startsWith("https://mirage.pdf/") ? [{
@@ -125,12 +120,12 @@ function suggestions(): Item[] {
   const split = activeSplit() ? "swapsplit" : "splitview";
   const keys = currentSpace()?.agent ? ["shot", "theme", "settings"]
     : !tab || tab.url.startsWith("mirage://")
-    ? currentSpace()?.private ? ["pdf", "theme", "settings"] : ["ov", "bookmarks", "downloads"]
+    ? currentSpace()?.private ? ["pdf", "theme", "new-private-window"] : ["ov", "pdf", "theme"]
     : tab.url.startsWith("https://mirage.pdf/") ? ["shot", split, "fit"]
     : activeSplit() ? ["swapsplit", "unsplit", "shot"] : ["splitview", "shot", "copy"];
   const icons: Record<string, () => JSX.Element> = {
     splitview: IconSplit, swapsplit: IconSplit, unsplit: IconSplit, shot: IconCamera, fit: IconFilePdf,
-    copy: IconCopy, ov: IconGrid, bookmarks: () => <IconStar />, downloads: IconDownload, pdf: IconFilePdf,
+    copy: IconCopy, ov: IconGrid, theme: IconSun, "new-private-window": IconMask, pdf: IconFilePdf,
   };
   const available = commands();
   return keys.flatMap((key) => {
@@ -145,12 +140,16 @@ export default function CommandBar() {
   const [query, setQuery] = createSignal("");
   const [sel, setSel] = createSignal(0);
   const [closing, setClosing] = createSignal(false);
+  const [reset, setReset] = createSignal<{ site: string; profile: string | null; tab: number }>();
+  let closeTimer: number | undefined;
+  onCleanup(() => clearTimeout(closeTimer));
   const [historyHits, setHistoryHits] = createSignal<HistoryHit[]>([]);
   let historyReqId = 0;
 
   createEffect(() => {
     const q = query().trim();
-    if (!commandOpen() || !q) {
+    currentProfileKey();
+    if (!commandOpen() || !q || currentSpace()?.agent || currentSpace()?.private || reset()) {
       historyReqId = 0;
       setHistoryHits([]);
       return;
@@ -174,13 +173,15 @@ export default function CommandBar() {
   onCleanup(
     on("ui-action", (m) => {
       if (m.name !== "command-bar") return;
+      clearTimeout(closeTimer);
+      setReset(undefined);
       setClosing(false);
       if (!commandOpen()) {
         setQuery("");
         setSel(0);
       }
       setCommandOpen(true);
-      requestAnimationFrame(() => input?.focus());
+      queueMicrotask(() => input?.focus());
     }),
   );
 
@@ -193,12 +194,12 @@ export default function CommandBar() {
     const privateSpace = currentSpace()?.private ?? false;
     const spaceOk = (id: number) => {
       const s = state.spaces.find((x) => x.id === id);
-      return !!s && (privateSpace ? s.private && s.id === state.currentSpace : !s.private && (s.profile ?? null) === cur && (inAgent || !s.agent));
+      return !!s && (privateSpace || inAgent ? s.id === state.currentSpace : !s.private && !s.agent && (s.profile ?? null) === cur);
     };
-    const inProfile = (t: Tab) => (privateSpace ? !t.essential && t.space === state.currentSpace : t.essential ? (t.essentialProfile ?? null) === cur : spaceOk(t.space));
+    const inProfile = (t: Tab) => (t.essential ? !privateSpace && !inAgent && (t.essentialProfile ?? null) === cur : spaceOk(t.space));
     const badge = (t: Tab) => (t.essential ? "Essential" : t.space === state.currentSpace ? undefined : state.spaces.find((s) => s.id === t.space)?.name);
     const tabs = state.tabs.filter((t) => t.id !== currentSpace()?.active && inProfile(t));
-    const closed = privateSpace ? [] : state.closed.map((c, i) => ({ c, i })).filter(({ c }) => spaceOk(c.space));
+    const closed = privateSpace || inAgent ? [] : state.closed.map((c, i) => ({ c, i })).filter(({ c }) => spaceOk(c.space));
     if (!q) {
       const recent = [...tabs].sort((a, b) => b.lastActive - a.lastActive).slice(0, 6);
       return [
@@ -216,7 +217,7 @@ export default function CommandBar() {
     const open: Item = {
       key: "open", kind: "open",
       title: looksLikeUrl(q) ? q : `Search for “${q}”`,
-      subtitle: looksLikeUrl(q) ? "Open in new tab" : "Google",
+      subtitle: looksLikeUrl(q) ? "Open in new tab" : searchName(state.settings.search),
       icon: looksLikeUrl(q) ? <IconGlobe /> : <IconSearch />,
       run: run({ type: "newTab", url: q }, true),
     };
@@ -229,7 +230,14 @@ export default function CommandBar() {
         icon: <TabIcon tab={t} />, run: run({ type: "activate", id: t.id }),
       }]);
     }
-    for (const c of commands()) {
+    const available = commands();
+    const site = activeSite();
+    const tab = activeTab();
+    if (site && tab) available.push({
+      key: "clear-site", title: "Clear data for this site…", subtitle: site, kind: "command",
+      run: () => setReset({ site, profile: cur, tab: tab.id }),
+    });
+    for (const c of available) {
       const s = score(c.title, ql);
       if (s > 0) ranked.push([s, { ...c, icon: <IconPlus /> }]);
     }
@@ -262,28 +270,50 @@ export default function CommandBar() {
   const close = () => {
     if (closing()) return;
     setClosing(true);
-    setTimeout(() => {
+    closeTimer = window.setTimeout(() => {
       setClosing(false);
       setCommandOpen(false);
+      setReset(undefined);
       act({ type: "focusContent" });
-    }, 110);
+    }, state.settings.reduceMotion || matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 110);
   };
-  const choose = (i: number) => items()[i]?.run();
+  const choose = (i: number) => { if (!closing() && !reset()) items()[i]?.run(); };
+  const selected = () => items()[sel()];
+  const verb = () => {
+    switch (selected()?.kind) {
+      case "open": return looksLikeUrl(query().trim()) ? "Open" : "Search";
+      case "tab": return "Switch to tab";
+      case "closed": return "Reopen";
+      case "history": return "Open";
+      default: return selected()?.key === "clear-site" ? "Review" : "Run";
+    }
+  };
 
   createEffect(() => {
+    if (!commandOpen() || reset()) return;
+    if (!selected()) setSel(0);
     const index = sel();
-    if (commandOpen()) requestAnimationFrame(() => input?.closest(".cmd")?.querySelectorAll(".cmd-item")[index]?.scrollIntoView({ block: "nearest" }));
+    const frame = requestAnimationFrame(() => document.getElementById(`cmd-${index}`)?.scrollIntoView({ block: "nearest" }));
+    onCleanup(() => cancelAnimationFrame(frame));
   });
 
   const onKey = (e: KeyboardEvent) => {
+    if (e.isComposing) return;
     const n = items().length;
     if (e.key === "Escape") {
       e.preventDefault();
+      e.stopPropagation();
       close();
-    } else if (e.key === "ArrowDown" || (e.key === "Tab" && !e.shiftKey)) {
+    } else if (e.key === "Tab") {
+      e.preventDefault();
+      const controls = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>("input, button:enabled")];
+      const i = controls.indexOf(document.activeElement as HTMLElement);
+      controls[(i + (e.shiftKey ? -1 : 1) + controls.length) % controls.length]?.focus();
+    } else if (e.target !== input) return;
+    else if (e.key === "ArrowDown") {
       e.preventDefault();
       setSel((sel() + 1) % Math.max(n, 1));
-    } else if (e.key === "ArrowUp" || (e.key === "Tab" && e.shiftKey)) {
+    } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setSel((sel() - 1 + n) % Math.max(n, 1));
     } else if (e.key === "Enter") {
@@ -295,43 +325,90 @@ export default function CommandBar() {
   return (
     <Show when={commandOpen()}>
       <div class="cmd-backdrop" classList={{ closing: closing(), empty: !activeTab() }} onPointerDown={(e) => e.target === e.currentTarget && close()}>
-        <div class="cmd" role="dialog" aria-label="Command bar">
+        <div class="cmd" role="dialog" aria-modal="true" aria-label="Command bar" onKeyDown={onKey}
+          onPointerDown={(e) => e.target === e.currentTarget && close()}>
+          <Show when={reset()} keyed>
+            {(request) => (
+              <div class="cmd-review" ref={(el) => queueMicrotask(() => el.querySelector("button")?.focus())}>
+                <span class="prompt-context"><IconGlobe /> Site data</span>
+                <h2 class="dialog-title">Clear data for <bdi>{request.site}</bdi>?</h2>
+                <p class="dialog-text">This can sign you out and remove site preferences. Open tabs for this host will reload.</p>
+                <div class="dialog-actions">
+                  <Button onClick={close}>Cancel</Button>
+                  <Button variant="danger" onClick={() => {
+                    if (closing()) return;
+                    if (activeSite() === request.site && activeTab()?.id === request.tab && currentProfileKey() === request.profile) {
+                      send({ kind: "sites", op: "clearSite", site: request.site });
+                    } else showToast("Tab changed. No site data was cleared.");
+                    close();
+                  }}>Clear data</Button>
+                </div>
+              </div>
+            )}
+          </Show>
+          <Show when={!reset()}>
           <div class="cmd-input">
             <IconSearch />
             <input
               ref={input}
               value={query()}
-              placeholder="Search tabs, commands, or the web"
+              role="combobox"
+              aria-label="Search tabs, commands, or the web"
+              aria-expanded={!!items().length}
+              aria-controls="cmd-results"
+              aria-activedescendant={selected() ? `cmd-${sel()}` : undefined}
+              aria-autocomplete="list"
+              placeholder="Search or enter an address"
               spellcheck={false}
               autocomplete="off"
               onInput={(e) => {
                 setQuery(e.currentTarget.value);
                 setSel(0);
               }}
-              onKeyDown={onKey}
-              onBlur={() => requestAnimationFrame(() => commandOpen() && document.activeElement === document.body && input.focus())}
+              onBlur={() => requestAnimationFrame(() => commandOpen() && !reset() && document.activeElement === document.body && input.focus())}
             />
+            <Kbd>Esc</Kbd>
           </div>
-          <Show when={items().length}>
-            <div class="cmd-list" role="listbox">
+          <div class="cmd-panel" style={{ "--rows": Math.min(items().length, 8), "--selection": sel() }}>
+            <div class="cmd-list" id="cmd-results" role="listbox" aria-label="Results">
               <For each={items()}>
                 {(it, i) => (
                   <div
                     class="cmd-item"
+                    id={`cmd-${i()}`}
+                    data-kind={it.kind}
                     classList={{ selected: sel() === i() }}
                     role="option"
                     aria-selected={sel() === i()}
-                    onPointerMove={() => setSel(i())}
+                    onPointerMove={(e) => { if (e.movementX || e.movementY) setSel(i()); }}
+                    onMouseDown={(e) => e.preventDefault()}
                     onClick={() => choose(i())}
                   >
                     <span class="cmd-icon">{it.icon}</span>
                     <span class="cmd-title">{it.title}</span>
                     <Show when={it.subtitle}><span class="cmd-sub">{it.subtitle}</span></Show>
-                    <Show when={sel() === i()}><span class="cmd-enter">↵</span></Show>
+                    <span class="cmd-kind">{it.kind === "open" ? it.subtitle : { tab: "Tab", history: "History", closed: "Closed", command: "Action" }[it.kind]}</span>
                   </div>
                 )}
               </For>
             </div>
+          <footer class="cmd-foot">
+            <Show when={!currentSpace()?.agent && !currentSpace()?.private}>
+              <button title="Bookmarks" onClick={run({ type: "openInternal", url: "mirage://bookmarks" })}><IconStar /><span>Bookmarks</span></button>
+              <button title="History (Ctrl+H)" onClick={run({ type: "openInternal", url: "mirage://history" })}>
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true">
+                  <path d="M2 6a6 6 0 1 1 .4 5M1 2.5V6h3.5M8 4.5V8l2.5 1.5" />
+                </svg>
+                <span>History</span>
+              </button>
+              <button title="Downloads (Ctrl+J)" onClick={run({ type: "downloadsPage" })}><IconDownload /><span>Downloads</span></button>
+            </Show>
+            <button title="Settings (Ctrl+,)" onClick={() => { setCommandOpen(false); openSettings(); }}><IconGear /><span>Settings</span></button>
+            <button class="cmd-go" onClick={() => choose(sel())}>
+              <Show when={verb()} keyed>{(action) => <b>{action}</b>}</Show> <Kbd>↵</Kbd>
+            </button>
+          </footer>
+          </div>
           </Show>
         </div>
       </div>

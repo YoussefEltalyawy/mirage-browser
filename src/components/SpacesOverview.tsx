@@ -125,7 +125,7 @@ function SpaceCard(p: { id: number; index: number }) {
       type="button"
       class="ov-card"
       classList={{ current: s()?.id === state.currentSpace, private: !!s()?.private, "drag-src": drag()?.id === p.id }}
-      style={{ "animation-delay": `${p.index * 16}ms`, "--hue": s()?.hue ?? 262 }}
+      style={{ "animation-delay": `${Math.min(6, p.index) * 16}ms`, "--hue": s()?.hue ?? 262 }}
       onClick={open}
       onPointerDown={onPointerDown}
     >

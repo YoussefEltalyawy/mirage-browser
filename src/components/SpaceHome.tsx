@@ -1,4 +1,4 @@
-import { createMemo, createSignal, createUniqueId, For, onMount, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, onCleanup, onMount, Show } from "solid-js";
 import { act, actTyped, bookmarkOp, type Bookmark, type Space } from "../ipc";
 import { artwork, customize, favoriteLimit, favoriteLinks, firstGlyph, firstVisit, homeBookmarks, homeKey, homePreferences } from "../spaceHome";
 import { bookmarkProfile, bookmarks, commandOpen, openBookmarksPage, overviewOpen, state } from "../store";
@@ -20,7 +20,7 @@ export function HomeScene(p: { art: typeof artwork[number] }) {
   const orbit = () => p.art === "Orbit";
   return (
     <span class="home-scene" data-art={p.art} aria-hidden="true">
-      <Show when={p.art !== "None"}>
+      <Show when={p.art !== "None" && p.art !== "Afterglow"}>
         <svg viewBox="-1500 0 3000 300" preserveAspectRatio="xMidYMid slice">
           <defs>
             <linearGradient id={id + "-sky"} x2="0" y2="1">
@@ -250,6 +250,28 @@ function Customize(p: { space: Space; items: Bookmark[]; favorites: Bookmark[]; 
   );
 }
 
+function LocalTime() {
+  const [now, setNow] = createSignal(new Date());
+  const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+  const date = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" });
+  let timer: number;
+  const refresh = () => {
+    clearTimeout(timer);
+    if (document.hidden) return;
+    setNow(new Date());
+    timer = window.setTimeout(refresh, 60000 - Date.now() % 60000);
+  };
+  onMount(() => {
+    refresh();
+    document.addEventListener("visibilitychange", refresh);
+  });
+  onCleanup(() => {
+    clearTimeout(timer);
+    document.removeEventListener("visibilitychange", refresh);
+  });
+  return <time class="home-time">{time.format(now())} · {date.format(now())}</time>;
+}
+
 function PersonalHome(p: { space: Space }) {
   const prefs = () => homePreferences(p.space);
   const items = createMemo(() => homeBookmarks(p.space, bookmarkProfile(), bookmarks()));
@@ -270,7 +292,8 @@ function PersonalHome(p: { space: Space }) {
     if (document.activeElement === document.body && !commandOpen() && !overviewOpen()) search.focus({ preventScroll: true });
   });
   return (
-    <section ref={home} class="space-home" aria-label="Space Home" onKeyDown={(event) => {
+    <section ref={home} class="space-home" classList={{ scenic: !prefs().minimal && prefs().art === "Afterglow" }}
+      aria-label="Space Home" onKeyDown={(event) => {
       if (event.key === "Escape" && !event.isComposing && (editing() || tour())) {
         event.stopPropagation();
         closePanel();
@@ -279,11 +302,14 @@ function PersonalHome(p: { space: Space }) {
       <Show when={!prefs().minimal && prefs().art !== "None"}>
         <HomeScene art={prefs().art} />
       </Show>
-      <div class="home-body">
-        <h1>
-          <Show when={prefs().icon}><span aria-hidden="true">{prefs().icon}</span></Show>
-          <bdi>{p.space.name}</bdi>
-        </h1>
+      <div class="home-body" classList={{ "behind-launcher": commandOpen() }} inert={commandOpen()}>
+        <header>
+          <h1>
+            <Show when={prefs().icon}><span aria-hidden="true">{prefs().icon}</span></Show>
+            <bdi>{p.space.name}</bdi>
+          </h1>
+          <Show when={!prefs().minimal}><LocalTime /></Show>
+        </header>
         <form role="search" onSubmit={(event) => {
           event.preventDefault();
           const url = query().trim();

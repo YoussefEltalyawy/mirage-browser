@@ -12,6 +12,7 @@ import {
   siteLogins,
   state,
   vault,
+  vaultProfileName,
   windowActive,
 } from "../store";
 import { showToast } from "../toast";
@@ -217,7 +218,7 @@ export function PasswordPrompt() {
             <span class="pw-prompt-icon"><IconKey /></span>
             <div class="pw-prompt-titles">
               <strong>{p().update ? "Update password?" : "Save password?"}</strong>
-              <span>{p().origin || p().host}</span>
+              <span dir="ltr">{p().origin || p().host}</span>
             </div>
             <button
               type="button"
@@ -265,6 +266,7 @@ export function PasswordPrompt() {
             </div>
           </label>
 
+          <div class="page-prompt-subtitle">Save on this device in <bdi>{vaultProfileName()}</bdi>.</div>
           <div class="pw-prompt-actions">
             <button
               type="button"

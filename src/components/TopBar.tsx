@@ -1,12 +1,12 @@
-import { createMemo, Show, type JSX } from "solid-js";
+import { createMemo, createSignal, onCleanup, Show, type JSX } from "solid-js";
 import { act, type ScreenshotAction } from "../ipc";
 import { activeSplit, activeTab, dark, downloads, downloadsUnseen, isAdaptive, openSettings, overviewOpen, setDownloadsPanelOpen, setDownloadsUnseen, setOverviewOpen, state,
   isInternalTab,
   tabById,
 } from "../store";
 import { aggregateProgress, DownloadsPanel } from "./Downloads";
-import { IconCamera, IconDownload, IconGrid, IconSidebar, IconSplit } from "./icons";
-import { openMenuAt } from "./Menu";
+import { IconCamera, IconDownload, IconGrid, IconMore, IconSidebar, IconSplit } from "./icons";
+import { openMenuAt, type MenuItem } from "./Menu";
 import { saveSplitItem } from "./SavedSplits";
 import ExtensionsButton from "./Extensions";
 import BookmarksButton from "./Bookmarks";
@@ -15,7 +15,10 @@ import Omnibox from "./Omnibox";
 import WindowControls from "./WindowControls";
 
 export function screenshotMenu(e: MouseEvent) {
-  const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  captureOptions((e.currentTarget as HTMLElement).getBoundingClientRect());
+}
+
+function captureOptions(r: DOMRect) {
   const cur = state.settings.screenshotAction || "both";
   const opt = (id: ScreenshotAction, label: string) => ({
     label: `${cur === id ? "✓ " : "    "}${label}`,
@@ -55,8 +58,7 @@ function adaptiveVars(rgb: [number, number, number] | null | undefined, isDark: 
  * The strip above the page: window controls in their usual top-right place, and (optionally)
  * the navigation bar in either Framed or Adaptive (seamless site-matched) style.
  */
-function splitMenu(e: MouseEvent) {
-  const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+function splitOptions(r: DOMRect) {
   const sp = activeSplit();
   const inactivePane = () => {
     if (!sp) return undefined;
@@ -82,6 +84,26 @@ function splitMenu(e: MouseEvent) {
 }
 
 export default function TopBar() {
+  const [width, setWidth] = createSignal(Infinity);
+  const compact = () => state.settings.navInPage && width() < 580;
+  const tight = () => compact() && width() < 484;
+  const more = (button: HTMLButtonElement) => {
+    const rect = button.getBoundingClientRect();
+    const tab = activeTab();
+    const items: MenuItem[] = [];
+    if (tight()) items.push(
+      { label: "Back", hint: "Alt+Left", disabled: !tab?.canGoBack, onSelect: () => act({ type: "back" }) },
+      { label: "Forward", hint: "Alt+Right", disabled: !tab?.canGoForward, onSelect: () => act({ type: "forward" }) },
+      { label: tab?.loading ? "Stop" : "Reload", disabled: !tab, onSelect: () => act({ type: tab?.loading ? "stop" : "reload" }) },
+      { separator: true },
+    );
+    items.push(
+      { label: activeSplit() ? "Split View options…" : "Split View", disabled: !tab, onSelect: () => activeSplit() ? splitOptions(rect) : act({ type: "splitView" }) },
+      { label: "Spaces overview", onSelect: () => setOverviewOpen(true) },
+      { label: "Screenshot…", onSelect: () => captureOptions(rect) },
+    );
+    openMenuAt(rect.right - 208, rect.bottom + 6, items);
+  };
   const agentSpaces = () => state.spaces.filter((s) => s.agent);
   const agentCount = () => agentSpaces().length;
   const delegatedSpace = () => agentSpaces().find((s) => s.agent?.ownership === "agentDelegatedToUser");
@@ -91,7 +113,11 @@ export default function TopBar() {
   );
 
   return (
-    <header class="topbar" classList={{ adaptive: adaptiveOn() }} style={style()}>
+    <header class="topbar" classList={{ adaptive: adaptiveOn() }} style={style()} ref={(el) => {
+      const ro = new ResizeObserver(() => setWidth(el.clientWidth));
+      ro.observe(el);
+      onCleanup(() => ro.disconnect());
+    }}>
       <Show when={state.sidebarCollapsed}>
         <button class="icon-btn" title="Show sidebar (Ctrl+S)" onClick={() => act({ type: "toggleSidebar" })}>
           <IconSidebar />
@@ -99,7 +125,7 @@ export default function TopBar() {
       </Show>
       <Show when={state.settings.navInPage}>
         <div class="topbar-nav" classList={{ adaptive: adaptiveOn() }}>
-          <NavButtons />
+          <Show when={!tight()}><NavButtons /></Show>
           <Omnibox adaptive={adaptiveOn()} />
           <BookmarksButton />
           <Show when={!adaptiveOn()}>
@@ -147,12 +173,15 @@ export default function TopBar() {
           <DownloadsPanel />
         </div>
       </Show>
+      <Show when={!compact()} fallback={
+        <button class="icon-btn" title="More tools" aria-haspopup="menu" onClick={(e) => more(e.currentTarget)}><IconMore /></button>
+      }>
       <button
         class="icon-btn"
         title={activeSplit() ? "Split View options" : "Split View (Ctrl+\\)"}
         classList={{ on: activeSplit() != null }}
         disabled={!activeTab()}
-        onClick={(e) => (activeSplit() ? splitMenu(e) : act({ type: "splitView" }))}
+        onClick={(e) => (activeSplit() ? splitOptions(e.currentTarget.getBoundingClientRect()) : act({ type: "splitView" }))}
       >
         <IconSplit />
       </button>
@@ -172,6 +201,7 @@ export default function TopBar() {
       <button class="icon-btn" title="Screenshot" onClick={screenshotMenu}>
         <IconCamera />
       </button>
+      </Show>
       <WindowControls />
     </header>
   );

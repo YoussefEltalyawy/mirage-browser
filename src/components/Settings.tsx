@@ -25,7 +25,8 @@ import { currentSpace, isSettingsTab,
   vaultProfileName,
   type SettingsSection,
   moveSpaceToProfile } from "../store";
-import { IconBot, IconCamera, IconDownload, IconFolder, IconGlobe, IconKey, IconPlus, IconPuzzle, IconSidebar, IconSparkle, IconSun, IconUser } from "./icons";
+import { IconBot, IconCamera, IconCheck, IconDownload, IconFolder, IconGlobe, IconKey, IconPlus, IconPuzzle, IconSidebar, IconSparkle, IconSun, IconUser } from "./icons";
+import Horizon from "./Horizon";
 import { AgentsSettings } from "./AgentsSettings";
 import { PasswordsSettings } from "./Passwords";
 import { Button, Dots, Group, IconButton, Kbd, Row, Segmented, Select, Slider, Switch, TextInput, useInlineConfirm } from "./ui";
@@ -216,7 +217,12 @@ const NAV: NavItem[][] = [
     { sec: "profiles", label: "Profiles", icon: () => <IconUser /> },
     { sec: "appearance", label: "Appearance", icon: () => <IconSun /> },
     { sec: "layout", label: "Tabs & layout", icon: () => <IconSidebar /> },
-    { sec: "shortcuts", label: "Keyboard shortcuts", icon: () => <span class="st-kbd-glyph">⌘</span> },
+    { sec: "shortcuts", label: "Keyboard shortcuts", icon: () => (
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true">
+        <rect x="1" y="3" width="14" height="10" rx="2" />
+        <path d="M4 6h.1M6.7 6h.1M9.3 6h.1M12 6h.1M4 8.2h.1M6.7 8.2h.1M9.3 8.2h.1M12 8.2h.1M6 10.5h4" />
+      </svg>
+    ) },
   ],
   [
     { sec: "passwords", label: "Passwords", icon: () => <IconKey />, badge: () => vault().items.length },
@@ -229,9 +235,9 @@ const NAV: NavItem[][] = [
 ];
 
 const TITLES: Record<SettingsSection, [string, string]> = {
-  general: ["General", "Search and interface behaviour."],
+  general: ["General", "Search, import data, and keep Mirage up to date."],
   profiles: ["Profiles", "Separate logins, cookies, Essentials, passwords and extensions."],
-  appearance: ["Appearance", "Theme, window material, and your space's colour."],
+  appearance: ["Appearance", "Choose a theme, window material, and color for this Space."],
   layout: ["Tabs & layout", "Where the navigation controls live and how the sidebar behaves."],
   shortcuts: ["Keyboard shortcuts", "Quick navigation for tabs, spaces, screenshots, and tools."],
   passwords: ["Passwords", "Manage saved logins and generate passwords."],
@@ -301,6 +307,7 @@ export default function SettingsPage(p: { url?: string }) {
   createEffect(() => {
     const cur = sec();
     const q = query();
+    narrowRail();
     if (!navEl) return;
     if (q.trim()) {
       setIndPos(null);
@@ -380,6 +387,16 @@ export default function SettingsPage(p: { url?: string }) {
     >
       <nav class="st-rail" aria-label="Settings sections">
         <h1 class="st-rail-title">Settings</h1>
+        <Show when={!narrowRail() && !currentSpace()?.private && !currentSpace()?.agent}>
+          <button class="st-identity" onClick={() => navigate("profiles")} title="Manage profiles">
+            <IconUser />
+            <span>
+              <bdi>{state.profiles?.find((profile) => profile.id === currentProfileKey())?.name ?? "Personal"}</bdi>
+              <small>Manage profiles</small>
+            </span>
+            <Horizon />
+          </button>
+        </Show>
         <Show when={!narrowRail()}>{search()}</Show>
         <div class="st-nav" ref={(el) => (navEl = el)}>
           <span
@@ -389,9 +406,7 @@ export default function SettingsPage(p: { url?: string }) {
           <For each={NAV}>
             {(group, gi) => (
               <>
-                <Show when={gi() > 0}>
-                  <div class="st-nav-gap" />
-                </Show>
+                <div class="st-nav-section">{["Browser", "Data & tools", "Automation"][gi()]}</div>
                 <For each={group}>
                   {(item) => (
                     <button
@@ -442,8 +457,13 @@ export default function SettingsPage(p: { url?: string }) {
             <For each={[sec()]}>
               {(s) => (
                 <div class="st-sec-enter">
-                  <h2 class="st-page-title">{TITLES[s][0]}</h2>
-                  <p class="st-page-desc">{s === "passwords" ? `Saved in the ${vaultProfileName()} profile. Encrypted on your device with Windows DPAPI.` : TITLES[s][1]}</p>
+                  <header class="st-heading">
+                    <span class="st-mark" aria-hidden="true">{NAV.flat().find((item) => item.sec === s)?.icon()}</span>
+                    <div>
+                      <h2 class="st-page-title">{TITLES[s][0]}</h2>
+                      <p class="st-page-desc">{s === "passwords" ? `Saved in ${vaultProfileName()}. Windows encrypts your logins on this device.` : TITLES[s][1]}</p>
+                    </div>
+                  </header>
                   <SectionBody sec={s} />
                 </div>
               )}
@@ -868,17 +888,20 @@ function SectionBody(p: { sec: SettingsSection }) {
 
       <Show when={p.sec === "appearance"}>
         <Group title="Theme">
-          <Row label="Colour mode" desc="Applies to Mirage's interface and websites that follow system preference.">
-            <Segmented
-              value={state.settings.theme}
-              options={[
-                { value: "light", label: "Light" },
-                { value: "dark", label: "Dark" },
-                { value: "system", label: "System" },
-              ]}
-              onChange={(v) => set({ theme: v })}
-            />
-          </Row>
+          <div class="m-row st-themes" role="group" aria-label="Color mode">
+            <For each={["light", "dark", "system"] as const}>
+              {(theme) => (
+                <button class="st-theme" aria-pressed={theme === state.settings.theme}
+                  onClick={() => set({ theme })}>
+                  <span class="st-sample" data-mode={theme} aria-hidden="true">
+                    <span class="st-sample-frame"><i /><i /><i /></span>
+                  </span>
+                  <span>{theme === "system" ? "System" : theme === "dark" ? "Dark" : "Light"}</span>
+                  <Show when={theme === state.settings.theme}><IconCheck /></Show>
+                </button>
+              )}
+            </For>
+          </div>
           <Row label="Window material" desc="Acrylic is translucent frosted glass, Mica a subtle desktop tint, Solid an opaque matte finish.">
             <Segmented
               value={state.settings.material}

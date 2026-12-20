@@ -2,7 +2,7 @@ import { createSignal } from "solid-js";
 import type { Bookmark, Space } from "./ipc";
 import { showToast } from "./toast";
 
-export const artwork = ["Horizon", "Orbit", "Tides", "None"] as const;
+export const artwork = ["Afterglow", "Horizon", "Orbit", "Tides", "None"] as const;
 export const favoriteLimit = 6;
 
 export interface HomePreferences {
@@ -13,7 +13,7 @@ export interface HomePreferences {
   favorites?: number[];
 }
 
-const defaults: HomePreferences = { icon: "", art: "Horizon", minimal: false };
+const defaults: HomePreferences = { icon: "", art: "Afterglow", minimal: false };
 const prefix = "mirage.home.v1.";
 const tourKey = prefix + "tour";
 const cache = new Map<string, HomePreferences>();

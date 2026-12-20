@@ -72,13 +72,13 @@ export function Segmented<T extends string>(p: {
   disabled?: boolean;
 }) {
   let track: HTMLDivElement | undefined;
-  const [pos, setPos] = createSignal<{ x: number; w: number } | null>(null);
+  const [pos, setPos] = createSignal<{ x: number; y: number; w: number; h: number } | null>(null);
 
   const measure = () => {
     if (!track) return;
     const idx = p.options.findIndex((o) => o.value === p.value);
     const btn = track.querySelectorAll(".m-seg-btn")[idx] as HTMLElement | undefined;
-    if (btn) setPos({ x: btn.offsetLeft, w: btn.offsetWidth });
+    setPos(btn ? { x: btn.offsetLeft, y: btn.offsetTop, w: btn.offsetWidth, h: btn.offsetHeight } : null);
   };
   createEffect(() => {
     p.value;
@@ -88,11 +88,13 @@ export function Segmented<T extends string>(p: {
   onCleanup(() => ro.disconnect());
 
   const onKey = (e: KeyboardEvent) => {
-    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    if (p.disabled || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
     const idx = p.options.findIndex((o) => o.value === p.value);
-    const next = e.key === "ArrowRight" ? idx + 1 : idx - 1;
+    const next = e.key === "Home" ? 0 : e.key === "End" ? p.options.length - 1
+      : (idx + (e.key === "ArrowRight" ? 1 : -1) + p.options.length) % p.options.length;
     if (next >= 0 && next < p.options.length) {
       e.preventDefault();
+      track?.querySelectorAll<HTMLButtonElement>(".m-seg-btn")[next]?.focus();
       p.onChange(p.options[next].value);
     }
   };
@@ -111,7 +113,7 @@ export function Segmented<T extends string>(p: {
     >
       <span
         class="m-seg-thumb"
-        style={pos() ? { transform: `translateX(${pos()!.x}px)`, width: `${pos()!.w}px`, opacity: "1" } : { opacity: "0" }}
+        style={pos() ? { transform: `translate(${pos()!.x}px, ${pos()!.y}px)`, width: `${pos()!.w}px`, height: `${pos()!.h}px` } : { opacity: "0" }}
       />
       <For each={p.options}>
         {(o) => (
@@ -119,6 +121,7 @@ export function Segmented<T extends string>(p: {
             type="button"
             role="radio"
             aria-checked={p.value === o.value}
+            tabIndex={p.value === o.value ? 0 : -1}
             class="m-seg-btn"
             classList={{ on: p.value === o.value }}
             disabled={p.disabled}

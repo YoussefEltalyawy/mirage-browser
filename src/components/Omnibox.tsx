@@ -45,7 +45,7 @@ function looksLikeAddress(q: string): boolean {
     || /^[^\s/.]+\.[^\s/.]{2,}(:\d+)?([/?#]\S*)?$/.test(q);
 }
 
-function searchName(engine: string): string {
+export function searchName(engine: string): string {
   switch (engine) {
     case "bing": return "Bing";
     case "duckduckgo": return "DuckDuckGo";
@@ -306,6 +306,7 @@ export default function Omnibox(p: { adaptive?: boolean }) {
               if (peek() && !document.querySelector(".sidebar-wrap:hover")) requestPeek(false);
             }}
             onKeyDown={(e) => {
+              if (e.isComposing) return;
               const suggestions = rows();
               if (e.key === "Escape") {
                 if (dropdownOpen()) {

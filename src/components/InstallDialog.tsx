@@ -22,12 +22,13 @@ export default function InstallDialog() {
         showToast(`${m.name ?? "Extension"} added to Mirage`);
       } else if (m.phase === "cancelled") {
         setCurrent(null);
+        hideToast();
       } else if (m.phase === "loading") {
         showToast("Fetching extension…", 0);
       } else {
         hideToast();
         if (m.phase === "confirm") shownAt = performance.now();
-        setCurrent((prev) => ({ ...prev, ...m }));
+        setCurrent((prev) => m.phase === "confirm" ? m : ({ ...prev, ...m }));
       }
     }),
   );
@@ -37,7 +38,7 @@ export default function InstallDialog() {
   let shownAt = 0;
   const answer = (ok: boolean) => {
     const c = current();
-    if (!c) return;
+    if (!c || c.phase === "installing") return;
     if (ok && performance.now() - shownAt < 600) return;
     if (c.phase === "error") return setCurrent(null);
     extensionOp("confirm", { id: c.id, ok });
@@ -48,7 +49,15 @@ export default function InstallDialog() {
     <>
       <Show when={installOpen()}>
         <div class="dialog-backdrop" onPointerDown={(e) => e.target === e.currentTarget && current()?.phase !== "installing" && answer(false)}>
-          <div class="dialog" role="dialog" aria-modal="true" onKeyDown={(e) => e.key === "Escape" && answer(false)}>
+          <div class="dialog" role="dialog" aria-modal="true" aria-label="Extension installation" onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Escape") answer(false);
+            if (e.key === "Tab") {
+              e.preventDefault();
+              const buttons = e.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled");
+              (buttons[0] === document.activeElement && buttons[1] ? buttons[1] : buttons[0])?.focus();
+            }
+          }}>
             <Show
               when={current()?.phase !== "error"}
               fallback={
@@ -71,7 +80,7 @@ export default function InstallDialog() {
                 </div>
               </div>
               <Show when={current()?.permissions?.length}>
-                <p class="dialog-label">It can:</p>
+                <p class="dialog-label">Permissions requested</p>
                 <ul class="dialog-perms">
                   <For each={current()?.permissions}>{(p) => <li>{p}</li>}</For>
                 </ul>
@@ -81,7 +90,7 @@ export default function InstallDialog() {
                   Cancel
                 </button>
                 <button class="btn primary" disabled={current()?.phase === "installing"} onClick={() => answer(true)}>
-                  {current()?.phase === "installing" ? "Adding…" : current()?.update ? "Update" : "Add extension"}
+                  {current()?.phase === "installing" ? "Installing…" : current()?.update ? "Update extension" : "Add to Mirage"}
                 </button>
               </div>
             </Show>

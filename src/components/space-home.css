@@ -18,7 +18,9 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 18px;
+  transition: opacity var(--m-med) var(--m-ease), scale var(--m-settle) var(--m-ease);
 }
+.home-body.behind-launcher { opacity: 0; scale: .98; transition-duration: var(--m-fast); }
 
 .home-scene {
   display: block;
@@ -79,6 +81,54 @@
   margin-top: 0;
   padding-top: 0;
 }
+.home-time {
+  display: block;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--m-text-2);
+}
+.home-scene[data-art="Afterglow"] {
+  background: #17294b url("./afterglow.webp") center / cover no-repeat;
+}
+.space-home.scenic {
+  background: #101b32;
+  isolation: isolate;
+}
+.scenic > .home-scene {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+.scenic > .home-scene::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(#09112520, #0d1b3336 45%, #0d192d28 68%, #101b32);
+}
+.space-home.scenic > .home-body {
+  margin-block: auto;
+  padding: clamp(30px, 12cqh, 110px) 0 30px;
+}
+.scenic .home-body > header, .scenic .home-links button {
+  color: white;
+  text-shadow: 0 1px 9px #0008, 0 2px 22px #08142888;
+}
+.scenic h1 { font-size: clamp(30px, 6cqi, 54px); letter-spacing: -.04em; }
+.scenic h1 span, .scenic .home-time { color: inherit; }
+.scenic .home-body > form, .scenic .home-continue, .scenic .home-body > footer button {
+  background: color-mix(in srgb, var(--m-group) 79%, transparent);
+  backdrop-filter: blur(24px) saturate(140%);
+  box-shadow: inset 0 0 0 1px #ffffff26, 0 5px 24px -6px #08102542;
+}
+.scenic .home-body > form:focus-within { box-shadow: 0 0 0 1.5px #ffffff90, 0 8px 32px -6px #08102560; }
+.scenic .home-body > footer button { color: var(--m-text); border-radius: 20px; }
+.scenic .home-body > footer button:hover, .scenic .home-continue:hover { background: var(--m-group); }
+.scenic .home-links span { text-shadow: none; color: var(--m-text); }
+.scenic button:focus-visible { outline-color: white; }
+.scenic .home-panel button:focus-visible { outline-color: var(--m-accent-text); }
+.scenic:has(.home-customize) { background-color: var(--m-bg); }
+.scenic:has(.home-customize) > .home-scene { mask-image: linear-gradient(black 60%, transparent); }
+.space-home.scenic:has(.home-customize) > .home-body { padding-top: 24px; }
 .home-art-choices .home-scene {
   border-radius: calc(var(--m-r-ctl) - 3px);
   aspect-ratio: 2;
@@ -122,7 +172,7 @@
   align-items: center;
   padding: 0 11px 0 5px;
   background: var(--m-group);
-  border-radius: 16px;
+  border-radius: 28px;
   box-shadow: var(--m-group-shadow), 0 7px 24px -12px rgb(0 0 0 / 20%);
 }
 .space-home form:focus-within {
@@ -303,7 +353,6 @@
   align-items: center;
   border-radius: var(--m-r-ctl);
 }
-.reduce-motion .space-home .m-switch.on .m-switch-knob { left: 16px; }
 .spaces-overview .ov-col {
   container-type: inline-size;
   padding: min(6%, 40px) min(5%, 48px) 40px;
@@ -320,6 +369,10 @@
   outline-offset: 5px;
 }
 @media (prefers-reduced-motion: no-preference) {
+  :root:not(.reduce-motion) .scenic > .home-scene { animation: sky-arrive 850ms var(--m-ease); }
+  :root:not(.reduce-motion) .home-body > header { animation: m-arrive var(--m-arrive) var(--m-ease); }
+  :root:not(.reduce-motion) .home-body > form { animation: m-arrive var(--m-arrive) var(--m-ease) 50ms backwards; }
+  :root:not(.reduce-motion) .home-body > :is(footer, nav, .home-continue) { animation: m-arrive var(--m-arrive) var(--m-ease) 90ms backwards; }
   :root:not(.reduce-motion) .space-home > .home-scene .home-sun {
     animation: home-rise 650ms var(--m-ease);
   }
@@ -342,6 +395,7 @@
   .ov-card:is(:hover, :focus-visible) .home-scene svg { transform: scale(1.05); }
   .home-links button:active span, .home-swatch:active, .home-glyph:active { transform: scale(.94); }
 }
+@keyframes sky-arrive { from { opacity: .6; } }
 @keyframes home-rise { from { transform: translateY(14px); } }
 @keyframes home-glint { from { opacity: .25; transform: scaleX(.72); } }
 @keyframes home-arrive { from { opacity: 0; transform: translateY(5px); } }
