@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
 import { act, appUpdateOp, downloadOp, extensionOp, fontsOp, importOp, on, screenshotOp, send, sitesOp, type Settings as S } from "../ipc";
 import { clearSiteHost, matchesQuery } from "../managerUtils";
 import { ManagerSearch } from "./ManagerSearch";
@@ -104,11 +104,7 @@ function BrowserImportSettings() {
   const [passwords, setPasswords] = createSignal(true);
   const [bookmarks, setBookmarks] = createSignal(false);
   const agentSpace = () => !!currentSpace()?.agent || (currentSpace()?.profile ?? "").startsWith("agent-");
-  const label = (source: { browser: string; profileName: string }) => `${source.browser} — ${source.profileName}`;
-  const selectedLabel = () => {
-    const source = importSources().find((item) => item.id === selected());
-    return source ? label(source) : "Select profile";
-  };
+  const group = createUniqueId();
 
   createEffect(() => {
     setImportSourcesReady(false);
@@ -119,16 +115,6 @@ function BrowserImportSettings() {
     if (!sources.some((source) => source.id === selected())) setSelected(sources[0]?.id ?? "");
   });
 
-  const selectSource = (e: MouseEvent) => {
-    openMenu(
-      e,
-      importSources().map((source) => ({
-        label: label(source),
-        checked: source.id === selected(),
-        onSelect: () => setSelected(source.id),
-      })),
-    );
-  };
   const startImport = () => {
     if (importRunning() || agentSpace() || !selected()) return;
     setImportRunning(true);
@@ -160,23 +146,20 @@ function BrowserImportSettings() {
         <p class="m-group-note">No Chrome, Edge or Brave profiles found.</p>
       </Show>
       <Show when={importSourcesReady() && importSources().length > 0}>
-        <Row label="Browser profile">
-          <Show
-            when={importSources().length <= 3}
-            fallback={
-              <Button variant="ghost" disabled={agentSpace() || importRunning()} onClick={selectSource}>
-                {selectedLabel()} ▾
-              </Button>
-            }
-          >
-            <Segmented
-              value={selected()}
-              options={importSources().map((source) => ({ value: source.id, label: label(source) }))}
-              onChange={setSelected}
-              disabled={agentSpace() || importRunning()}
-            />
-          </Show>
-        </Row>
+        <div class="m-row import-profiles" role="radiogroup" aria-label="Browser profile">
+          <span class="m-row-label">Browser profile</span>
+          <div class="import-choices">
+            <For each={importSources()}>
+              {(source) => (
+                <label>
+                  <input type="radio" name={group} value={source.id} checked={source.id === selected()}
+                    disabled={agentSpace() || importRunning()} onChange={() => setSelected(source.id)} />
+                  <span><bdi>{source.browser}</bdi><bdi>{source.profileName}</bdi></span>
+                </label>
+              )}
+            </For>
+          </div>
+        </div>
         <Row label="History">
           <Switch checked={history()} onChange={setHistory} label="History" disabled={agentSpace() || importRunning()} />
         </Row>
