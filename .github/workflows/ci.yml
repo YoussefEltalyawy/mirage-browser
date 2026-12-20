@@ -30,7 +30,7 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npm run build
-      - run: node --test scripts/manager.test.mjs scripts/pdf-position.test.mjs
+      - run: node --test scripts/manager.test.mjs scripts/pdf-position.test.mjs scripts/pdf-editor.test.mjs
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
