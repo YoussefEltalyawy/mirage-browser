@@ -73,7 +73,9 @@ export const [appUpdate, setAppUpdate] = createSignal<AppUpdateState>({
   downloaded: null,
   total: null,
 });
-export const [bookmarks, setBookmarks] = createSignal<Bookmark[]>([]);
+const [bookmarkList, setBookmarkList] = createSignal<{ profile?: string; items: Bookmark[] }>({ items: [] });
+export const bookmarks = () => bookmarkList().items;
+export const bookmarkProfile = () => bookmarkList().profile;
 export const [bookmarksPanelOpen, setBookmarksPanelOpen] = createSignal(false);
 let appUpdateNoticeKey = "";
 export const [vault, setVault] = createSignal<PasswordVaultState>({ items: [], neverSave: [] });
@@ -254,7 +256,7 @@ export function initStore() {
     });
   });
   on("appUpdate", (m) => setAppUpdate(m));
-  on("bookmarks", (m) => setBookmarks(m.items));
+  on("bookmarks", (m) => setBookmarkList(m));
   on("sites", (m) => setSiteSettings({ zoom: m.zoom, permissions: m.permissions }));
   on("fonts", (m) => setLocalFonts(m.items));
   on("toast", (m) => {

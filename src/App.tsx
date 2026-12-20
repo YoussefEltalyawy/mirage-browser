@@ -36,8 +36,7 @@ import { AgentGlow, AgentPrompts, AgentSurface, useAgentEvents, useAgentToasts }
 import SpacesOverview, { useOverviewKeys, useThumbEvents } from "./components/SpacesOverview";
 import FindBar from "./components/FindBar";
 import ZoomPill from "./components/ZoomPill";
-import { Kbd } from "./components/ui";
-import { IconMirage } from "./components/icons";
+import SpaceHome from "./components/SpaceHome";
 import { DownloadsPage, useDownloadEvents } from "./components/Downloads";
 import HistoryPage from "./components/History";
 import { BookmarksPage } from "./components/Bookmarks";
@@ -140,14 +139,8 @@ export default function App() {
         <Show when={!activeSplit() && isHistoryTab()}>
           <HistoryPage />
         </Show>
-        <Show when={!activeTab()}>
-          <div class="empty">
-            <span class="empty-mark"><IconMirage /></span>
-            <p class="empty-title">Mirage</p>
-            <p class="empty-hint">
-              <Kbd>Ctrl</Kbd> <Kbd>T</Kbd> to open a tab
-            </p>
-          </div>
+        <Show when={!activeTab() && currentSpace()}>
+          {(space) => <SpaceHome space={space()} />}
         </Show>
         <AgentGlow />
         <AgentSurface />
