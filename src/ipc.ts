@@ -199,6 +199,8 @@ export interface Extension {
   icon: string | null;
   enabled: boolean;
   popup: boolean;
+  panel: boolean;
+  action: boolean;
   options: boolean;
   pendingUpdate?: { version: string; newPermissions: string[] } | null;
   updatedVersion?: string | null;
@@ -328,6 +330,7 @@ export interface HostMessages {
     permissions: { origin: string; kind: string; allow: boolean }[];
   };
   toast: { text: string };
+  actionUnavailable: { tab: number; id: string };
   downloads: { list: DownloadEntry[]; dir: string };
   suggest: { reqId: number; history?: HistoryHit[]; inline?: string | null; search?: string[] };
   historyList: { reqId: number; items: HistoryVisit[]; more: boolean };

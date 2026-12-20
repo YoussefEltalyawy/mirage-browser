@@ -123,34 +123,9 @@ export const IconBot = () => (
   </Svg>
 );
 
-/** Monoline outline version of Mirage's sunset/horizon/waves emblem, staggered for crisp 1x/2x sidebar rendering. */
 export const IconMirage = () => (
-  <svg
-    width={17}
-    height={17}
-    viewBox="0 0 18 18"
-    fill="none"
-    stroke="currentColor"
-    stroke-width="1.25"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-    aria-hidden="true"
-  >
-    <defs>
-      <clipPath id="mirage-logo-clip">
-        <rect x="1.5" y="1.5" width="15" height="15" rx="3.6" />
-      </clipPath>
-    </defs>
-    <g clip-path="url(#mirage-logo-clip)">
-      {/* Horizon & rising/setting sun */}
-      <path d="M1.5 7.3H16.5" />
-      <path d="M5.2 7.3a3.8 3.8 0 0 1 7.6 0" />
-      {/* Upper wave: crests left, dips right-of-center, rises right */}
-      <path d="M1.2 9.9c2-.75 4-.15 6.4.62 2.3.74 4.7.3 9.2-.92" />
-      {/* Lower wave: rises left-center, slopes down right — 3px+ clear separation everywhere */}
-      <path d="M1.2 14.2c2.3-1.25 4.5-1.35 7-.55 2.4.76 4.8.85 8.6.55" />
-    </g>
-    <rect x="1.5" y="1.5" width="15" height="15" rx="3.6" stroke-width="1.3" />
+  <svg width={18} height={18} viewBox="0 0 18 18" fill="currentColor" aria-hidden="true">
+    <path d="M3 8a6 6 0 0 1 12 0ZM0 10Q3 8.5 9 10.5T18 10v2Q15 14 9 12.5T0 12ZM1 15Q5 12.8 10 14.3T17 15Q14.5 17 10 16T1 16Z" />
   </svg>
 );
 
