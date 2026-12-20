@@ -89,6 +89,21 @@ async function benchmark(root) {
     const samples = await ui.evaluate("(" + switchTabs + ")(" + JSON.stringify(before.live) + ")");
     const after = await sample();
     assert.deepEqual(after.live, before.live);
+    const wheelTarget = await ui.evaluate(`(() => {
+      const list = document.querySelector(".tabs");
+      const r = list.getBoundingClientRect();
+      return {
+        at: [r.x + r.width / 2, r.y + r.height / 2].map(v => Math.round(v * devicePixelRatio)).join(","),
+        top: list.scrollTop,
+        overflow: list.scrollHeight > list.clientHeight,
+      };
+    })()`);
+    if (wheelTarget.overflow) {
+      powershell("input.ps1", "-ProcId", app.pid, "-Wheel", wheelTarget.top ? 240 : -240, "-At", wheelTarget.at);
+      await until("50-tab sidebar wheel scroll", async () =>
+        await ui.evaluate(`document.querySelector(".tabs").scrollTop`) !== wheelTarget.top);
+      console.log("PASS wheel scrolling in the overflowing sidebar");
+    }
     assert.deepEqual(unexpected, [], "A discarded tab was loaded");
     const report = {
       build: "debug", tabs: 50, live: 5, discarded: 45, unexpectedLoads: unexpected.length,

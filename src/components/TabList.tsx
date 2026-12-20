@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { act, send, type Tab } from "../ipc";
 import { activeTab, essentialTabs, pinnedTabs, setSettingsOpen, settingsOpen, splitOf, state, todayTabs, currentSpace, stateHooks } from "../store";
 import { dropTarget, setTarget, TabDropFeedback, target } from "./TabDrop";
@@ -579,6 +579,8 @@ function TabRow(p: { tab: Tab }) {
 
 export default function TabList() {
   let list!: HTMLDivElement;
+  let pinned!: HTMLDivElement;
+  let today!: HTMLDivElement;
   const flip = flipper(() => list);
   let space = 0;
   let animateSpace = false;
@@ -619,13 +621,18 @@ export default function TabList() {
     placeGlider();
   });
   onCleanup(stateHooks.add({ before: () => {}, after: placeGlider }));
-  queueMicrotask(() => {
-    if (!list) return;
+  onMount(() => {
     listRef = list;
     const mo = new MutationObserver(placeGlider);
     mo.observe(list, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
-    const ro = new ResizeObserver(placeGlider);
+    const ro = new ResizeObserver(() => {
+      // scrollHeight includes the lifted tab, drop marker and settling animations.
+      list.classList.toggle("scrollable", today.offsetTop + today.offsetHeight > list.clientHeight);
+      placeGlider();
+    });
     ro.observe(list);
+    ro.observe(pinned);
+    ro.observe(today);
     onCleanup(() => {
       mo.disconnect();
       ro.disconnect();
@@ -637,7 +644,7 @@ export default function TabList() {
       <Show when={dragging() == null ? glide() : null}>
         {(g) => <div class="tab-glider" style={{ transform: `translateY(${g().top}px)`, height: `${g().height}px` }} />}
       </Show>
-      <div class="section" data-section="pinned" classList={{ empty: pinnedTabs().length === 0 }}>
+      <div ref={pinned} class="section" data-section="pinned" classList={{ empty: pinnedTabs().length === 0 }}>
         <For each={rowsOf(pinnedTabs())}>{(item) => <RowOrPair item={item} />}</For>
       </div>
       <div class="divider" data-flip="divider">
@@ -652,7 +659,7 @@ export default function TabList() {
         <span class="tab-icon"><IconPlus /></span>
         <span class="tab-title">New Tab</span>
       </button>
-      <div class="section" data-section="today">
+      <div ref={today} class="section" data-section="today">
         <For each={rowsOf(todayTabs())}>{(item) => <RowOrPair item={item} />}</For>
       </div>
       <Show when={drop() && !drop()!.essential && drop()!.y !== undefined}>

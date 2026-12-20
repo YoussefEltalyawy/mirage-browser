@@ -305,8 +305,13 @@ input:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  overflow-y: auto;
   min-height: 0;
+  overflow: clip;
+  overflow-clip-margin: 4px;
+}
+
+.tabs.scrollable {
+  overflow: hidden auto;
   scrollbar-width: thin;
 }
 

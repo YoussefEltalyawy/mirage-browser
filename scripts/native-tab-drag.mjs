@@ -65,6 +65,13 @@ async function run(ui, pid, origin) {
         : expected.startsWith("Split ") ? ".tab-drop-pane" : ".tab-drop-space";
       await ui.locator(preview).waitFor();
       assert.equal(await ui.locator(preview).textContent() || "insertion", expected);
+      if (expected === "insertion") {
+        const scrollbar = await ui.locator(".tabs").evaluate((list) => {
+          const style = getComputedStyle(list);
+          return ["auto", "scroll"].includes(style.overflowY) && list.scrollHeight > list.clientHeight;
+        });
+        assert.equal(scrollbar, false, "dragging two tabs must not create a scrollbar");
+      }
     } finally {
       child.stdin.end("drop\n");
       await motion;
@@ -97,12 +104,15 @@ async function run(ui, pid, origin) {
   assert.equal(original.length, 2);
   const active = (await state()).spaces.find((s) => s.id === source).active;
   const other = original.find((id) => id !== active);
-  await drag(original[1], await point(tab(original[0]), 0.5, 0.2), "insertion");
-  await ui.locator(".tab-drop-undo").waitFor();
-  assert.deepEqual(await rows(), [...original].reverse());
-  await undo();
-  assert.deepEqual(await rows(), original);
-  console.log("PASS insertion preview, reorder and Undo over a live page");
+  // Dropping after the last row used to make the preview itself scrollable.
+  for (const [from, to, fraction] of [[0, 1, 0.85], [1, 0, 0.2]]) {
+    await drag(original[from], await point(tab(original[to]), 0.5, fraction), "insertion");
+    await ui.locator(".tab-drop-undo").waitFor();
+    assert.deepEqual(await rows(), [...original].reverse());
+    await undo();
+    assert.deepEqual(await rows(), original);
+  }
+  console.log("PASS reorder in both directions without a scrollbar and Undo over a live page");
 
   async function moveAndUndo(id, remaining) {
     const dot = await point(`[data-space-id="${destination.id}"]`);
