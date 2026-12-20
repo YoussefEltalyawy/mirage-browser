@@ -8,10 +8,21 @@ $stage = Join-Path $install "update\$Version"
 $updater = Join-Path $stage 'Mirage.exe'
 $agent = 'agent\runtime\node.exe'
 $state = Join-Path $env:MIRAGE_DATA 'app-update.json'
-$before = (Get-FileHash $exe).Hash
-$after = (Get-FileHash $updater).Hash
-$runtime = (Get-FileHash (Join-Path $stage $agent)).Hash
-if ($after -ne (Get-FileHash 'target\release\mirage.exe').Hash -or $after -eq $before) {
+
+# Windows PowerShell on hosted runners may lack the Get-FileHash function.
+function Get-Sha256([string]$Path) {
+  $hash = [Security.Cryptography.SHA256]::Create()
+  try {
+    $file = [IO.File]::OpenRead((Resolve-Path -LiteralPath $Path).ProviderPath)
+    try { [BitConverter]::ToString($hash.ComputeHash($file)) }
+    finally { $file.Dispose() }
+  } finally { $hash.Dispose() }
+}
+
+$before = Get-Sha256 $exe
+$after = Get-Sha256 $updater
+$runtime = Get-Sha256 (Join-Path $stage $agent)
+if ($after -ne (Get-Sha256 'target\release\mirage.exe') -or $after -eq $before) {
   throw "Staged executable differs from the release build or matches the old client"
 }
 
@@ -39,7 +50,7 @@ try {
   if ($errorText -notmatch '^copy staged agent file:' -or $errorText -match 'rollback failed') {
     throw "Unexpected rollback path: $errorText"
   }
-  if ((Get-FileHash $exe).Hash -ne $before -or
+  if ((Get-Sha256 $exe) -ne $before -or
       (Get-Content -Raw (Join-Path $install 'agent\baseline.txt')) -ne 'previous agent' -or
       @(Get-ChildItem (Join-Path $install 'agent')).Count -ne 1) {
     throw "Rollback did not restore the original installation"
@@ -65,8 +76,8 @@ try {
   } until ($running -and !$status.staged -and !$status.dir -and !$status.error)
   Assert-Clean
   if ((Test-Path (Join-Path $install 'update')) -or
-      (Get-FileHash $exe).Hash -ne $after -or
-      (Get-FileHash (Join-Path $install $agent)).Hash -ne $runtime -or
+      (Get-Sha256 $exe) -ne $after -or
+      (Get-Sha256 (Join-Path $install $agent)) -ne $runtime -or
       (Test-Path (Join-Path $install 'agent\baseline.txt'))) { throw "Incomplete upgrade" }
   # Get-Process does not retain a handle by default. Acquire it before closing
   # the window so ExitCode is still available after the process exits.
