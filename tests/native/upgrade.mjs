@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { copyFile, cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { isolated, launch, listen, until } from "./host.mjs";
@@ -38,7 +38,9 @@ async function buildClient(root) {
   return join(target, "debug/mirage.exe");
 }
 
-async function verify(root) {
+async function verify(tempDir) {
+  // Get-Process reports the full executable path even if TEMP uses an 8.3 alias.
+  const root = await realpath(tempDir);
   const install = join(root, "Programs/Mirage");
   const exe = join(install, "Mirage.exe");
   await mkdir(join(install, "agent"), { recursive: true });
