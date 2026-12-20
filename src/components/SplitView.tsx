@@ -173,15 +173,43 @@ export default function SplitView() {
     el.addEventListener("pointercancel", up);
   };
 
-  const dividerMenu = (e: MouseEvent) => {
+  const dividerMenu = (e: MouseEvent | KeyboardEvent) => {
     e.preventDefault();
-    openMenuAt(e.clientX, e.clientY, [
-      saveSplitItem(),
+    const divider = e.currentTarget as HTMLElement;
+    const bounds = divider.getBoundingClientRect();
+    const keyboard = e instanceof KeyboardEvent || (!e.clientX && !e.clientY);
+    const x = keyboard ? bounds.right : e.clientX;
+    const y = keyboard ? bounds.top + bounds.height / 2 : e.clientY;
+    openMenuAt(x, y, [
+      saveSplitItem(keyboard ? divider : undefined),
       { label: "Swap sides", hint: "Ctrl+Shift+\\", onSelect: () => act({ type: "swapSplit" }) },
       { label: "Reset 50 / 50", onSelect: () => act({ type: "setSplitRatio", ratio: 0.5 }) },
       { separator: true },
       { label: "Unsplit", hint: "Ctrl+\\", onSelect: () => act({ type: "unsplit" }) },
     ]);
+    if (keyboard) {
+      queueMicrotask(() => document.querySelector<HTMLButtonElement>('.menu [role="menuitem"]:enabled')?.focus());
+    }
+  };
+
+  const dividerKey = (e: KeyboardEvent) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    if (e.key === "Enter" || e.key === " " || (e.key === "F10" && e.shiftKey)) {
+      dividerMenu(e);
+      return;
+    }
+    const step = e.shiftKey ? 1 : 5;
+    const percent = Math.round(ratio() * 100);
+    let next: number;
+    switch (e.key) {
+      case "ArrowLeft": next = percent - step; break;
+      case "ArrowRight": next = percent + step; break;
+      case "Home": next = 20; break;
+      case "End": next = 80; break;
+      default: return;
+    }
+    e.preventDefault();
+    act({ type: "setSplitRatio", ratio: Math.max(20, Math.min(80, next)) / 100 });
   };
 
   // Escape while dragging the divider is handled by pointercancel; nothing global here.
@@ -221,12 +249,21 @@ export default function SplitView() {
         {/* divider */}
         <div
           class="split-divider"
+          role="separator"
+          tabIndex={0}
+          aria-label="Left pane width"
+          aria-orientation="vertical"
+          aria-valuemin={20}
+          aria-valuemax={80}
+          aria-valuenow={Math.round(ratio() * 100)}
+          aria-valuetext={`${Math.round(ratio() * 100)}% left, ${100 - Math.round(ratio() * 100)}% right`}
+          onKeyDown={dividerKey}
           data-overlay
           style={{ left: pct() }}
           onPointerDown={dividerDown}
           onDblClick={() => act({ type: "setSplitRatio", ratio: 0.5 })}
           onContextMenu={dividerMenu}
-          title="Drag to resize · double-click for 50 / 50"
+          title="Drag or use arrow keys to resize · double-click for 50 / 50 · Enter for split options"
         >
           <span class="split-divider-pill" />
         </div>
