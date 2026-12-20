@@ -255,6 +255,7 @@ pub struct Win {
     pub ui: Option<View>,
     pub ui_ready: bool,
     pending_close: Option<close_guard::Pending>,
+    autofill_tab: Option<TabId>,
     pub scale: f64,
     pub client: (i32, i32),
     pub regions: Regions,
@@ -286,6 +287,7 @@ impl Win {
                 ui: None,
                 ui_ready: false,
                 pending_close: None,
+                autofill_tab: None,
                 scale: 1.0,
                 client: (0, 0),
                 regions: Regions::default(),
@@ -986,12 +988,6 @@ impl Host {
             return cur;
         }
         self.vaults.iter().find(|(_, v)| v.pending.is_some()).map(|(k, _)| k.clone()).unwrap_or(cur)
-    }
-
-    /// Autofill popover rect of the current profile's vault (no lazy load).
-    pub fn pw_autofill_rect(&self, w: WindowId) -> Option<[f64; 4]> {
-        let key = self.visible_tab(w).map(|tab| self.pw_key_tab(tab)).unwrap_or_else(|| self.pw_key_current());
-        self.vaults.get(&key).and_then(|v| v.autofill_rect)
     }
 
     pub fn dispatch(&mut self, action: Action) {

@@ -47,7 +47,6 @@ pub struct PasswordVault {
     path: PathBuf,
     data: VaultData,
     pub pending: Option<PendingPrompt>,
-    pub autofill_rect: Option<[f64; 4]>,
 }
 
 /// Vault file for a profile key ("" = Personal, otherwise passwords-<key>.dat).
@@ -225,7 +224,7 @@ impl PasswordVault {
             .unwrap_or_default();
         let max_id = data.entries.iter().map(|e| e.id).max().unwrap_or(0);
         data.next_id = data.next_id.max(max_id + 1);
-        Self { path, data, pending: None, autofill_rect: None }
+        Self { path, data, pending: None }
     }
 
     fn save(&self) {
