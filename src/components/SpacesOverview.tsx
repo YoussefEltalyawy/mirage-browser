@@ -4,6 +4,7 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { act, on, send } from "../ipc";
 import { firstGlyph, homeKey, homePreferences } from "../spaceHome";
+import { HomeScene } from "./SpaceHome";
 import { moveSpaceToProfile, overviewOpen, setOverviewOpen, state } from "../store";
 import { IconClose, IconPlus } from "./icons";
 import { openMenu, type MenuItem } from "./Menu";
@@ -131,8 +132,8 @@ function SpaceCard(p: { id: number; index: number }) {
       <span class="ov-thumb">
         <Show when={thumb()} fallback={
           <>
-            <Show when={homeKey(s()) && !prefs().minimal}>
-              <span class="home-scene" data-art={prefs().art} aria-hidden="true" />
+            <Show when={homeKey(s()) && !prefs().minimal && prefs().art !== "None"}>
+              <HomeScene art={prefs().art} />
             </Show>
             <span class="ov-initial" aria-hidden="true">{prefs().icon || firstGlyph(s()?.name ?? "").toUpperCase()}</span>
           </>
@@ -148,8 +149,8 @@ function SpaceCard(p: { id: number; index: number }) {
       </span>
       <span class="ov-meta">
         <div class="ov-name">
-          <Show when={prefs().icon}><span aria-hidden="true">{prefs().icon}</span></Show>
-          {s()?.name}
+          <Show when={thumb() && prefs().icon}><span aria-hidden="true">{prefs().icon}</span></Show>
+          <bdi>{s()?.name}</bdi>
         </div>
         <div class="ov-sub">{meta()}</div>
       </span>
