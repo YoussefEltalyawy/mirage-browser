@@ -332,7 +332,7 @@ export type Action =
 
 /** Messages from the host, keyed by `kind`. */
 export interface HostMessages {
-  closeWarning: { token: number; title: string; downloads: number; documents: number };
+  closeWarning: { token: number; title: string; confirm: string; downloads: number; documents: number };
   state: { state: Snapshot };
   tab: { tab: Tab };
   "ui-action": { name: "command-bar" | "focus-omnibox" | "copy-url" | "screenshot-region" | "toggle-settings" | "spaces-overview" | "downloads-page" | "downloads-panel" | "find" | "find-next" | "find-prev" };

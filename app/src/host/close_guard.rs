@@ -52,15 +52,15 @@ impl Host {
     pub(super) fn warn_before_close(&mut self, w: WindowId, request: Request) -> bool {
         let loss = self.potential_loss(w, &request);
         if loss == Loss::default() { return false; }
-        let title = match request {
-            Request::Restart => "Restart to update?",
-            Request::Window if self.wins.len() > 1 => "Close this window?",
-            Request::Window | Request::Dispatch(Action::Quit, _) => "Exit Mirage?",
-            _ => "Discard unsaved PDF changes?",
+        let (title, confirm) = match request {
+            Request::Restart => ("Restart to update?", "Restart anyway"),
+            Request::Window if self.wins.len() > 1 => ("Close this window?", "Close window"),
+            Request::Window | Request::Dispatch(Action::Quit, _) => ("Exit Mirage?", "Exit Mirage"),
+            _ => ("Discard unsaved PDF changes?", "Discard changes"),
         };
         self.close_seq += 1;
         let token = self.close_seq;
-        let message = json!({"kind":"closeWarning","token":token,"title":title,
+        let message = json!({"kind":"closeWarning","token":token,"title":title,"confirm":confirm,
             "documents":loss.documents.len(),"downloads":loss.downloads.len()});
         let active = self.state.active_in(self.state.space_of(w));
         let Some(win) = self.win_mut(w) else { return false };

@@ -1143,10 +1143,75 @@
    Shared surface pieces (popovers, prompts, toast, agent surface)
    ============================================================================ */
 
-/* context menu (shared Menu.tsx — sidebar uses it too, so keep it quiet and neutral) */
+/* Browser confirmations */
+.dialog-backdrop { background: oklch(.13 .035 var(--hue) / .46); }
+.dialog {
+  --dialog-pad: clamp(16px, 4vw, 24px);
+  padding: var(--dialog-pad);
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  background: var(--m-popover);
+  color: var(--m-text);
+  box-shadow: var(--m-popover-shadow);
+  border-radius: 20px;
+  animation: m-card-in var(--m-med) var(--m-ease);
+}
+.dialog-title {
+  font: 600 19px/1.25 var(--font-display);
+  letter-spacing: -.02em;
+  text-wrap: balance;
+}
+.dialog-text { margin-top: 7px; color: var(--m-text-2); font-size: 13.5px; line-height: 1.5; }
+.dialog-icon.placeholder { display: grid; place-items: center; color: var(--m-accent-text); background: var(--m-accent-soft); }
+.dialog-icon.placeholder svg { width: 21px; height: 21px; }
+.dialog-perms { border-radius: var(--m-r-ctl); padding: 10px 12px 10px 30px; background: var(--m-fill); color: var(--m-text); }
+.dialog-actions { margin-top: 24px; flex-wrap: wrap; gap: 10px; }
+.dialog-actions :is(.m-btn,.btn), .page-prompt-actions .m-btn {
+  min-height: 34px;
+  height: auto;
+  font-weight: 600;
+  padding: 7px 15px;
+  border-radius: 10px;
+  justify-content: center;
+}
 .dialog-backdrop.close-warning { z-index: 200; }
-.close-warning .dialog { background: var(--m-popover); color: var(--m-text); box-shadow: var(--m-popover-shadow); }
-.close-warning .dialog-text { margin-top: 10px; color: var(--m-text-2); }
+.warning-scene {
+  position: relative;
+  margin: calc(-1 * var(--dialog-pad)) calc(-1 * var(--dialog-pad)) 8px;
+  padding: 26px var(--dialog-pad) 10px;
+  background: linear-gradient(var(--m-accent-soft), transparent);
+}
+.m-horizon {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  height: 100%;
+  max-width: 100%;
+  color: var(--m-accent);
+  mask-image: linear-gradient(90deg, transparent, black 58%);
+  pointer-events: none;
+}
+.warning-tile {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  color: var(--m-accent-text);
+  background: var(--m-popover);
+  box-shadow: inset 0 0 0 1px var(--m-line), 0 4px 14px -4px var(--m-accent-ring);
+  animation: m-pop-in 260ms var(--m-spring);
+}
+.warning-tile svg { width: 23px; height: 23px; }
+.close-warning .m-btn:focus-visible { outline: 2px solid var(--m-accent); outline-offset: 2px; box-shadow: none; }
+.close-warning .m-btn.danger { background: #bd3646; color: white; box-shadow: inset 0 1px 0 #fff3, 0 2px 5px #73152621; }
+.close-warning .m-btn.danger:hover { background: #a62837; }
+@media (max-height: 350px) {
+  .warning-scene { display: none; }
+}
+
+/* context menu */
 .menu {
   position: fixed;
   z-index: 90;
@@ -1685,18 +1750,28 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 16px;
+  padding: 18px;
   border: 1px solid var(--m-line);
   border-radius: 14px;
-  background: var(--m-popover);
+  background: linear-gradient(145deg, var(--m-accent-soft), transparent 48%), var(--m-popover);
   box-shadow: var(--m-popover-shadow);
   color: var(--m-text);
   pointer-events: auto;
   animation: m-pop-in 140ms var(--m-ease);
 }
 
+.prompt-context {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--m-accent-text);
+  font-size: 12px;
+  font-weight: 600;
+}
 .page-prompt-title {
-  font-size: 14px;
+  overflow-wrap: anywhere;
+  font-family: var(--font-display);
+  font-size: 16px;
   font-weight: 600;
   color: var(--m-text);
 }
@@ -1738,9 +1813,10 @@
 
 .page-prompt-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 2px;
+  margin-top: 8px;
 }
 
 /* ============================================================================

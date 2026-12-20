@@ -1,6 +1,7 @@
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import { extensionOp, on, type HostMessages } from "../ipc";
 import { hideToast, showToast } from "../toast";
+import { IconPuzzle } from "./icons";
 
 type Install = HostMessages["install"];
 
@@ -61,7 +62,7 @@ export default function InstallDialog() {
               }
             >
               <div class="dialog-head">
-                <Show when={current()?.icon} fallback={<div class="dialog-icon placeholder" />}>
+                <Show when={current()?.icon} fallback={<div class="dialog-icon placeholder"><IconPuzzle /></div>}>
                   <img class="dialog-icon" src={current()!.icon!} alt="" />
                 </Show>
                 <div>

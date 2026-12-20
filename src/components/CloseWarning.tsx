@@ -1,6 +1,8 @@
 import { createSignal, onCleanup, Show } from "solid-js";
 import { on, send, type HostMessages } from "../ipc";
 import { Button } from "./ui";
+import { IconDownload, IconEdit } from "./icons";
+import Horizon from "./Horizon";
 
 const [warning, setWarning] = createSignal<HostMessages["closeWarning"]>();
 export const closeWarningOpen = () => !!warning();
@@ -26,10 +28,14 @@ export default function CloseWarning() {
                 buttons[document.activeElement === buttons[0] ? 1 : 0]?.focus();
               }
             }}>
-            <p class="dialog-title" id="close-title">{m.title}</p>
+            <div class="warning-scene" aria-hidden="true">
+              <Horizon />
+              <span class="warning-tile">{m.documents ? <IconEdit /> : <IconDownload />}</span>
+            </div>
+            <h2 class="dialog-title" id="close-title">{m.title}</h2>
             <div id="close-description">
               <Show when={m.documents > 0}>
-                <p class="dialog-text">Unsaved changes to {m.documents === 1 ? "one PDF" : `${m.documents} PDFs`} will be lost. Cancel to save first.</p>
+                <p class="dialog-text">{m.documents === 1 ? "Your PDF edits will be lost." : `You’ll lose your edits to ${m.documents} PDFs.`} Cancel to save first.</p>
               </Show>
               <Show when={m.downloads > 0}>
                 <p class="dialog-text">{m.downloads === 1 ? "One download" : `${m.downloads} downloads`} will be interrupted.</p>
@@ -37,7 +43,7 @@ export default function CloseWarning() {
             </div>
             <div class="dialog-actions">
               <Button onClick={() => answer(false)}>Cancel</Button>
-              <Button variant="danger" onClick={() => answer(true)}>Continue anyway</Button>
+              <Button variant="danger" onClick={() => answer(true)}>{m.confirm}</Button>
             </div>
           </div>
         </div>
