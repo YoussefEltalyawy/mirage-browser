@@ -873,6 +873,7 @@ impl Host {
                 "tabs": s.tabs,
                 "sidebarCollapsed": s.sidebar_collapsed_of(w),
                 "closed": closed,
+                "tabUndo": s.tab_undo_notice(w),
                 "settings": s.settings,
                 "profiles": s.profiles,
                 "splits": s.splits,
@@ -1001,6 +1002,11 @@ impl Host {
     }
 
     fn dispatch_inner(&mut self, action: Action, typed: bool) {
+        if matches!(action, Action::DismissTabUndo { .. }) {
+            self.state.reduce(action);
+            self.emit_state();
+            return;
+        }
         if self.win(self.state.focused_window).is_some_and(|win| win.pending_close.is_some())
             && matches!(action, Action::FocusContent | Action::CommandBar | Action::FocusOmnibox) {
             return;

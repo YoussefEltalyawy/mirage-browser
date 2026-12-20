@@ -1,3 +1,4 @@
+import { spaceTarget } from "./TabDrop";
 import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { act, type Space } from "../ipc";
 import { currentSpace, moveSpaceToProfile, state } from "../store";
@@ -246,6 +247,8 @@ export function SpaceBar() {
           {(s, i) => (
             <button
               class="space-dot"
+              data-space-id={s.id}
+              data-drop={spaceTarget()?.space.id === s.id ? (spaceTarget()?.blocked ? "blocked" : "move") : undefined}
               classList={{ active: s.id === state.currentSpace, agent: !!s.agent, private: !!s.private, "other-window": state.otherWindowSpaces.includes(s.id) }}
               style={{ "--h": s.hue }}
               title={state.otherWindowSpaces.includes(s.id) ? "Open in another window" : (() => {

@@ -195,6 +195,7 @@ export interface Snapshot {
   tabs: Tab[];
   sidebarCollapsed: boolean;
   closed: Closed[];
+  tabUndo?: { token: number; cleared: number } | null;
   settings: Settings;
   profiles?: UserProfile[];
   splits?: Split[];
@@ -288,6 +289,9 @@ export type Action =
   | { type: "moveToSpace"; id: number; space: number }
   | { type: "reopenClosed" }
   | { type: "clearToday" }
+  | { type: "dropOnSpace"; id: number; space: number }
+  | { type: "splitAtEdge"; id: number; active: number; left: boolean }
+  | { type: "undoTabChange" | "dismissTabUndo"; token: number }
   | { type: "newSpace"; name?: string | null; profile?: string | null }
   | { type: "switchSpace"; id: number }
   | { type: "switchSpaceIndex"; index: number }
