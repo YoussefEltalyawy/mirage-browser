@@ -29,7 +29,9 @@ async function buildClient(root) {
   await writeFile(join(workspace, "app/Cargo.toml"), cargo.replace(original, previous));
   await writeFile(join(workspace, "Cargo.lock"), lock.replace(
     'name = "mirage"\n' + original, 'name = "mirage"\n' + previous));
-  const target = resolve("target/upgrade-client");
+  // app/build.rs embeds CARGO_MANIFEST_DIR at compile time. Never reuse a
+  // build script compiled against a previous, deleted client workspace.
+  const target = join(workspace, "target");
   execFileSync("cargo", ["build", "--locked", "-p", "mirage", "--target-dir", target], {
     cwd: workspace, stdio: "inherit",
   });
