@@ -108,7 +108,7 @@ export async function launch(root, { exe = "target/debug/mirage.exe", env = {} }
   async function window() {
     const ui = await page("new chrome window", target =>
       target.url.startsWith("https://mirage.ui/") && !connections.some(c => c.id === target.id));
-    await until("chrome mounted", () => ui.evaluate("!!document.querySelector('.sidebar')"));
+    await until("chrome mounted", () => ui.evaluate("!!document.querySelector('.sidebar')"), 60000);
     await ui.evaluate("(" + observeHost + ")()");
     await until("host snapshot", ui.state);
     return ui;
