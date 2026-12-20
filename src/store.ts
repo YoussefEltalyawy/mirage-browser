@@ -34,7 +34,7 @@ const [state, setState] = createStore<Snapshot>({
   tabs: [],
   sidebarCollapsed: false,
   closed: [],
-  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, uiFont: "", search: "google", searchSuggestions: true, savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false, externalLinkProfile: "current" },
+  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", commandPalette: "current", tint: 0.5, uiFont: "", search: "google", searchSuggestions: true, savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false, externalLinkProfile: "current" },
 });
 
 export { state };

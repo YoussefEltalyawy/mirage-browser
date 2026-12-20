@@ -106,6 +106,20 @@ async function browse(app, ui, root) {
   assert.equal((await ui.state()).tabs.length, 2);
   console.log("Passed native launcher shortcut, selection, focus, typing and dismissal");
 
+  for (const style of ["classic", "afterglow", "current"]) {
+    await ui.act("updateSettings", { patch: { commandPalette: style } });
+    await until(style + " preference", async () => (await ui.state()).settings.commandPalette === style);
+    input("-Keys", "ctrl+k");
+    await until(style + " palette", () => ui.evaluate(`document.activeElement.matches('.cmd[data-palette="${style}"] input')`));
+    assert.equal(await ui.evaluate("!!document.querySelector('.cmd-sunset')"), style === "afterglow");
+    assert.equal(await ui.evaluate("!!document.querySelector('.cmd-foot')"), style !== "classic");
+    input("-Keys", "up");
+    await until("wrap to final option", () => ui.evaluate("document.querySelector('.cmd-item:last-child').matches('.selected')"));
+    input("-Keys", "esc");
+    await until("palette closed", () => ui.evaluate("!document.querySelector('.cmd')"));
+  }
+  console.log("Passed switching command palette styles and wrapping selection");
+
   input("-Keys", "ctrl+l");
   await until("Ctrl+L to focus omnibox", () => ui.evaluate("!!document.activeElement.closest('.omnibox')"));
   const click = await ui.evaluate(`(() => {
@@ -167,6 +181,7 @@ async function session(root) {
   try {
     const ui = await app.window();
     const hidden = await open(ui, "/background");
+    await ui.act("updateSettings", { patch: { commandPalette: "afterglow" } });
     await ui.act("newSpace", { name: "Research" });
     await until("Research Space", async () => (await ui.state()).spaces.some(s => s.name === "Research"));
     const right = await open(ui, "/right");
@@ -194,6 +209,7 @@ async function session(root) {
     for (const before of [firstWindow, secondWindow]) {
       const after = snapshots.find(s => s.windowId === before.windowId);
       assert.equal(after.currentSpace, before.currentSpace);
+      assert.equal(after.settings.commandPalette, "afterglow");
       assert.deepEqual(after.spaces, before.spaces);
       assert.deepEqual(after.splits, before.splits);
       assert.deepEqual(after.otherWindowSpaces, before.otherWindowSpaces);

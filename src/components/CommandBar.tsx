@@ -5,7 +5,7 @@ import { realTabUrl, searchName } from "./Omnibox";
 import { clearSiteHost } from "../managerUtils";
 import { showToast } from "../toast";
 import { Button, Kbd } from "./ui";
-import { IconCamera, IconCopy, IconDownload, IconFilePdf, IconGear, IconGlobe, IconGrid, IconMask, IconPlus, IconSearch, IconSplit, IconStar, IconSun } from "./icons";
+import { IconCamera, IconCopy, IconDownload, IconFilePdf, IconGear, IconGlobe, IconGrid, IconMask, IconMirage, IconPlus, IconSearch, IconSplit, IconStar, IconSun } from "./icons";
 
 interface Item {
   key: string;
@@ -135,8 +135,24 @@ function suggestions(): Item[] {
   });
 }
 
+function PaletteSunset() {
+  return (
+    <svg class="cmd-sunset" viewBox="0 0 330 72" aria-hidden="true">
+      <path fill="none" stroke="currentColor" stroke-linecap="round" opacity=".7"
+        d="M81 21h.4m17-13h.4m22 17h.4m10-10h.4m19 7h.4m6-16h.4m37 8h.4m20 3h.4m8 11h.4m9-20h.4m24 14h.4m10-11h.4m35 5h.4" />
+      <circle cx="184" cy="47" r="20" fill="currentColor" />
+      <path fill="oklch(.57 .11 var(--hue))" d="M0 11Q35 20 52 34T100 44Q130 45 148 52Q168 59 199 51T247 37T330 13V72H0" />
+      <path fill="oklch(.44 .118 var(--hue))" d="M0 28Q34 24 60 38T120 55T170 56Q220 55 245 45T330 31V72H0" />
+      <path fill="oklch(.33 .10 var(--hue))" d="M0 47Q53 38 104 57Q133 68 164 61L184 58Q220 62 261 46T330 47V72H0" />
+      <path stroke="currentColor" opacity=".54" d="M146 65h37m5 0h15m-29 3h17m-28 0h5m15 3h11" />
+    </svg>
+  );
+}
+
 export default function CommandBar() {
   let input!: HTMLInputElement;
+  const palette = () => state.settings.commandPalette ?? "current";
+  const afterglow = () => palette() === "afterglow";
   const [query, setQuery] = createSignal("");
   const [sel, setSel] = createSignal(0);
   const [closing, setClosing] = createSignal(false);
@@ -209,18 +225,16 @@ export default function CommandBar() {
     const tabs = state.tabs.filter((t) => t.id !== currentSpace()?.active && inProfile(t));
     const closed = privateSpace || inAgent ? [] : state.closed.map((c, i) => ({ c, i })).filter(({ c }) => spaceOk(c.space));
     if (!q) {
-      const recent = [...tabs].sort((a, b) => b.lastActive - a.lastActive).slice(0, 6);
-      return [
-        ...suggestions(),
-        ...recent.map((t): Item => ({
-          key: `t${t.id}`, kind: "tab", title: t.title || host(t.url), subtitle: badge(t) ?? host(t.url),
-          icon: <TabIcon tab={t} />, run: run({ type: "activate", id: t.id }),
-        })),
-        ...closed.slice(0, 3).map(({ c, i }): Item => ({
-          key: `c${i}`, kind: "closed", title: c.title || host(c.url), subtitle: "Recently closed",
-          icon: <IconGlobe />, run: i === 0 ? run({ type: "reopenClosed" }) : run({ type: "newTab", url: c.url }),
-        })),
-      ];
+      const recent = tabs.sort((a, b) => b.lastActive - a.lastActive).slice(0, 6).map((t): Item => ({
+        key: `t${t.id}`, kind: "tab", title: t.title || host(t.url), subtitle: badge(t) ?? host(t.url),
+        icon: <TabIcon tab={t} />, run: run({ type: "activate", id: t.id }),
+      }));
+      const actions = suggestions();
+      const reopen = closed.slice(0, 3).map(({ c, i }): Item => ({
+        key: `c${i}`, kind: "closed", title: c.title || host(c.url), subtitle: "Recently closed",
+        icon: <IconGlobe />, run: i === 0 ? run({ type: "reopenClosed" }) : run({ type: "newTab", url: c.url }),
+      }));
+      return palette() === "current" ? [...actions, ...recent, ...reopen] : [...recent, ...actions, ...reopen];
     }
     const open: Item = {
       key: "open", kind: "open",
@@ -287,6 +301,15 @@ export default function CommandBar() {
   };
   const choose = (i: number) => { if (!closing() && !reset()) items()[i]?.run(); };
   const selected = () => items()[sel()];
+  const group = (i: number) => {
+    if (palette() === "current" || query().trim()) return;
+    if (palette() === "classic" && i === 0) return;
+    const kind = items()[i]?.kind;
+    if (kind === items()[i - 1]?.kind) return;
+    if (kind === "tab") return "Recent tabs";
+    if (kind === "command") return "Quick actions";
+    if (kind === "closed") return "Recently closed";
+  };
   const verb = () => {
     switch (selected()?.kind) {
       case "open": return looksLikeUrl(query().trim()) ? "Open" : "Search";
@@ -333,7 +356,8 @@ export default function CommandBar() {
   return (
     <Show when={commandOpen()}>
       <div class="cmd-backdrop" classList={{ closing: closing(), empty: !activeTab() }} onPointerDown={(e) => e.target === e.currentTarget && close()}>
-        <div class="cmd" role="dialog" aria-modal="true" aria-label="Command bar" onKeyDown={onKey}
+        <div class="cmd" data-palette={reset() ? undefined : palette()} classList={{ "cmd-sheet": !reset() && palette() !== "current" }}
+          role="dialog" aria-modal="true" aria-label="Command bar" onKeyDown={onKey}
           onPointerDown={(e) => e.target === e.currentTarget && close()}>
           <Show when={reset()} keyed>
             {(request) => (
@@ -356,7 +380,10 @@ export default function CommandBar() {
           </Show>
           <Show when={!reset()}>
           <div class="cmd-input">
-            <IconSearch />
+            <Show when={afterglow()} fallback={<IconSearch />}>
+              <IconMirage />
+              <Show when={!query()}><PaletteSunset /></Show>
+            </Show>
             <input
               ref={input}
               value={query()}
@@ -381,25 +408,38 @@ export default function CommandBar() {
             <div class="cmd-list" id="cmd-results" role="listbox" aria-label="Results">
               <For each={items()}>
                 {(it, i) => (
-                  <div
-                    class="cmd-item"
-                    id={`cmd-${i()}`}
-                    data-kind={it.kind}
-                    classList={{ selected: sel() === i() }}
-                    role="option"
-                    aria-selected={sel() === i()}
-                    onPointerMove={(e) => { if (e.movementX || e.movementY) setSel(i()); }}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => choose(i())}
-                  >
-                    <span class="cmd-icon">{it.icon}</span>
-                    <span class="cmd-title">{it.title}</span>
-                    <Show when={it.subtitle}><span class="cmd-sub">{it.subtitle}</span></Show>
-                    <span class="cmd-kind">{it.kind === "open" ? it.subtitle : { tab: "Tab", history: "History", closed: "Closed", command: "Action" }[it.kind]}</span>
-                  </div>
+                  <>
+                    <Show when={group(i())}>{(name) => <div class="cmd-group" aria-hidden="true">{name()}</div>}</Show>
+                    <div
+                      class="cmd-item"
+                      id={`cmd-${i()}`}
+                      data-kind={it.kind}
+                      classList={{ selected: sel() === i() }}
+                      role="option"
+                      aria-selected={sel() === i()}
+                      onPointerMove={(e) => { if (e.movementX || e.movementY) setSel(i()); }}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => choose(i())}
+                    >
+                      <span class="cmd-icon">{it.icon}</span>
+                      <span class="cmd-title">{it.title}</span>
+                      <Show when={it.subtitle}>
+                        <Show when={afterglow() && it.kind === "command" && it.subtitle?.startsWith("Ctrl+")}
+                          fallback={<span class="cmd-sub">{it.subtitle}</span>}>
+                          <span class="cmd-keys"><For each={it.subtitle?.split("+")}>{key => <Kbd>{key}</Kbd>}</For></span>
+                        </Show>
+                      </Show>
+                      <Show when={palette() !== "current" && sel() === i()} fallback={
+                        <span class="cmd-kind">{it.kind === "open" ? it.subtitle : { tab: "Tab", history: "History", closed: "Closed", command: "Action" }[it.kind]}</span>
+                      }>
+                        <span class="cmd-enter"><span>{verb()}</span><Kbd>↵</Kbd></span>
+                      </Show>
+                    </div>
+                  </>
                 )}
               </For>
             </div>
+          <Show when={palette() !== "classic"}>
           <footer class="cmd-foot">
             <Show when={historyAvailable()}>
               <button title="Bookmarks" onClick={run({ type: "openInternal", url: "mirage://bookmarks" })}><IconStar /><span>Bookmarks</span></button>
@@ -412,10 +452,15 @@ export default function CommandBar() {
               <button title="Downloads (Ctrl+J)" onClick={run({ type: "downloadsPage" })}><IconDownload /><span>Downloads</span></button>
             </Show>
             <button title="Settings (Ctrl+,)" onClick={() => { setCommandOpen(false); openSettings(); }}><IconGear /><span>Settings</span></button>
-            <button class="cmd-go" onClick={() => choose(sel())}>
-              <Show when={verb()} keyed>{(action) => <b>{action}</b>}</Show> <Kbd>↵</Kbd>
-            </button>
+            <Show when={afterglow()} fallback={
+              <button class="cmd-go" onClick={() => choose(sel())}>
+                <Show when={verb()} keyed>{(action) => <b>{action}</b>}</Show> <Kbd>↵</Kbd>
+              </button>
+            }>
+              <span class="cmd-space">{currentSpace()?.name}</span>
+            </Show>
           </footer>
+          </Show>
           </div>
           </Show>
         </div>

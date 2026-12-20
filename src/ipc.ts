@@ -87,6 +87,7 @@ export interface Settings {
   material: "solid" | "mica" | "acrylic";
   navInPage: boolean;
   navStyle: "framed" | "adaptive";
+  commandPalette: "current" | "classic" | "afterglow";
   tint: number;
   uiFont: string;
   search: "google" | "bing" | "duckduckgo" | "brave";
@@ -471,7 +472,7 @@ const tabs = demo
 const mockState: Snapshot = {
   spaces: [{ id: 1, name: "Personal", hue: 262, active: tabs[4]?.id ?? null }, ...(demo ? [{ id: 2, name: "Work", hue: 200, active: null }] : [])],
   currentSpace: 1, windowId: 1, focused: true, otherWindowSpaces: [], tabs, sidebarCollapsed: false, closed: [],
-  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, uiFont: "", search: "google", searchSuggestions: true, savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false, externalLinkProfile: "current" },
+  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", commandPalette: "current", tint: 0.5, uiFont: "", search: "google", searchSuggestions: true, savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false, externalLinkProfile: "current" },
 };
 
 function mock(msg: { kind: string; [k: string]: unknown }) {

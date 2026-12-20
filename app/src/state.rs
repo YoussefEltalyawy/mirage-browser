@@ -295,6 +295,16 @@ pub struct State {
     undo_generation: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum CommandPalette {
+    Classic,
+    Afterglow,
+    #[default]
+    #[serde(other)]
+    Current,
+}
+
 /// User preferences (persisted with the session).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -307,6 +317,7 @@ pub struct Settings {
     pub nav_in_page: bool,
     /// Top bar look when `nav_in_page` is true: "framed" | "adaptive" (flush, matches site colour).
     pub nav_style: String,
+    pub command_palette: CommandPalette,
     /// Strength of the space colour tint, 0..1.
     pub tint: f64,
     /// Browser chrome font family (empty = Mirage's default Segoe UI stack).
@@ -366,6 +377,7 @@ impl Default for Settings {
             material: "mica".into(),
             nav_in_page: false,
             nav_style: "framed".into(),
+            command_palette: CommandPalette::Current,
             tint: 0.5,
             ui_font: String::new(),
             search: "google".into(),
@@ -3620,11 +3632,28 @@ mod tests {
     }
 
     #[test]
+    fn command_palette_defaults_and_survives_session_restore() {
+        let mut s = with(1);
+        for (name, expected) in [
+            ("classic", CommandPalette::Classic),
+            ("afterglow", CommandPalette::Afterglow),
+            ("current", CommandPalette::Current),
+            ("unknown", CommandPalette::Current),
+        ] {
+            s.reduce(Action::UpdateSettings { patch: serde_json::json!({"commandPalette": name}) });
+            let saved = serde_json::to_string(&s).unwrap();
+            s = serde_json::from_str::<State>(&saved).unwrap().restored();
+            assert_eq!(s.settings.command_palette, expected);
+        }
+    }
+
+    #[test]
     fn settings_json_without_reduce_motion_deserializes() {
         // Old settings payloads predate the field; serde default must fill it in.
         let json = r#"{"theme":"dark","material":"mica","nav_in_page":false,"nav_style":"framed","tint":0.5,"search":"google"}"#;
         let s: Settings = serde_json::from_str(json).expect("old settings json parses");
         assert!(!s.reduce_motion);
+        assert_eq!(s.command_palette, CommandPalette::Current);
         assert_eq!(s.theme, "dark");
         assert!(s.download_open_panel, "default_true fields still default");
     }
