@@ -4,6 +4,7 @@ import {
   activeTab,
   autofill,
   commandOpen,
+  currentProfileKey,
   openSettings,
   pwPrompt,
   setAutofill,
@@ -11,6 +12,7 @@ import {
   siteLogins,
   state,
   vault,
+  windowActive,
 } from "../store";
 import { showToast } from "../toast";
 import {
@@ -24,42 +26,33 @@ import {
   IconReload,
   IconSparkle,
   IconTrash,
+  IconUser,
 } from "./icons";
 import { openMenuAt, type MenuItem } from "./Menu";
-import { Button, Group, IconButton, Row, SearchField, Slider, Switch, TextInput, useInlineConfirm } from "./ui";
+import { Button, Group, IconButton, Row, Slider, Switch, useInlineConfirm } from "./ui";
+import { ManagerSearch } from "./ManagerSearch";
+import { matchesQuery, webSite } from "../managerUtils";
 
-const [revealedMap, setRevealedMap] = createSignal<Record<number, string>>({});
-const [generatedPw, setGeneratedPw] = createSignal("");
-let editRevealCb: ((pw: string) => void) | null = null;
+let nextReveal = 0;
+
+async function copyValue(value: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(value);
+    showToast(label + " copied");
+  } catch {
+    showToast("Couldn't copy " + label.toLowerCase());
+  }
+}
 
 /** Global listeners for password reveal/copy/import/export events (mounted once in App). */
 export function usePasswordEvents() {
   onCleanup(
     on("pwRevealed", (m) => {
       if (m.purpose === "copy") {
-        navigator.clipboard.writeText(m.password).then(
-          () => showToast("Password copied to clipboard"),
-          () => showToast("Couldn't copy password"),
-        );
-        return;
+        void copyValue(m.password, "Password");
       }
-      if (m.purpose === "edit") {
-        editRevealCb?.(m.password);
-        editRevealCb = null;
-        return;
-      }
-      setRevealedMap((prev) => ({ ...prev, [m.id]: m.password }));
-      setTimeout(() => {
-        setRevealedMap((prev) => {
-          if (!(m.id in prev)) return prev;
-          const next = { ...prev };
-          delete next[m.id];
-          return next;
-        });
-      }, 25000);
     }),
   );
-  onCleanup(on("pwGenerated", (m) => setGeneratedPw(m.password)));
   onCleanup(
     on("pwImported", (m) =>
       showToast(m.count > 0 ? `Imported ${m.count} password${m.count === 1 ? "" : "s"}` : "No passwords found in CSV"),
@@ -91,18 +84,25 @@ export function usePasswordEvents() {
 
 /** Floating Autofill Popover anchored directly beneath the focused login input in the page. */
 export function AutofillPopover() {
+  const [viewport, setViewport] = createSignal({ width: window.innerWidth, height: window.innerHeight });
+  const resize = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
+  window.addEventListener("resize", resize);
+  onCleanup(() => window.removeEventListener("resize", resize));
   const pos = createMemo(() => {
     const a = autofill();
     if (!a || (a.tab != null && activeTab()?.id !== a.tab) || settingsOpen() || commandOpen()) return null;
-    const w = a.width ?? 240;
+    const { width, height } = viewport();
+    const w = Math.min(width - 24, Math.max(240, a.width ?? 240));
     const itemCount = (a.items?.length ?? 0) + (a.suggest ? 1 : 0);
-    const estH = itemCount * 42 + 38;
-    const left = Math.max(10, Math.min(a.x ?? 100, window.innerWidth - w - 12));
-    let top = a.y ?? 120;
-    if (top + estH > window.innerHeight - 12 && a.inputTop != null) {
-      top = Math.max(44, a.inputTop - estH - 6);
-    }
-    return { left, top, width: w, items: a.items ?? [], suggest: !!a.suggest };
+    const estH = Math.min(itemCount * 48 + 44, 330);
+    const left = Math.max(10, Math.min(a.x ?? 100, width - w - 12));
+    const below = a.y ?? 120;
+    const above = (a.inputTop ?? 44) - 6;
+    const flip = below + estH > height - 12 && above - 44 > height - 12 - below;
+    const available = flip ? above - 44 : height - 12 - below;
+    const maxHeight = Math.max(80, Math.min(330, available));
+    const top = Math.max(44, Math.min(height - 12 - maxHeight, flip ? above - Math.min(estH, maxHeight) : below));
+    return { left, top, maxHeight, width: w, items: a.items ?? [], suggest: !!a.suggest };
   });
 
   return (
@@ -110,7 +110,16 @@ export function AutofillPopover() {
       <div
         class="autofill-pop"
         data-overlay
-        style={{ left: `${pos()!.left}px`, top: `${pos()!.top}px`, width: `${pos()!.width}px` }}
+        role="group"
+        aria-label="Autofill options"
+        onKeyDown={(e) => {
+          if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+          e.preventDefault();
+          const buttons = [...e.currentTarget.querySelectorAll("button")];
+          const index = buttons.indexOf(e.target as HTMLButtonElement);
+          buttons[(index + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+        }}
+        style={{ "max-height": pos()!.maxHeight + "px", left: `${pos()!.left}px`, top: `${pos()!.top}px`, width: `${pos()!.width}px` }}
       >
         <For each={pos()?.items ?? []}>
           {(item) => (
@@ -145,7 +154,7 @@ export function AutofillPopover() {
             <span class="af-badge accent"><IconSparkle /></span>
             <span class="af-meta">
               <strong>Suggest strong password</strong>
-              <span>Generate & save to Mirage vault</span>
+              <span>Fill and review before saving</span>
             </span>
           </button>
         </Show>
@@ -177,15 +186,18 @@ export function PasswordPrompt() {
 
   createEffect(() => {
     const p = pwPrompt();
-    if (p) {
-      setUsername(p.username ?? "");
-      setPassword(p.password ?? "");
-      setShowPw(false);
-    }
+    setUsername(p?.username ?? "");
+    setPassword(p?.password ?? "");
+    setShowPw(false);
+  });
+
+  createEffect(() => {
+    if (!windowActive() || commandOpen()) setShowPw(false);
   });
 
   const save = (e?: Event) => {
     e?.preventDefault();
+    if (!password()) return;
     const isUpdate = !!pwPrompt()?.update;
     passwordOp("promptSave", { username: username().trim(), password: password() });
     showToast(isUpdate ? "Password updated" : "Password saved");
@@ -195,12 +207,17 @@ export function PasswordPrompt() {
   return (
     <Show when={pwPrompt() && !commandOpen() ? pwPrompt() : null}>
       {(p) => (
-        <form class="pw-prompt" data-overlay onSubmit={save}>
+        <form class="pw-prompt" aria-label="Save login" data-overlay onSubmit={save} onKeyDown={(e) => {
+          if (e.key !== "Escape") return;
+          e.stopPropagation();
+          passwordOp("promptDismiss");
+          act({ type: "focusContent" });
+        }}>
           <div class="pw-prompt-head">
             <span class="pw-prompt-icon"><IconKey /></span>
             <div class="pw-prompt-titles">
               <strong>{p().update ? "Update password?" : "Save password?"}</strong>
-              <span>{p().host}</span>
+              <span>{p().origin || p().host}</span>
             </div>
             <button
               type="button"
@@ -262,7 +279,7 @@ export function PasswordPrompt() {
               Never
             </button>
             <div class="pw-spacer" />
-            <button type="submit" class="btn primary">
+            <button type="submit" class="btn primary" disabled={!password()}>
               {p().update ? "Update" : "Save"}
             </button>
           </div>
@@ -332,217 +349,295 @@ export function PasswordsSettings() {
   const [username, setUsername] = createSignal("");
   const [password, setPassword] = createSignal("");
   const [showFormPw, setShowFormPw] = createSignal(false);
-  const delCf = useInlineConfirm();
-
+  const delCf = useInlineConfirm(15000);
+  const [exporting, setExporting] = createSignal(false);
   const [genLen, setGenLen] = createSignal(20);
   const [genSymbols, setGenSymbols] = createSignal(true);
+  const [generatedPw, setGeneratedPw] = createSignal("");
+  const [generating, setGenerating] = createSignal(false);
+  const [revealed, setRevealed] = createSignal<{ id: number; password: string } | null>(null);
+  let request: { id: number; purpose: string } | undefined;
+  let revealTimer: ReturnType<typeof setTimeout>;
+  let generateForEditor = false;
+  let generateTimer: ReturnType<typeof setTimeout>;
+  const [saving, setSaving] = createSignal(false);
+  let saveTimer: ReturnType<typeof setTimeout>;
+  let search!: HTMLInputElement;
+  let editor!: HTMLFormElement;
 
-  const regenerate = (len = genLen(), sym = genSymbols()) => {
-    passwordOp("generate", { length: len, symbols: sym });
+  const hide = () => {
+    request = undefined;
+    clearTimeout(revealTimer);
+    setRevealed(null);
+    setShowFormPw(false);
   };
-  if (!generatedPw()) regenerate(20, true);
+  const clearGenerated = () => {
+    clearTimeout(generateTimer);
+    generateForEditor = false;
+    setGenerating(false);
+    setGeneratedPw("");
+  };
+  const cancelForm = () => {
+    clearTimeout(saveTimer);
+    setSaving(false);
+    if (generateForEditor) clearGenerated();
+    setAdding(false);
+    setEditingId(null);
+    setPassword("");
+    setSite("");
+    setUsername("");
+    hide();
+  };
 
-  const filtered = createMemo<SavedCredential[]>(() => {
-    const q = query().trim().toLowerCase();
-    const all = [...vault().items].sort((a, b) => a.host.localeCompare(b.host) || a.username.localeCompare(b.username));
-    if (!q) return all;
-    return all.filter((c) => c.host.toLowerCase().includes(q) || c.username.toLowerCase().includes(q) || c.origin.toLowerCase().includes(q));
+  // The host echoes purpose. Only this instance may consume its latest request.
+  const toggleRevealRow = (id: number) => {
+    const wasVisible = revealed()?.id === id || request?.id === id;
+    hide();
+    if (wasVisible) return;
+    request = { id, purpose: "view-" + ++nextReveal };
+    passwordOp("reveal", request);
+    revealTimer = setTimeout(hide, 25000);
+  };
+  onCleanup(on("pwRevealed", (m) => {
+    if (request?.purpose !== m.purpose || request.id !== m.id) return;
+    request = undefined;
+    setRevealed({ id: m.id, password: m.password });
+  }));
+  const generate = (forEditor = false) => {
+    clearGenerated();
+    generateForEditor = forEditor;
+    setGenerating(true);
+    generateTimer = setTimeout(() => {
+      clearGenerated();
+      showToast("Couldn't generate a password. Try again.");
+    }, 5000);
+    passwordOp("generate", { length: genLen(), symbols: genSymbols() });
+  };
+  onCleanup(on("pwGenerated", (m) => {
+    if (!generating()) return;
+    if (generateForEditor) {
+      setShowFormPw(false);
+      setPassword(m.password);
+      clearGenerated();
+      return;
+    }
+    clearGenerated();
+    setGeneratedPw(m.password);
+    generateTimer = setTimeout(clearGenerated, 60000);
+  }));
+  onCleanup(() => {
+    clearTimeout(saveTimer);
+    clearTimeout(revealTimer);
+    clearTimeout(generateTimer);
+  });
+  createEffect(() => {
+    currentProfileKey();
+    cancelForm();
+    clearGenerated();
+    setExporting(false);
+    delCf.cancel();
+    setQuery("");
+  });
+  createEffect(() => {
+    activeTab()?.id;
+    if (!windowActive() || commandOpen()) setExporting(false);
+    hide();
+    clearGenerated();
+  });
+  createEffect(() => {
+    vault().items;
+    hide();
   });
 
-  const startAdd = () => {
-    setEditingId(null);
-    const curUrl = activeTab()?.url ?? "";
-    setSite(curUrl.startsWith("http") ? curUrl : "");
-    setUsername("");
+  const filtered = createMemo(() => vault().items
+    .filter((c) => matchesQuery(query(), c.origin, c.username))
+    .sort((a, b) => a.host.localeCompare(b.host) || a.username.localeCompare(b.username)));
+  const startForm = (login?: SavedCredential) => {
+    hide();
+    delCf.cancel();
+    setExporting(false);
+    setSite(login?.origin ?? "");
+    setUsername(login?.username ?? "");
     setPassword("");
-    setShowFormPw(false);
-    setAdding(true);
+    setEditingId(login?.id ?? null);
+    setAdding(!login);
+    requestAnimationFrame(() => editor?.querySelector("input")?.focus());
   };
-
-  const startEdit = (c: SavedCredential) => {
-    setAdding(false);
-    setEditingId(c.id);
-    setSite(c.origin);
-    setUsername(c.username);
-    setPassword("");
-    setShowFormPw(false);
-    editRevealCb = (pw) => setPassword(pw);
-    passwordOp("reveal", { id: c.id, purpose: "edit" });
-  };
-
-  const cancelForm = () => {
-    setAdding(false);
-    setEditingId(null);
-    editRevealCb = null;
-  };
-
-  const submitForm = () => {
-    if (!site().trim() || !password()) return;
-    const editId = editingId();
-    if (editId != null) {
-      passwordOp("update", { id: editId, site: site().trim(), username: username().trim(), password: password() });
-      showToast("Password updated");
-    } else {
-      passwordOp("add", { site: site().trim(), username: username().trim(), password: password() });
-      showToast("Password saved to vault");
+  const website = createMemo(() => webSite(site()));
+  const error = createMemo(() => {
+    if (!site().trim()) return "";
+    const parsed = website();
+    if (!parsed) return "Enter a domain or an HTTP or HTTPS address.";
+    const host = parsed.hostname.replace(/^www\./, "");
+    if (vault().items.some((c) => c.id !== editingId() && c.host === host &&
+      c.username.toLowerCase() === username().trim().toLowerCase())) {
+      return "This login already exists. Edit it in Saved logins.";
     }
+    return "";
+  });
+  const canSave = () => !saving() && !generating() && !!website() && !error() && (!!password() || editingId() != null);
+  const submitForm = (e: Event) => {
+    e.preventDefault();
+    if (!canSave()) return;
+    const id = editingId();
+    // Native update preserves the existing password when this field is absent.
+    const fields = {
+      site: website()!.origin,
+      username: username().trim(),
+      ...(password() && { password: password() }),
+    };
+    setSaving(true);
+    saveTimer = setTimeout(() => {
+      setSaving(false);
+      showToast("Couldn't confirm the login was saved. Try again.");
+    }, 5000);
+    if (id != null) passwordOp("update", { id, ...fields });
+    else passwordOp("add", fields);
+  };
+  onCleanup(on("passwords", (m) => {
+    if (!saving() || (m.profile != null && m.profile !== (currentProfileKey() ?? ""))) return;
+    const id = editingId();
+    if (!m.vault.items.some((item) => (id == null || item.id === id)
+      && item.origin === website()?.origin && item.username === username().trim())) return;
     cancelForm();
-  };
-
-  const toggleRevealRow = (id: number) => {
-    if (revealedMap()[id] != null) {
-      setRevealedMap((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-    } else {
-      passwordOp("reveal", { id, purpose: "view" });
-    }
-  };
-
-  const overflowMenu = (e: MouseEvent) => {
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    openMenuAt(r.right - 200, r.bottom + 6, [
-      { label: "Import CSV…", onSelect: () => passwordOp("importCsv") },
-      { label: "Export CSV…", disabled: vault().items.length === 0, onSelect: () => passwordOp("exportCsv") },
-    ]);
-  };
-
-  const strength = () => (genLen() >= 20 && genSymbols() ? "Very strong" : genLen() >= 14 ? "Strong" : "Weak");
+    setQuery("");
+    search.focus();
+    showToast(id == null ? "Password saved" : "Login updated");
+  }));
 
   return (
     <>
       <Group>
-        <Row label="Offer to save passwords" desc="Prompt to save or update credentials when you sign in to websites.">
-          <Switch
-            checked={state.settings.savePasswords}
-            onChange={(v) => act({ type: "updateSettings", patch: { savePasswords: v } })}
-            label="Offer to save passwords"
-          />
+        <Row label="Offer to save passwords" desc="Prompt to save or update credentials when you sign in.">
+          <Switch checked={state.settings.savePasswords} label="Offer to save passwords"
+            onChange={(v) => act({ type: "updateSettings", patch: { savePasswords: v } })} />
         </Row>
       </Group>
 
       <Show when={adding() || editingId() != null}>
-        <Group
-          title={editingId() != null ? "Edit login" : "New login"}
-          note={
-            <span style={{ display: "inline-flex", gap: "6px", "margin-top": "6px" }}>
-              <Button variant="ghost" onClick={cancelForm}>Cancel</Button>
-              <Button variant="primary" disabled={!site().trim() || !password()} onClick={submitForm}>
-                {editingId() != null ? "Save changes" : "Save password"}
-              </Button>
-            </span>
-          }
-        >
-          <Row label="Website">
-            <TextInput value={site()} onInput={setSite} placeholder="https://github.com" />
-          </Row>
-          <Row label="Username or email">
-            <TextInput value={username()} onInput={setUsername} placeholder="alice@example.com" />
-          </Row>
-          <Row label="Password">
-            <TextInput value={password()} onInput={setPassword} type={showFormPw() ? "text" : "password"} placeholder="Password" />
-            <IconButton title={showFormPw() ? "Hide password" : "Show password"} onClick={() => setShowFormPw(!showFormPw())}>
-              <Show when={showFormPw()} fallback={<IconEye />}><IconEyeOff /></Show>
-            </IconButton>
-            <Button
-              variant="ghost"
-              onClick={() => {
-                const g = generatedPw();
-                if (g) {
-                  setPassword(g);
-                  setShowFormPw(true);
-                }
-                regenerate();
-              }}
-            >
-              Generate
-            </Button>
-          </Row>
-        </Group>
+        <form class="pw-editor" ref={editor} onSubmit={submitForm} autocomplete="off"
+          onKeyDown={(e) => {
+            if (e.key !== "Escape") return;
+            e.stopPropagation();
+            cancelForm();
+            search.focus();
+          }}>
+          <fieldset disabled={saving()}>
+            <Group title={adding() ? "New login" : "Edit login"}>
+              <Row label="Website" desc={website()?.origin}>
+                <input class="m-input" aria-label="Website" value={site()} placeholder="example.com"
+                  spellcheck={false} onInput={(e) => setSite(e.currentTarget.value)} />
+              </Row>
+              <Row label="Username or email">
+                <input class="m-input" aria-label="Username or email" value={username()} spellcheck={false}
+                  onInput={(e) => setUsername(e.currentTarget.value)} />
+              </Row>
+              <Row label={adding() ? "Password" : "New password"} desc={adding() ? undefined : "Leave blank to keep the current password."}>
+                <input class="m-input" aria-label="Password" type={showFormPw() ? "text" : "password"}
+                  autocomplete="new-password" value={password()} spellcheck={false}
+                  onInput={(e) => { if (generateForEditor) clearGenerated(); setPassword(e.currentTarget.value); }} />
+                <IconButton disabled={!password()} title={showFormPw() ? "Hide password" : "Show password"} onClick={() => setShowFormPw(!showFormPw())}>
+                  <Show when={showFormPw()} fallback={<IconEye />}><IconEyeOff /></Show>
+                </IconButton>
+                <Button disabled={generating()} onClick={() => generate(true)}>Generate</Button>
+              </Row>
+            </Group>
+            <Show when={error()}><p class="mgr-error" role="alert">{error()}</p></Show>
+            <div class="mgr-tools">
+              <Button variant="ghost" onClick={() => { cancelForm(); search.focus(); }}>Cancel</Button>
+              <Button variant="primary" type="submit" disabled={!canSave()}>{saving() ? "Saving…" : adding() ? "Save password" : "Save changes"}</Button>
+            </div>
+          </fieldset>
+        </form>
       </Show>
 
-      <Group
-        title="Saved logins"
-        actions={
-          <>
-            <SearchField value={query()} onInput={setQuery} placeholder="Search" width={200} />
-            <Button icon={<IconPlus />} onClick={startAdd}>Add</Button>
-            <IconButton title="More" onClick={overflowMenu}>
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="4" cy="8" r="1.2" /><circle cx="8" cy="8" r="1.2" /><circle cx="12" cy="8" r="1.2" /></svg>
-            </IconButton>
-          </>
-        }
-      >
-        <Show
-          when={filtered().length > 0}
-          fallback={
-            <Row
-              label={vault().items.length === 0 ? "No saved passwords yet" : "No matching logins"}
-              desc={vault().items.length === 0 ? "Sign in to any website, or click Add." : undefined}
-            />
-          }
-        >
-          <For each={filtered()}>
-            {(c) => {
-              const shown = () => revealedMap()[c.id];
-              const key = `del-${c.id}`;
-              return (
-                <Row
-                  label={c.host}
-                  desc={
-                    delCf.armedKey() === key ? (
-                      <span class="m-confirm-text">Delete the login for {c.host}?</span>
-                    ) : (
-                      c.username || undefined
-                    )
-                  }
-                  icon={<span class="m-monogram">{(c.host[0] || "?").toUpperCase()}</span>}
-                >
-                  <Show
-                    when={delCf.armedKey() !== key}
-                    fallback={
-                      <>
-                        <Button variant="ghost" onClick={() => delCf.cancel()}>Cancel</Button>
-                        <Button
-                          variant="danger"
-                          onClick={() => {
-                            delCf.cancel();
-                            passwordOp("remove", { id: c.id });
-                            showToast(`Removed login for ${c.host}`);
-                          }}
-                        >
-                          Delete
-                        </Button>
-                      </>
-                    }
-                  >
-                    <code class="m-mono-val">{shown() ?? "••••••••••"}</code>
-                    <span class="m-row-actions">
-                      <IconButton title={shown() != null ? "Hide password" : "Show password"} onClick={() => toggleRevealRow(c.id)}>
-                        <Show when={shown() != null} fallback={<IconEye />}><IconEyeOff /></Show>
-                      </IconButton>
-                      <IconButton title="Copy password" onClick={() => passwordOp("reveal", { id: c.id, purpose: "copy" })}>
-                        <IconCopy />
-                      </IconButton>
-                      <IconButton title="Edit login" onClick={() => startEdit(c)}>
-                        <IconEdit />
-                      </IconButton>
-                      <IconButton title="Delete password" onClick={() => delCf.arm(key, () => {})}>
-                        <IconTrash />
-                      </IconButton>
-                    </span>
-                  </Show>
-                </Row>
-              );
-            }}
-          </For>
+      <Group title="Saved logins" actions={
+        <>
+          <ManagerSearch value={query()} onInput={(v) => { hide(); delCf.cancel(); setQuery(v); }}
+            placeholder="Site or username" ref={(el) => (search = el)} />
+          <Button icon={<IconPlus />} disabled={adding() || editingId() != null} onClick={() => startForm()}>Add</Button>
+          <Button variant="ghost" onClick={() => passwordOp("importCsv")}>Import CSV…</Button>
+          <Button variant="ghost" disabled={!vault().items.length} onClick={() => setExporting(true)}>Export CSV…</Button>
+        </>
+      }>
+        <Show when={exporting()}>
+          <Row label="Export all passwords?" desc="Anyone who can open the CSV can read your passwords.">
+            <Button variant="ghost" onClick={() => setExporting(false)}>Cancel</Button>
+            <Button variant="danger" onClick={() => { setExporting(false); passwordOp("exportCsv"); }}>Export CSV…</Button>
+          </Row>
         </Show>
+        <For each={filtered()} fallback={
+          <Row label={vault().items.length ? "No matching logins" : "No saved passwords yet"}
+            desc={vault().items.length ? undefined : "Add a login or import passwords from a CSV."}>
+            <Show when={query()}>
+              <Button onClick={() => { setQuery(""); search.focus(); }}>Clear search</Button>
+            </Show>
+          </Row>
+        }>
+          {(c) => {
+            const shown = () => revealed()?.id === c.id;
+            const key = "del-" + c.id;
+            return (
+              <Row label={c.host} desc={c.username || "No username"}
+                icon={<span class="m-monogram">{(c.host[0] || "?").toUpperCase()}</span>}>
+                <Show when={delCf.armedKey() !== key} fallback={
+                  <>
+                    <span class="m-confirm-text" role="alert">Delete login?</span>
+                    <Button variant="ghost" onClick={delCf.cancel}>Cancel</Button>
+                    <Button variant="danger" onClick={() => {
+                      delCf.cancel();
+                      passwordOp("remove", { id: c.id });
+                      search.focus();
+                    }}>Delete</Button>
+                  </>
+                }>
+                  <Show when={shown()}><code class="m-mono-val pw-secret">{revealed()?.password}</code></Show>
+                  <span class="pw-actions" role="group" aria-label={c.host + " " + c.username}>
+                    <Show when={c.username}>
+                      <IconButton title="Copy username" onClick={() => void copyValue(c.username, "Username")}><IconUser /></IconButton>
+                    </Show>
+                    <IconButton title={shown() ? "Hide password" : "Show password"} onClick={() => toggleRevealRow(c.id)}>
+                      <Show when={shown()} fallback={<IconEye />}><IconEyeOff /></Show>
+                    </IconButton>
+                    <IconButton title="Copy password" onClick={() => passwordOp("reveal", { id: c.id, purpose: "copy" })}><IconCopy /></IconButton>
+                    <IconButton title="Edit login" disabled={adding() || editingId() != null} onClick={() => startForm(c)}><IconEdit /></IconButton>
+                    <IconButton title="Delete login" disabled={editingId() === c.id} onClick={() => { hide(); delCf.arm(key, () => {}); }}><IconTrash /></IconButton>
+                  </span>
+                </Show>
+              </Row>
+            );
+          }}
+        </For>
       </Group>
 
+      <Group title="Password generator" note="Generated on this device. The preview clears after one minute.">
+        <Row label="Length">
+          <span class="m-mono-val">{genLen()}</span>
+          <Slider min={10} max={40} value={genLen()} ariaLabel="Password length"
+            onInput={(n) => { clearGenerated(); setGenLen(n); }} />
+        </Row>
+        <Row label="Symbols" desc="Include !@#$ and other symbols.">
+          <Switch checked={genSymbols()} onChange={(v) => { clearGenerated(); setGenSymbols(v); }} label="Symbols" />
+        </Row>
+        <Row label={generatedPw() ? <code class="m-mono-val pw-secret">{generatedPw()}</code> : "Random password"}>
+          <Show when={generatedPw()}>
+            <Show when={adding() || editingId() != null}>
+              <Button disabled={saving()} onClick={() => {
+                setShowFormPw(false);
+                setPassword(generatedPw());
+                clearGenerated();
+                editor.querySelector<HTMLInputElement>('[aria-label="Password"]')?.focus();
+              }}>Use password</Button>
+            </Show>
+            <IconButton title="Copy generated password" onClick={() => void copyValue(generatedPw(), "Password")}><IconCopy /></IconButton>
+          </Show>
+          <Button icon={<IconReload />} disabled={generating()} onClick={() => generate()}>
+            {generating() ? "Generating…" : generatedPw() ? "Regenerate" : "Generate"}
+          </Button>
+        </Row>
+      </Group>
       <Show when={vault().neverSave.length > 0}>
-        <Group title="Never saved" note="Mirage won't offer to save passwords on these websites.">
+        <Group title="Never saved" note="Remove a website to allow save prompts again.">
           <For each={vault().neverSave}>
             {(host) => (
               <Row label={host}>
@@ -552,43 +647,6 @@ export function PasswordsSettings() {
           </For>
         </Group>
       </Show>
-
-      <Group title="Password generator" note="Cryptographically random, via Windows CNG (BCryptGenRandom).">
-        <Row label="Generated password" desc={strength()}>
-          <code class="m-mono-val" style={{ "font-size": "13px", color: "var(--m-text)", "user-select": "all" }}>
-            {generatedPw() || "••••••••••••••••"}
-          </code>
-          <IconButton title="Generate another" onClick={() => regenerate()}>
-            <IconReload />
-          </IconButton>
-          <IconButton title="Copy" onClick={() => navigator.clipboard.writeText(generatedPw()).then(() => showToast("Generated password copied"))}>
-            <IconCopy />
-          </IconButton>
-        </Row>
-        <Row label="Length">
-          <span class="m-mono-val">{genLen()}</span>
-          <Slider
-            min={10}
-            max={40}
-            value={genLen()}
-            ariaLabel="Password length"
-            onInput={(n) => {
-              setGenLen(n);
-              regenerate(n, genSymbols());
-            }}
-          />
-        </Row>
-        <Row label="Symbols" desc="Include !@#$ and other symbols.">
-          <Switch
-            checked={genSymbols()}
-            onChange={(v) => {
-              setGenSymbols(v);
-              regenerate(genLen(), v);
-            }}
-            label="Symbols"
-          />
-        </Row>
-      </Group>
     </>
   );
 }
