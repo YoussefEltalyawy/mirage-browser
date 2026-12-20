@@ -238,4 +238,5 @@ try {
   await isolated(session);
 } finally {
   server.close();
+  server.closeAllConnections();
 }

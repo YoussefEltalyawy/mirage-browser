@@ -40,8 +40,11 @@ jobs:
 
       - run: ./scripts/ensure-webview2.ps1
       - run: node tests/native/regression.mjs
+        timeout-minutes: 5
       - run: node scripts/native-tab-drag.mjs
+        timeout-minutes: 5
       - run: node tests/native/performance.mjs
+        timeout-minutes: 5
       - uses: actions/upload-artifact@v4
         with:
           name: native-performance

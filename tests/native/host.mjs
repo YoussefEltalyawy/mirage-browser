@@ -125,7 +125,7 @@ export async function launch(root, { exe = "target/debug/mirage.exe", env = {} }
   function dispose() {
     for (const connection of connections) connection.close();
     if (child.exitCode === null) {
-      execFileSync("taskkill.exe", ["/pid", String(child.pid), "/t", "/f"]);
+      execFileSync("taskkill.exe", ["/pid", String(child.pid), "/t", "/f"], { timeout: 15000 });
     }
   }
   return { pid: child.pid, targets, page, window, quit, exited, dispose };
