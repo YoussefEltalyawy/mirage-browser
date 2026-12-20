@@ -2,6 +2,25 @@
 
 Notable Mirage releases are documented here. The format is inspired by [Keep a Changelog](https://keepachangelog.com/), and the project uses semantic version numbers.
 
+## [0.14.0] - 2026-12-20
+
+### Added
+
+- Personalize Space Home, resume recent work, and discover shortcuts in the Command Bar.
+- Drag tabs to split a page or move to another Space. Undo tab moves and Clear Today.
+- Save named split layouts, resume PDFs at the last reading position, and get warnings before losing PDF edits or interrupting downloads.
+- Open supported extension side panels and use Mirage's temporary drawing tool for Page Marker.
+
+### Changed
+
+- Refined Settings search, the import picker, prompts, browser managers, and motion.
+- Windows release checks now cover native interactions, signed upgrades, and rollback.
+
+### Fixed
+
+- Bookmarks and Downloads panels stay above sidebar tabs. Reordering short lists no longer flashes a scrollbar.
+- History suggestions stay within the originating window, Space, and profile.
+
 ## [0.13.0] - 2026-12-17
 
 ### Added
@@ -21,5 +40,6 @@ Notable Mirage releases are documented here. The format is inspired by [Keep a C
 
 Earlier releases were primarily iterated through GitHub release notes and pull-request history.
 
+[0.14.0]: https://github.com/YoussefEltalyawy/mirage-browser/releases/tag/v0.14.0
 [0.13.0]: https://github.com/YoussefEltalyawy/mirage-browser/releases/tag/v0.13.0
 [0.12.2]: https://github.com/YoussefEltalyawy/mirage-browser/releases/tag/v0.12.2
