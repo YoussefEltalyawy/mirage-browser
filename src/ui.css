@@ -1039,6 +1039,23 @@
   animation: m-pop-in 140ms var(--m-ease);
   color: var(--m-text);
 }
+.menu:has(.ext-row) { max-height: calc(100vh - 12px); overflow-y: auto; }
+.menu .ext-main { height: 46px; transition: background var(--m-fast) var(--m-ease); }
+.menu .ext-name small { display: block; color: var(--m-text-2); margin-top: 2px; font-size: 11px; }
+.page-ink {
+  position: absolute; inset: 0; z-index: 3; overflow: hidden; border-radius: inherit;
+  pointer-events: auto; container-type: inline-size;
+}
+.page-ink > svg { width: 100%; height: 100%; touch-action: none; cursor: crosshair; outline: none; }
+.ink-tools {
+  position: absolute; top: 12px; left: 50%; transform: translateX(-50%); max-width: 96%;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px;
+  padding: 6px; background: var(--m-popover); color: var(--m-text);
+  box-shadow: var(--m-popover-shadow); border-radius: var(--m-r-pop);
+}
+.ink-tools span { white-space: nowrap; font-size: 12px; margin-left: 4px; }
+.ink-tools input { width: 28px; height: 28px; border: none; background: transparent; cursor: pointer; }
+@container (max-width: 370px) { .ink-tools > span { display: none; } }
 .menu-item {
   display: flex;
   align-items: center;

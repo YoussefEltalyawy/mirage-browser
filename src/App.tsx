@@ -28,6 +28,7 @@ import Sidebar from "./components/Sidebar";
 import { MenuHost } from "./components/Menu";
 import CommandBar from "./components/CommandBar";
 import InstallDialog, { installOpen } from "./components/InstallDialog";
+import PageInk from "./components/PageInk";
 import TopBar from "./components/TopBar";
 import SettingsPage, { bindSettingsKeys } from "./components/Settings";
 import { AutofillPopover, PasswordPrompt, usePasswordEvents } from "./components/Passwords";
@@ -155,6 +156,7 @@ export default function App() {
           <FindBar tab={activeTab()!.id} onClose={() => setFindOpen(false)} />
         </Show>
         <ZoomPill />
+        <PageInk />
       </main>
       <TopBar />
       <div class="sidebar-wrap" data-overlay={peeking() ? "" : undefined}>

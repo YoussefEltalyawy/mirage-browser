@@ -272,6 +272,7 @@ struct UpdatePackage {
     name: String,
     icon: Option<String>,
     popup: Option<String>,
+    toolbar: super::Toolbar,
     options: Option<String>,
     new_permissions: Vec<String>,
 }
@@ -338,7 +339,7 @@ fn package_from_manifest(
     let action = if manifest["action"].is_null() { &manifest["browser_action"] } else { &manifest["action"] };
     let popup = action["default_popup"].as_str().filter(|value| !value.is_empty()).map(str::to_owned);
     let options = manifest["options_ui"]["page"].as_str().or(manifest["options_page"].as_str()).map(str::to_owned);
-    UpdatePackage { id, version, dir, name, icon, popup, options, new_permissions }
+    UpdatePackage { id, version, dir, name, icon, popup, toolbar: super::Toolbar::parse(manifest), options, new_permissions }
 }
 
 fn package_from_pending(id: &str, pending: PendingUpdate) -> Result<UpdatePackage, String> {
@@ -553,6 +554,7 @@ fn commit_update(host: &mut Host, state: Rc<RefCell<ApplyState>>) {
     updated.dir = package.dir.clone();
     updated.icon = package.icon;
     updated.popup = package.popup;
+    updated.toolbar = Some(package.toolbar);
     updated.options = package.options;
     updated.pending_update = None;
     updated.stale_profiles = stale_profiles;
@@ -679,8 +681,8 @@ fn update_interval_ms() -> Option<u32> {
 }
 
 impl Host {
-    fn notify_extension_stores(&self) {
-        let profiles: std::collections::HashSet<String> = self.ext.list.iter().flat_map(|info| info.profiles.iter().cloned()).collect();
+    pub(super) fn notify_extension_stores(&self) {
+        let profiles: std::collections::HashSet<String> = self.views.keys().map(|id| self.pw_key_tab(*id)).collect();
         for profile in profiles {
             self.notify_stores_for_profile(&profile);
         }
