@@ -4,6 +4,8 @@ use std::fs;
 use std::path::PathBuf;
 use url::Url;
 
+mod splits;
+
 const MAX_BOOKMARKLET_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -22,6 +24,8 @@ pub struct Bookmark {
 pub struct Bookmarks {
     #[serde(default)]
     items: Vec<Bookmark>,
+    #[serde(default)]
+    splits: Vec<splits::SavedSplit>,
     #[serde(default = "default_next_id")]
     next_id: u64,
 }
@@ -91,7 +95,8 @@ impl Bookmarks {
         if bookmarks.next_id == 0 {
             bookmarks.next_id = 1;
         }
-        if let Some(max_id) = bookmarks.items.iter().map(|item| item.id).max() {
+        let ids = bookmarks.items.iter().map(|item| item.id).chain(bookmarks.splits.iter().map(|item| item.id));
+        if let Some(max_id) = ids.max() {
             bookmarks.next_id = bookmarks.next_id.max(max_id + 1);
         }
         bookmarks
@@ -207,9 +212,10 @@ impl Bookmarks {
     }
 
     pub fn delete_profile(&mut self, profile: &str) -> Result<(), String> {
-        let before = self.items.len();
+        let before = self.items.len() + self.splits.len();
         self.items.retain(|item| item.profile != profile);
-        if self.items.len() != before {
+        self.splits.retain(|item| item.profile != profile);
+        if self.items.len() + self.splits.len() != before {
             self.save()?;
         }
         Ok(())

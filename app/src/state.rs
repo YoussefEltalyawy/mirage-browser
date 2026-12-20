@@ -49,6 +49,16 @@ pub fn is_internal_url(url: &str) -> bool {
     url.starts_with("mirage://")
 }
 
+/// Only complete, navigable pairs can be saved or restored.
+pub(crate) fn split_url(raw: &str) -> Option<Url> {
+    let url = Url::parse(raw).ok()?;
+    match url.scheme() {
+        "http" | "https" | "file" => Some(url),
+        "mirage" if matches!(url.host_str(), Some("settings" | "downloads" | "bookmarks" | "history")) => Some(url),
+        _ => None,
+    }
+}
+
 /// Sidebar/omnibox title for internal pages.
 pub fn internal_title(url: &str) -> &'static str {
     if url.starts_with("mirage://settings") {
@@ -509,6 +519,8 @@ pub enum Action {
     Unsplit { id: Option<TabId> },
     /// Swap the two panes of the split containing `id` (default: active).
     SwapSplit { id: Option<TabId> },
+    /// Restore two Today tabs together, without activating a lone pane first.
+    OpenSplit { left: String, right: String, ratio: f64 },
     /// Set the active split's width ratio (clamped 0.20..=0.80).
     SetSplitRatio { ratio: f64 },
     /// Ctrl+N: open a new window.
@@ -1152,6 +1164,12 @@ impl State {
 
     /// Opens a Today tab at the top of Today, or right after `after` when that is a Today tab.
     fn open_at(&mut self, url: Url, after: Option<TabId>, fx: &mut Vec<Effect>) -> TabId {
+        let id = self.insert_tab(url, after);
+        self.activate(id, fx);
+        id
+    }
+
+    fn insert_tab(&mut self, url: Url, after: Option<TabId>) -> TabId {
         let id = self.next_id();
         let space = self.current_space;
         let at = after
@@ -1188,7 +1206,6 @@ impl State {
             t.title = internal_title(&t.url).into();
             t.loading = false;
         }
-        self.activate(id, fx);
         id
     }
 
@@ -2229,6 +2246,16 @@ impl State {
                         fx.push(Effect::Relayout);
                     }
                 }
+            }
+            Action::OpenSplit { left, right, ratio } => {
+                if !self.space(self.current_space).is_some_and(|s| !s.is_private() && !s.is_agent()) || !ratio.is_finite() {
+                    return;
+                }
+                let (Some(left), Some(right)) = (split_url(&left), split_url(&right)) else { return };
+                let left = self.insert_tab(left, None);
+                let right = self.insert_tab(right, Some(left));
+                self.splits.push(Split { left, right, ratio: ratio.clamp(0.2, 0.8) });
+                self.activate(left, fx);
             }
             Action::SetSplitRatio { ratio } => {
                 let active = self.active();
@@ -3489,6 +3516,50 @@ mod tests {
 
 
     // ---------- split view ----------
+
+    #[test]
+    fn open_split_creates_both_panes_in_order_and_keeps_existing_pair() {
+        let (mut s, a, b) = split_pair();
+        let fx = s.reduce(Action::OpenSplit {
+            left: "https://left.example/#one".into(),
+            right: "file:///C:/report.pdf".into(),
+            ratio: 0.37,
+        });
+        let pair = s.active_split().unwrap();
+        assert_eq!(s.active(), Some(pair.left));
+        assert_eq!(pair.ratio, 0.37);
+        assert_eq!(s.tab(pair.left).unwrap().url, "https://left.example/#one");
+        assert_eq!(s.tab(pair.right).unwrap().url, "file:///C:/report.pdf");
+        assert_eq!(s.index_of(pair.left).unwrap() + 1, s.index_of(pair.right).unwrap());
+        assert_eq!(s.split_of(a).unwrap().right, b);
+        assert!(fx.contains(&Effect::Hide(a)) && fx.contains(&Effect::Hide(b)));
+        assert_eq!(fx.iter().filter(|e| matches!(e, Effect::Create(..))).count(), 2);
+        assert!(fx.contains(&Effect::Relayout));
+    }
+
+    #[test]
+    fn open_split_checks_both_urls_and_space_before_inserting_tabs() {
+        let mut s = with(1);
+        let open = |right: &str| Action::OpenSplit {
+            left: "https://left.example/".into(),
+            right: right.into(),
+            ratio: 1.0,
+        };
+        for url in ["mirage://split", "javascript:alert(1)", "about:blank", "invalid"] {
+            assert!(s.reduce(open(url)).is_empty());
+        }
+        s.spaces[0].private = true;
+        assert!(s.reduce(open("https://right.example/")).is_empty());
+        s.spaces[0].private = false;
+        s.spaces[0].agent = Some(AgentSpace::default());
+        assert!(s.reduce(open("https://right.example/")).is_empty());
+        assert_eq!(s.tabs.len(), 1);
+        s.spaces[0].agent = None;
+        s.reduce(open("mirage://history"));
+        let pair = s.active_split().unwrap();
+        assert_eq!(pair.ratio, 0.8);
+        assert_eq!(s.tab(pair.right).unwrap().title, "History");
+    }
 
     fn split_pair() -> (State, TabId, TabId) {
         // State with tabs 2 and 3 split side by side, 3 active.

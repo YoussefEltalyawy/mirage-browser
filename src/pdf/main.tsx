@@ -4,6 +4,7 @@ import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import { BlendMode, degrees, LineCapStyle, PDFDocument, rgb, StandardFonts } from "pdf-lib";
 import "./pdf.css";
+import { trackPosition } from "./position";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -82,6 +83,7 @@ const webview = (window as unknown as {
     webview?: {
       postMessage(m: unknown): void;
       addEventListener(t: "message", f: (e: { data: unknown }) => void): void;
+      removeEventListener(t: "message", f: (e: { data: unknown }) => void): void;
     };
   };
 }).chrome?.webview;
@@ -236,7 +238,6 @@ function PageView(p: {
   addAnn: (a: Ann) => void;
   updateAnn: (id: string, patch: Partial<TextAnn>) => void;
   eraseAt: (page: number, pt: Pt, radius: number) => void;
-  onVisible: (num: number) => void;
 }) {
   let wrap!: HTMLDivElement;
   let pdfCv!: HTMLCanvasElement;
@@ -263,7 +264,6 @@ function PageView(p: {
         for (const e of entries) {
           if (e.isIntersecting) {
             setVisible(true);
-            if (e.intersectionRatio > 0.35) p.onVisible(p.meta.num);
           }
         }
       },
@@ -834,14 +834,18 @@ function PdfApp() {
 
   onMount(async () => {
     document.title = fileName;
-    webview?.addEventListener("message", (e) => {
-      const d = e.data as { saved?: boolean; revision?: string; fitWidth?: boolean } | null;
+    let reading: ReturnType<typeof trackPosition> | undefined;
+    let disposed = false;
+    const onMessage = (e: { data: unknown }) => {
+      const d = e.data as { saved?: boolean; revision?: string; fitWidth?: boolean; mirage?: string; position?: { page: number; offset: number } } | null;
+      if (d?.mirage === "pdf-resume" && d.position) reading?.resume(d.position);
       if (d?.fitWidth) toggleFit(true);
       if (d?.saved && pendingSave && d.revision === pendingSave.revision) {
         setSaved(pendingSave);
         pendingSave = undefined;
       }
-    });
+    };
+    webview?.addEventListener("message", onMessage);
 
     const closeMenu = (e: PointerEvent) => {
       if (moreOpen() && !(e.target as HTMLElement).closest(".tb-right")) setMoreOpen(false);
@@ -878,6 +882,9 @@ function PdfApp() {
     };
     window.addEventListener("keydown", onKey);
     onCleanup(() => {
+      disposed = true;
+      reading?.dispose();
+      webview?.removeEventListener("message", onMessage);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("pointerdown", closeMenu);
     });
@@ -905,6 +912,7 @@ function PdfApp() {
       }
       setPages(metas);
       setDoc(loaded);
+      if (!disposed) reading = trackPosition(viewport, srcUrl, setCurPage, (message) => webview?.postMessage(message));
     } catch (err) {
       setError(`Couldn't load PDF: ${(err as Error).message}`);
     }
@@ -913,7 +921,8 @@ function PdfApp() {
   const jumpToPage = (num: number) => {
     const n = Math.max(1, Math.min(pages().length || 1, num));
     setCurPage(n);
-    viewport?.querySelector<HTMLElement>(`[data-page="${n}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
+    viewport?.querySelector<HTMLElement>(`[data-page="${n}"]`)?.scrollIntoView({ behavior, block: "start" });
   };
 
   const swatches = () => (panel() === "draw" && drawTool() === "highlight" ? HI_COLORS : PEN_COLORS);
@@ -1089,7 +1098,6 @@ function PdfApp() {
                       const next = anns().filter((a) => a.page !== pg || !hitAnn(a, pt, tol));
                       if (next.length !== anns().length) pushAnns(next);
                     }}
-                    onVisible={setCurPage}
                   />
                 )}
               </For>

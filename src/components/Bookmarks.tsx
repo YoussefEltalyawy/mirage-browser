@@ -4,6 +4,7 @@ import { activeTab, bookmarks, bookmarksPanelOpen, currentProfileKey, currentSpa
 import { IconEdit, IconGlobe, IconPlus, IconStar, IconTrash } from "./icons";
 import { Button, IconButton, Select, TextInput } from "./ui";
 import { ManagerSearch } from "./ManagerSearch";
+import { SavedSplits } from "./SavedSplits";
 import { bookmarkAddress, matchesQuery } from "../managerUtils";
 import { showToast } from "../toast";
 
@@ -247,7 +248,6 @@ export function BookmarksPage() {
             <h1 class="history-title">Bookmarks</h1>
             <Button icon={<IconPlus />} disabled={!!editing()} onClick={() => startEdit()}>Add bookmark</Button>
           </div>
-          {/* Saved splits belong here, outside bookmark filtering and editing. */}
           <div class="mgr-tools">
             <ManagerSearch value={query()} onInput={(v) => { setDeleting(null); setQuery(v); }}
               primary={isBookmarksTab} ref={(el) => (search = el)} placeholder="Search names or addresses" />
@@ -284,6 +284,7 @@ export function BookmarksPage() {
               </div>
             </form>
           </Show>
+          <SavedSplits query={query()} />
           <Show when={bookmarks().length}>
             <p role="status" class="mgr-count">{filtered().length} of {bookmarks().length} bookmarks</p>
           </Show>

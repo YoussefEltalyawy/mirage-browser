@@ -7,6 +7,8 @@ use rusqlite::{params, Connection};
 use serde_json::Value;
 use url::Url;
 
+pub(crate) mod pdf;
+
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 pub(crate) const RETENTION_MS: i64 = 90 * DAY_MS;
 const MAX_CANDIDATES: usize = 200;
@@ -38,6 +40,7 @@ type ListReply = Box<dyn FnOnce(&mut crate::host::Host, VisitPage) + Send>;
 type ImportReply = Box<dyn FnOnce(&mut crate::host::Host, usize) + Send>;
 
 enum Cmd {
+    Pdf(pdf::Request),
     Visit { profile: String, url: String, title: String, time: i64, typed: bool },
     Title { profile: String, url: String, title: String },
     Suggest { profile: String, q: String, limit: usize, reply: SuggestReply },
@@ -122,6 +125,13 @@ fn run(path: PathBuf, rx: mpsc::Receiver<Cmd>) {
     };
     while let Ok(command) = rx.recv() {
         match command {
+            Cmd::Pdf(request) => {
+                if let Some(db) = &db {
+                    if let Err(error) = request.run(&db.conn) {
+                        eprintln!("[history] PDF position failed: {error}");
+                    }
+                }
+            }
             Cmd::Visit { profile, url, title, time, typed } => {
                 if let Some(db) = db.as_mut() {
                     if let Err(error) = db.visit(&profile, &url, &title, time, typed) {
@@ -236,7 +246,15 @@ impl Database {
                 title TEXT NOT NULL DEFAULT '',
                 time INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS visits_profile_time ON visits(profile, time DESC);",
+            CREATE INDEX IF NOT EXISTS visits_profile_time ON visits(profile, time DESC);
+            CREATE TABLE IF NOT EXISTS pdf_positions (
+                profile TEXT NOT NULL,
+                document BLOB NOT NULL,
+                page INTEGER NOT NULL,
+                offset REAL NOT NULL,
+                time INTEGER NOT NULL,
+                PRIMARY KEY(profile, document)
+            );",
         )
         .map_err(|error| error.to_string())?;
         if version == 0 {
@@ -328,6 +346,10 @@ impl Database {
 
     fn delete(&mut self, profile: &str, url: &str) -> Result<(), String> {
         let tx = self.conn.transaction().map_err(|error| error.to_string())?;
+        if let Some(document) = pdf::document_key(url) {
+            tx.execute("DELETE FROM pdf_positions WHERE profile = ?1 AND document = ?2", params![profile, document])
+                .map_err(|error| error.to_string())?;
+        }
         tx.execute("DELETE FROM visits WHERE profile = ?1 AND url = ?2", params![profile, url])
             .map_err(|error| error.to_string())?;
         tx.execute("DELETE FROM urls WHERE profile = ?1 AND url = ?2", params![profile, url])
@@ -337,6 +359,8 @@ impl Database {
 
     fn clear(&mut self, profile: &str, since: Option<i64>) -> Result<(), String> {
         let tx = self.conn.transaction().map_err(|error| error.to_string())?;
+        tx.execute("DELETE FROM pdf_positions WHERE profile = ?1 AND (?2 IS NULL OR time >= ?2)", params![profile, since])
+            .map_err(|error| error.to_string())?;
         if let Some(since) = since {
             tx.execute("DELETE FROM visits WHERE profile = ?1 AND time >= ?2", params![profile, since])
                 .map_err(|error| error.to_string())?;
@@ -354,6 +378,7 @@ impl Database {
 
     fn delete_profile(&mut self, profile: &str) -> Result<(), String> {
         let tx = self.conn.transaction().map_err(|error| error.to_string())?;
+        tx.execute("DELETE FROM pdf_positions WHERE profile = ?1", [profile]).map_err(|error| error.to_string())?;
         tx.execute("DELETE FROM visits WHERE profile = ?1", [profile]).map_err(|error| error.to_string())?;
         tx.execute("DELETE FROM urls WHERE profile = ?1", [profile]).map_err(|error| error.to_string())?;
         tx.commit().map_err(|error| error.to_string())
@@ -393,6 +418,7 @@ impl Database {
         let cutoff = now.saturating_sub(RETENTION_MS);
         let tx = self.conn.unchecked_transaction().map_err(|error| error.to_string())?;
         tx.execute("DELETE FROM visits WHERE time < ?1", [cutoff]).map_err(|error| error.to_string())?;
+        tx.execute("DELETE FROM pdf_positions WHERE time < ?1", [cutoff]).map_err(|error| error.to_string())?;
         tx.execute(
             "DELETE FROM urls WHERE NOT EXISTS
              (SELECT 1 FROM visits WHERE visits.profile = urls.profile AND visits.url = urls.url)",

@@ -72,6 +72,14 @@ export interface Split {
   ratio: number;
 }
 
+export interface SavedSplit {
+  id: number;
+  name: string;
+  left: string;
+  right: string;
+  ratio: number;
+}
+
 export type ScreenshotAction = "both" | "copy" | "save";
 
 export interface Settings {
@@ -335,7 +343,7 @@ export interface HostMessages {
   suggest: { reqId: number; history?: HistoryHit[]; inline?: string | null; search?: string[] };
   historyList: { reqId: number; items: HistoryVisit[]; more: boolean };
   fonts: { items: string[] };
-  bookmarks: { items: Bookmark[]; profile?: string };
+  bookmarks: { items: Bookmark[]; profile?: string; splits?: SavedSplit[] };
   screenshot: { path?: string | null; copied?: boolean; thumb?: string; error?: string };
   screenshotInfo: { defaultDir: string };
   pdfSaved: { path?: string; name?: string; error?: string };

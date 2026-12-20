@@ -7,6 +7,7 @@ import { activeSplit, activeTab, dark, downloads, downloadsUnseen, isAdaptive, o
 import { aggregateProgress, DownloadsPanel } from "./Downloads";
 import { IconCamera, IconDownload, IconGrid, IconSidebar, IconSplit } from "./icons";
 import { openMenuAt } from "./Menu";
+import { saveSplitItem } from "./SavedSplits";
 import ExtensionsButton from "./Extensions";
 import BookmarksButton from "./Bookmarks";
 import NavButtons from "./NavButtons";
@@ -64,6 +65,7 @@ function splitMenu(e: MouseEvent) {
     return tabById(other);
   };
   openMenuAt(r.right - 230, r.bottom + 6, [
+    saveSplitItem(),
     { label: "Swap left & right", hint: "Ctrl+Shift+\\", onSelect: () => act({ type: "swapSplit" }) },
     { label: "Reset 50 / 50", onSelect: () => act({ type: "setSplitRatio", ratio: 0.5 }) },
     { separator: true },
