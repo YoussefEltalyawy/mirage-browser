@@ -17,6 +17,8 @@ use super::ui::{mime, ASSETS};
 use super::{defer, post, Host};
 use crate::state::{Action, TabId};
 
+mod position;
+
 pub const PDF_ORIGIN: &str = "https://mirage.pdf";
 pub const PDF_HOST: &str = "mirage.pdf";
 
@@ -250,9 +252,14 @@ impl Host {
         }
     }
 
-    pub fn on_pdf_message(&mut self, tab: TabId, json_str: &str) {
+    pub fn on_pdf_message(&mut self, tab: TabId, source: &str, json_str: &str) {
         let w = self.win_of_tab(tab);
         let Ok(msg) = serde_json::from_str::<Value>(json_str) else { return };
+        // Passive position updates must never move focus to another window.
+        if matches!(msg["mirage"].as_str(), Some("pdf-resume" | "pdf-position")) {
+            self.pdf_position(tab, source, &msg);
+            return;
+        }
         if self.state.window_of_tab(tab) == Some(w) {
             self.focus_from_window(w);
         }

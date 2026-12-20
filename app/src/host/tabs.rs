@@ -1234,7 +1234,7 @@ fn configure(v: &View, id: TabId, agent_tab: bool) -> windows::core::Result<()> 
                 let json = take(p);
                 match host.as_deref() {
                     Some(STORE_HOST) => defer(move |h| h.on_store_message(id, &json)),
-                    Some(super::pdf::PDF_HOST) => defer(move |h| h.on_pdf_message(id, &json)),
+                    Some(super::pdf::PDF_HOST) => defer(move |h| h.on_pdf_message(id, &source, &json)),
                     _ if !super::ui::is_app_url(&source) => {
                         defer(move |h| h.on_page_password_event(id, &source, &json))
                     }
