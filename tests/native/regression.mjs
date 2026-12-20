@@ -53,6 +53,24 @@ async function browse(app, ui, root) {
   await until("isolated downloads", async () => (await ui.state()).settings.downloadDir === downloadDir);
   const input = (...args) => powershell("input.ps1", "-ProcId", app.pid, ...args);
   const initial = await open(ui, "/form");
+  input("-Keys", "ctrl+k");
+  await until("focused launcher", () => ui.evaluate("document.activeElement.matches('.cmd input')"));
+  assert.equal(await ui.evaluate("document.querySelector('.cmd input').value"), "");
+  input("-Keys", "down tab");
+  await until("launcher action focus", () => ui.evaluate("document.activeElement.matches('.cmd-foot button')"));
+  assert.equal(await ui.evaluate("document.querySelector('.cmd input').getAttribute('aria-activedescendant')"), "cmd-1");
+  input("-Keys", "shift+tab");
+  await until("launcher search focus", () => ui.evaluate("document.activeElement.matches('.cmd input')"));
+  input("-Type", "mountain springs");
+  await until("single search result", () => ui.evaluate(`
+    document.querySelectorAll('.cmd-item').length === 1 &&
+    document.querySelector('.cmd-item.selected .cmd-title')?.textContent.includes('mountain springs')
+  `));
+  input("-Keys", "esc");
+  await until("launcher dismissed", () => ui.evaluate("!document.querySelector('.cmd')"));
+  assert.equal((await ui.state()).tabs.length, 2);
+  console.log("Passed native launcher shortcut, selection, focus, typing and dismissal");
+
   input("-Keys", "ctrl+l");
   await until("Ctrl+L to focus omnibox", () => ui.evaluate("!!document.activeElement.closest('.omnibox')"));
   const click = await ui.evaluate(`(() => {
@@ -99,6 +117,14 @@ async function browse(app, ui, root) {
     return r > 200 && g < 40 && b < 40;
   })()`));
   console.log("Passed PDF interception, page count and canvas rendering");
+  await editor.post({ mirage: "pdf-dirty", dirty: true });
+  await ui.act("closeTab");
+  await until("PDF close warning", () => ui.evaluate("document.activeElement.matches('.close-warning button')"));
+  input("-Keys", "esc");
+  await until("cancel PDF close", () => ui.evaluate("!document.querySelector('.close-warning')"));
+  assert.equal(await editor.evaluate("document.querySelectorAll('.pdf-page').length"), 2);
+  await editor.post({ mirage: "pdf-dirty", dirty: false });
+  console.log("Passed cancellation of a dirty PDF close");
 }
 
 async function session(root) {

@@ -30,11 +30,7 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npm run build
-      - name: Manager and PDF position tests
-        run: |
-          $tests = @(git ls-files ':(glob)**/manager.test.mjs' ':(glob)**/pdf-position.test.mjs')
-          if ($LASTEXITCODE -ne 0) { throw "Could not discover tests" }
-          if ($tests.Count) { node --test @tests }
+      - run: node --test scripts/manager.test.mjs scripts/pdf-position.test.mjs
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -44,6 +40,7 @@ jobs:
 
       - run: ./scripts/ensure-webview2.ps1
       - run: node tests/native/regression.mjs
+      - run: node scripts/native-tab-drag.mjs
       - run: node tests/native/performance.mjs
       - uses: actions/upload-artifact@v4
         with:
