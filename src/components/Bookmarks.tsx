@@ -7,6 +7,7 @@ import { ManagerSearch } from "./ManagerSearch";
 import { SavedSplits } from "./SavedSplits";
 import { bookmarkAddress, matchesQuery } from "../managerUtils";
 import { showToast } from "../toast";
+import "./manager-pages.css";
 
 const PANEL_N = 7;
 
@@ -37,6 +38,8 @@ function BookmarkRow(p: {
   const b = () => p.bookmark;
   // Bookmarklets require an active web page. In the manager, open the editor.
   const editOnly = () => !p.compact && b().bookmarklet;
+  const initial = createMemo(() => !p.compact && /^https?:/i.test(b().url)
+    ? Array.from(bookmarkHost(b().url))[0]?.toUpperCase() : "");
   return (
     <div class="bm-row" classList={{ compact: !!p.compact }}>
       <button type="button" class="bm-open"
@@ -52,7 +55,11 @@ function BookmarkRow(p: {
           openBookmark(b(), true);
         }}>
         <span class="bm-icon" classList={{ js: b().bookmarklet }}>
-          <Show when={b().bookmarklet} fallback={<IconGlobe />}><span>JS</span></Show>
+          <Show when={b().bookmarklet} fallback={
+            <Show when={initial()} fallback={<IconGlobe />}>
+              <span class="library-initial" aria-hidden="true">{initial()}</span>
+            </Show>
+          }><span>JS</span></Show>
         </span>
         <span class="bm-meta">
           <span class="bm-name">{b().title}</span>
@@ -234,7 +241,7 @@ export function BookmarksPage() {
   };
 
   return (
-    <div class="history-page bookmarks-page" data-overlay onKeyDown={(e) => {
+    <div class="history-page bookmarks-page library-page" data-overlay onKeyDown={(e) => {
       if (e.key === "Escape" && !saving() && (editing() || deleting())) {
         e.stopPropagation();
         cancel();
@@ -244,13 +251,20 @@ export function BookmarksPage() {
         <div class="history-empty" role="status">Open a personal Space to manage bookmarks.</div>
       }>
         <div class="history-col">
-          <div class="history-head">
-            <h1 class="history-title">Bookmarks</h1>
+          <header class="library-head">
+            <span class="library-mark" aria-hidden="true"><IconStar /></span>
+            <div class="library-heading">
+              <h1>Bookmarks</h1>
+              <span role="status">
+                <Show when={query().trim()}>{filtered().length} of </Show>
+                {bookmarks().length} saved {bookmarks().length === 1 ? "page" : "pages"}
+              </span>
+            </div>
             <Button icon={<IconPlus />} disabled={!!editing()} onClick={() => startEdit()}>Add bookmark</Button>
-          </div>
+          </header>
           <div class="mgr-tools">
             <ManagerSearch value={query()} onInput={(v) => { setDeleting(null); setQuery(v); }}
-              primary={isBookmarksTab} ref={(el) => (search = el)} placeholder="Search names or addresses" />
+              primary={isBookmarksTab} ref={(el) => (search = el)} placeholder="Search bookmarks" />
             <Select ariaLabel="Sort bookmarks" value={sort()} onChange={setSort} options={[
               { value: "newest", label: "Newest first" },
               { value: "name", label: "Name A–Z" },
@@ -285,17 +299,32 @@ export function BookmarksPage() {
             </form>
           </Show>
           <SavedSplits query={query()} />
-          <Show when={bookmarks().length}>
-            <p role="status" class="mgr-count">{filtered().length} of {bookmarks().length} bookmarks</p>
-          </Show>
           <div class="bm-list">
             <For each={filtered()} fallback={
-              <div class="history-empty" role="status">
-                <Show when={query()} fallback="No bookmarks yet. Save a page with the star in the toolbar.">
-                  <p>No matching bookmarks</p>
-                  <Button onClick={() => { setQuery(""); search.focus(); }}>Clear search</Button>
-                </Show>
-              </div>
+              <Show when={!editing()}>
+                <div class="library-empty" role="status">
+                  <svg class="library-art" viewBox="0 0 196 108" aria-hidden="true">
+                    <path class="art-trail" d="M15 67C9 39 72 29 101 30s89 14 78 30q-10 15-42 12" />
+                    <path class="art-shade" d="m65 31 44-13q5-1 6 4l15 53-47 14q-5 2-7-4L61 38q-1-5 4-7Z" />
+                    <g class="art-paper">
+                      <rect x="76" y="22" width="49" height="65" rx="6" />
+                      <path d="M84 23v63m7-23h24m-24 7h17" opacity=".5" />
+                    </g>
+                    <path class="art-accent art-shade" d="M95 22v30l9-7 9 7V22Z" />
+                    <path class="art-accent" d="M145 16q0 8 8 8-8 0-8 8 0-8-8-8 8 0 8-8ZM40 69v8m-4-4h8" />
+                    <path d="M48 90h90m6 0h9" opacity=".35" />
+                  </svg>
+                  <Show when={query().trim()} fallback={
+                    <>
+                      <h2>No bookmarks yet</h2>
+                      <p>Use the star in the toolbar to save a page, or add a bookmark by address.</p>
+                    </>
+                  }>
+                    <h2>No matching bookmarks</h2>
+                    <Button onClick={() => { setQuery(""); search.focus(); }}>Clear search</Button>
+                  </Show>
+                </div>
+              </Show>
             }>
               {(bookmark) => (
                 <Show when={deleting()?.id === bookmark.id} fallback={

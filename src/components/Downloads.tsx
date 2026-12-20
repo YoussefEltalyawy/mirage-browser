@@ -15,6 +15,7 @@ import { showToast } from "../toast";
 import {
   IconClose,
   IconCopy,
+  IconDownload,
   IconFileApp,
   IconFileArchive,
   IconFileAudio,
@@ -24,6 +25,7 @@ import {
   IconFilePdf,
   IconFileVideo,
   IconFolder,
+  IconGear,
   IconPause,
   IconPlay,
   IconReload,
@@ -33,6 +35,7 @@ import { openMenu } from "./Menu";
 import { Button, IconButton, Select } from "./ui";
 import { ManagerSearch } from "./ManagerSearch";
 import { downloadCategory, matchesQuery } from "../managerUtils";
+import "./manager-pages.css";
 
 export function fmtBytes(n: number): string {
   if (n < 0) return "";
@@ -188,7 +191,7 @@ export function DownloadRow(p: { d: DownloadEntry; compact?: boolean }) {
     return p.compact || !host || text === host ? text : text + " · " + host;
   };
   return (
-    <div class="dl-row" classList={{ deleted: d().deleted }}
+    <div class="dl-row" classList={{ deleted: d().deleted }} data-state={d().state}
       onContextMenu={(e) => rowMenu(e, d())} title={d().path}>
       <FileIcon name={d().name} small={p.compact} />
       <div class="dl-meta">
@@ -323,15 +326,24 @@ export function DownloadsPage() {
     search.focus();
   };
   return (
-    <div class="downloads-page" data-overlay onKeyDown={(e) => {
+    <div class="downloads-page library-page" data-overlay onKeyDown={(e) => {
       if (e.key === "Escape") setClearing(false);
     }}>
       <div class="dl-col">
-        <div class="dl-head">
-          <h1 class="dl-title">Downloads</h1>
-          <Button icon={<IconFolder />} onClick={() => downloadOp("openDir")}>Open folder</Button>
-          <Button variant="ghost" onClick={() => openSettings("downloads")}>Settings</Button>
-        </div>
+        <header class="library-head">
+          <span class="library-mark" aria-hidden="true"><IconDownload /></span>
+          <div class="library-heading">
+            <h1>Downloads</h1>
+            <span role="status">
+              {downloads().length} {downloads().length === 1 ? "file" : "files"}
+              <Show when={activeCount()}> · {activeCount()} active</Show>
+            </span>
+          </div>
+          <div class="library-actions">
+            <Button icon={<IconFolder />} onClick={() => downloadOp("openDir")}>Open folder</Button>
+            <IconButton title="Download settings" onClick={() => openSettings("downloads")}><IconGear /></IconButton>
+          </div>
+        </header>
         <div class="mgr-tools">
           <ManagerSearch value={query()} onInput={setQuery} primary={isDownloadsTab}
             ref={(el) => (search = el)} placeholder="Search files or sites" />
@@ -340,10 +352,10 @@ export function DownloadsPage() {
               ({ value, label: value === "All" ? "All downloads" : value }))} />
         </div>
         <Show when={downloads().length}>
-          <div class="mgr-tools">
-            <span class="mgr-count" role="status">
-              {filtered().length} of {downloads().length} · {activeCount()} active
-            </span>
+          <div class="library-list-actions">
+            <Show when={query().trim() || filter() !== "All"}>
+              <span role="status">{filtered().length} of {downloads().length}</span>
+            </Show>
             <Button variant="ghost" disabled={!downloads().some((d) => d.state === "completed")}
               title="Clear completed downloads from the list and keep the files"
               onClick={() => { setClearing(false); downloadOp("clearCompleted"); }}>Clear completed</Button>
@@ -362,16 +374,30 @@ export function DownloadsPage() {
           </Show>
         </Show>
         <For each={[...groups().keys()]} fallback={
-          <div class="dl-empty" role="status">
-            <Show when={downloads().length} fallback="No downloads yet">
-              <p>No matching downloads</p>
+          <div class="library-empty" role="status">
+            <svg class="library-art" viewBox="0 0 196 108" aria-hidden="true">
+              <path class="art-trail" d="M12 65c19-42 70-28 51-44-14-11-21 18 12 17M133 49q36 11 49-18" />
+              <path d="M45 89h108m-119 0h4m122 0h9" opacity=".35" />
+              <path class="art-shade" d="M57 71 69 50h58l12 21v10q0 6-6 6H63q-6 0-6-6Z" />
+              <path class="art-paper" d="M76 63V24q0-6 6-6h32l7 7v38" />
+              <path class="art-accent" d="M114 18v8h7M98 31v23m-9-9 9 9 9-9" />
+              <path class="art-paper" d="M57 69h26l5 7h20l5-7h26v12q0 6-6 6H63q-6 0-6-6Z" />
+              <path class="art-accent" d="M145 23v10m-5-5h10M38 58v6m-3-3h6" />
+            </svg>
+            <Show when={downloads().length} fallback={
+              <>
+                <h2>No downloads yet</h2>
+                <p>Files you download will appear here. You can pause transfers and find finished files in their folder.</p>
+              </>
+            }>
+              <h2>No matching downloads</h2>
               <Button onClick={reset}>Clear filters</Button>
             </Show>
           </div>
         }>
           {(day) => (
             <section>
-              <h2 class="dl-day">{day}</h2>
+              <h2 class="library-day">{day}</h2>
               <For each={groups().get(day)}>{(d) => <DownloadRow d={d} />}</For>
             </section>
           )}
