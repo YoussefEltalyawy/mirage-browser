@@ -17,16 +17,47 @@ on:
         default: ""
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
 jobs:
+  resolve:
+    name: Resolve release tag
+    runs-on: windows-latest
+    outputs:
+      commit: ${{ steps.tag.outputs.commit }}
+    steps:
+      - name: Validate tag name
+        run: |
+          if ($env:RELEASE_TAG -cnotmatch '^v[0-9]+(\.[0-9]+){2}$') { throw "Expected vMAJOR.MINOR.PATCH" }
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+      - id: tag
+        run: |
+          $commit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw "Could not resolve tag" }
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $commit -ne $env:GITHUB_SHA) { throw "Tag moved" }
+          "commit=$commit" >> $env:GITHUB_OUTPUT
+
+  ci:
+    needs: resolve
+    uses: ./.github/workflows/ci.yml
+    with:
+      commit: ${{ needs.resolve.outputs.commit }}
+
   release:
-    name: Package and publish release
+    name: Package, validate and publish release
+    needs: [resolve, ci]
+    permissions:
+      contents: write
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ needs.resolve.outputs.commit }}
 
       - uses: actions/setup-node@v4
         with:
@@ -39,11 +70,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release -p mirage --locked
 
+      - run: ./scripts/ensure-webview2.ps1
+      - run: ./scripts/coldstart.ps1 -Json | Tee-Object -FilePath target/cold-start.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-cold-start
+          path: target/cold-start.json
+          if-no-files-found: error
+
       - name: Package and sign update
         shell: pwsh
         env:
           MIRAGE_UPDATE_SIGNING_KEY: ${{ secrets.MIRAGE_UPDATE_SIGNING_KEY }}
-          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           RELEASE_NOTES: ${{ inputs.notes }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:MIRAGE_UPDATE_SIGNING_KEY)) {
@@ -59,6 +97,7 @@ jobs:
           $keyFile = Join-Path $env:RUNNER_TEMP ("mirage-update-signing-" + [guid]::NewGuid() + ".pem")
           try {
             [IO.File]::WriteAllText($keyFile, $env:MIRAGE_UPDATE_SIGNING_KEY, [Text.UTF8Encoding]::new($false))
+            Remove-Item Env:MIRAGE_UPDATE_SIGNING_KEY
             $published = [DateTimeOffset]::UtcNow.ToString("o")
             & "$env:GITHUB_WORKSPACE/scripts/package-release.ps1" `
               -Version $version `
@@ -71,12 +110,14 @@ jobs:
             Remove-Item -LiteralPath $keyFile -Force -ErrorAction SilentlyContinue
           }
 
+      - name: Verify signed upgrade and forced rollback
+        run: node tests/native/upgrade.mjs
+
       - name: Publish GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           RELEASE_NOTES: ${{ inputs.notes }}
         run: |
           $manifest = Get-Content -Raw "app/Cargo.toml"
@@ -84,7 +125,11 @@ jobs:
           if (-not $match.Success) { throw "Could not read app/Cargo.toml version." }
           $version = $match.Groups[1].Value
           $output = Join-Path $env:GITHUB_WORKSPACE "target/release-package"
-          & gh release create $env:RELEASE_TAG `
+          git fetch --no-tags origin "refs/tags/$env:RELEASE_TAG"
+          if ($LASTEXITCODE -ne 0) { throw "Release tag unavailable" }
+          $commit = git rev-parse 'FETCH_HEAD^{commit}'
+          if ($LASTEXITCODE -ne 0 -or $commit -ne '${{ needs.resolve.outputs.commit }}') { throw "Tag moved after CI" }
+          & gh release create $env:RELEASE_TAG --verify-tag `
             (Join-Path $output "Mirage-$version-x64.zip") `
             (Join-Path $output "mirage-update.json") `
             (Join-Path $output "mirage-update.json.sig") `

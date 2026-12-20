@@ -31,10 +31,12 @@ public static class I {
 [I]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null
 $p = if ($ProcId -ne 0) { Get-Process -Id $ProcId } else { Get-Process -Name $Proc | Select-Object -First 1 }
 $h = [I]::Find([uint32]$p.Id)
+if ($h -eq [IntPtr]::Zero) { throw "Target window not found" }
 if ([I]::GetForegroundWindow() -ne $h) {
   [I]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [I]::SetForegroundWindow($h) | Out-Null; [I]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 200
 }
+if ([I]::GetForegroundWindow() -ne $h) { throw "Could not focus target window" }
 function ToScreen($xy) { $a = $xy.Split(","); $pt = New-Object I+P; $pt.X = [int]$a[0]; $pt.Y = [int]$a[1]; [I]::ClientToScreen($h, [ref]$pt) | Out-Null; return $pt }
 if ($Move) { $pt = ToScreen $Move; [I]::SetCursorPos($pt.X, $pt.Y) | Out-Null; Start-Sleep -Milliseconds 30; $pt.X += 1; [I]::SetCursorPos($pt.X, $pt.Y) | Out-Null; Start-Sleep -Milliseconds 100 }
 if ($Click) {
