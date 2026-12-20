@@ -43,13 +43,18 @@ impl Host {
 
     pub fn emit_bookmarks_to(&self, window: WindowId) {
         let profile = self.bookmark_profile(window);
+        if self.bookmarks_blocked(window) {
+            self.send_to(window, json!({ "kind": "bookmarks", "items": [], "splits": [], "profile": profile }));
+            return;
+        }
         let items = self
             .bookmarks
             .items(&profile)
             .iter()
             .map(bookmark_json)
             .collect::<Vec<_>>();
-        self.send_to(window, json!({ "kind": "bookmarks", "items": items, "profile": profile }));
+        let splits = self.bookmarks.splits(&profile);
+        self.send_to(window, json!({ "kind": "bookmarks", "items": items, "splits": splits, "profile": profile }));
     }
 
     pub fn emit_bookmarks(&self) {
@@ -77,6 +82,28 @@ impl Host {
         let profile = self.bookmark_profile(window);
         match msg["op"].as_str() {
             Some("list") => self.emit_bookmarks_to(window),
+            Some("saveSplit") => {
+                let (Some(left), Some(right)) = (msg["left"].as_u64(), msg["right"].as_u64()) else { return };
+                let name = msg["name"].as_str().unwrap_or_default();
+                let result = self.bookmarks.save_split(&self.state, name, left, right);
+                if result.is_ok() {
+                    self.send_to(window, json!({ "kind": "toast", "text": "Split saved to Bookmarks" }));
+                }
+                self.mutate_bookmarks(window, result);
+            }
+            Some("removeSplit") => {
+                let Some(id) = msg["id"].as_u64() else { return };
+                let result = self.bookmarks.remove_split(&profile, id);
+                self.mutate_bookmarks(window, result);
+            }
+            Some("openSplit") => {
+                let Some(id) = msg["id"].as_u64() else { return };
+                let Some(action) = self.bookmarks.open_split(&profile, id) else {
+                    self.bookmark_error(window, "Saved split not found.");
+                    return;
+                };
+                self.dispatch(action);
+            }
             Some("toggle") => {
                 let Some(tab) = self.visible_tab(window).and_then(|id| self.state.tab(id)) else {
                     self.bookmark_error(window, "Open a page to bookmark.");

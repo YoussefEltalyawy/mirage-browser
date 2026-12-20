@@ -7,6 +7,7 @@ import { BookmarksPage } from "./Bookmarks";
 import HistoryPage from "./History";
 import { IconGlobe, IconSearch } from "./icons";
 import { openMenuAt } from "./Menu";
+import { saveSplitItem } from "./SavedSplits";
 
 /** Keep in sync with SPLIT_GAP in app/src/state.rs and --split-gap in styles.css. */
 const GAP = 8;
@@ -175,6 +176,7 @@ export default function SplitView() {
   const dividerMenu = (e: MouseEvent) => {
     e.preventDefault();
     openMenuAt(e.clientX, e.clientY, [
+      saveSplitItem(),
       { label: "Swap sides", hint: "Ctrl+Shift+\\", onSelect: () => act({ type: "swapSplit" }) },
       { label: "Reset 50 / 50", onSelect: () => act({ type: "setSplitRatio", ratio: 0.5 }) },
       { separator: true },

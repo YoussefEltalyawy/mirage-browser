@@ -3,6 +3,7 @@ import { bookmarkOp, type Bookmark } from "../ipc";
 import { activeTab, bookmarks, bookmarksPanelOpen, currentSpace, openBookmarksPage, setBookmarksPanelOpen } from "../store";
 import { IconEdit, IconGlobe, IconPlus, IconStar, IconTrash } from "./icons";
 import { Button, IconButton, SearchField, TextInput } from "./ui";
+import { SavedSplits } from "./SavedSplits";
 
 const PANEL_N = 7;
 
@@ -186,6 +187,7 @@ export function BookmarksPage() {
             <p class="bm-editor-hint">Use a <code>javascript:</code> URL for a bookmarklet. It runs in the active web page when clicked.</p>
           </div>
         </Show>
+        <SavedSplits query={query()} />
         <div class="bm-list">
           <For
             each={filtered()}
