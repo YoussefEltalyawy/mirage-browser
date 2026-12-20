@@ -1,8 +1,11 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { bookmarkOp, type Bookmark } from "../ipc";
-import { activeTab, bookmarks, bookmarksPanelOpen, currentSpace, openBookmarksPage, setBookmarksPanelOpen } from "../store";
+import { bookmarkOp, on, type Bookmark } from "../ipc";
+import { activeTab, bookmarks, bookmarksPanelOpen, currentProfileKey, currentSpace, isBookmarksTab, openBookmarksPage, setBookmarksPanelOpen } from "../store";
 import { IconEdit, IconGlobe, IconPlus, IconStar, IconTrash } from "./icons";
-import { Button, IconButton, SearchField, TextInput } from "./ui";
+import { Button, IconButton, Select, TextInput } from "./ui";
+import { ManagerSearch } from "./ManagerSearch";
+import { bookmarkAddress, matchesQuery } from "../managerUtils";
+import { showToast } from "../toast";
 
 const PANEL_N = 7;
 
@@ -23,34 +26,45 @@ function openBookmark(bookmark: Bookmark, newTab = false) {
   setBookmarksPanelOpen(false);
 }
 
-function BookmarkRow(p: { bookmark: Bookmark; compact?: boolean; onEdit?: (b: Bookmark) => void; onRemove?: (b: Bookmark) => void }) {
+function BookmarkRow(p: {
+  bookmark: Bookmark;
+  compact?: boolean;
+  onEdit?: (b: Bookmark) => void;
+  onRemove?: (b: Bookmark) => void;
+  disabled?: boolean;
+}) {
   const b = () => p.bookmark;
+  // Bookmarklets require an active web page. In the manager, open the editor.
+  const editOnly = () => !p.compact && b().bookmarklet;
   return (
-    <div
-      class="bm-row"
-      classList={{ compact: !!p.compact }}
-      title={b().bookmarklet ? `${b().title} — bookmarklet` : b().url}
-      onClick={(event) => openBookmark(b(), event.ctrlKey || event.metaKey)}
-      onAuxClick={(event) => {
-        if (event.button !== 1) return;
-        event.preventDefault();
-        openBookmark(b(), true);
-      }}
-    >
-      <span class="bm-icon" classList={{ js: b().bookmarklet }}>
-        <Show when={b().bookmarklet} fallback={<IconGlobe />}><span>JS</span></Show>
-      </span>
-      <span class="bm-meta">
-        <span class="bm-name">{b().title}</span>
-        <span class="bm-url">{bookmarkHost(b().url)}</span>
-      </span>
+    <div class="bm-row" classList={{ compact: !!p.compact }}>
+      <button type="button" class="bm-open"
+        title={b().bookmarklet ? b().title + " — bookmarklet" : b().url}
+        disabled={editOnly() && p.disabled}
+        onClick={(event) => {
+          if (editOnly()) p.onEdit?.(b());
+          else openBookmark(b(), event.ctrlKey || event.metaKey);
+        }}
+        onAuxClick={(event) => {
+          if (event.button !== 1 || editOnly()) return;
+          event.preventDefault();
+          openBookmark(b(), true);
+        }}>
+        <span class="bm-icon" classList={{ js: b().bookmarklet }}>
+          <Show when={b().bookmarklet} fallback={<IconGlobe />}><span>JS</span></Show>
+        </span>
+        <span class="bm-meta">
+          <span class="bm-name">{b().title}</span>
+          <span class="bm-url">{editOnly() ? "Edit bookmarklet · Run from a web page" : bookmarkHost(b().url)}</span>
+        </span>
+      </button>
       <Show when={p.onEdit}>
-        <IconButton title="Edit bookmark" onClick={(event) => { event.stopPropagation(); p.onEdit?.(b()); }}>
+        <IconButton title={"Edit " + b().title} disabled={p.disabled} onClick={() => p.onEdit?.(b())}>
           <IconEdit />
         </IconButton>
       </Show>
       <Show when={p.onRemove}>
-        <IconButton title="Delete bookmark" onClick={(event) => { event.stopPropagation(); p.onRemove?.(b()); }}>
+        <IconButton title={"Delete " + b().title} disabled={p.disabled} onClick={() => p.onRemove?.(b())}>
           <IconTrash />
         </IconButton>
       </Show>
@@ -91,13 +105,13 @@ export function BookmarksPanel() {
           </IconButton>
         </div>
         <Show when={activeTab()}>
-          <div class="bm-current" classList={{ saved: !!currentBookmark() }} onClick={toggleCurrent}>
+          <button type="button" class="bm-current" classList={{ saved: !!currentBookmark() }} onClick={toggleCurrent}>
             <span class="bm-current-star"><IconStar filled={!!currentBookmark()} /></span>
             <span class="bm-meta">
               <span class="bm-name">{activeTab()?.title || bookmarkHost(activeTab()?.url ?? "")}</span>
               <span class="bm-url">{currentBookmark() ? "Saved — click to remove" : "Click to bookmark this page"}</span>
             </span>
-          </div>
+          </button>
         </Show>
         <Show when={bookmarks().length} fallback={<div class="bm-panel-empty">No bookmarks yet</div>}>
           <div class="bm-panel-list">
@@ -138,63 +152,168 @@ export default function BookmarksButton() {
 /** Full-page bookmarks manager (mirage://bookmarks). */
 export function BookmarksPage() {
   const [query, setQuery] = createSignal("");
+  const [sort, setSort] = createSignal("newest");
   const [editing, setEditing] = createSignal<{ id: number | null } | null>(null);
+  const [deleting, setDeleting] = createSignal<Bookmark | null>(null);
   const [title, setTitle] = createSignal("");
   const [url, setUrl] = createSignal("");
-
+  const [saving, setSaving] = createSignal(false);
+  const [failure, setFailure] = createSignal("");
+  let search!: HTMLInputElement;
+  let nameInput!: HTMLInputElement;
+  let timer: ReturnType<typeof setTimeout>;
+  const address = createMemo(() => bookmarkAddress(url()));
+  const error = createMemo(() => {
+    if (!url().trim()) return "";
+    if (!address()) return /^javascript:/i.test(url().trim())
+      ? "Enter a bookmarklet with up to 256 KB of code."
+      : "Use a full web, file or Mirage URL, or a javascript: bookmarklet.";
+    if (bookmarks().some((b) => b.id !== editing()?.id && b.url === address())) return "This address is already bookmarked.";
+    return "";
+  });
   const filtered = createMemo(() => {
-    const q = query().trim().toLowerCase();
-    if (!q) return bookmarks();
-    return bookmarks().filter((bookmark) => `${bookmark.title}\n${bookmark.url}`.toLowerCase().includes(q));
+    const items = bookmarks().filter((b) =>
+      !query().trim() || matchesQuery(query(), b.title, b.url, b.bookmarklet ? "bookmarklet" : bookmarkHost(b.url)));
+    if (sort() === "name") return items.sort((a, b) => a.title.localeCompare(b.title));
+    if (sort() === "site") return items.sort((a, b) => bookmarkHost(a.url).localeCompare(bookmarkHost(b.url)));
+    return items.sort((a, b) => b.createdAt - a.createdAt || b.id - a.id);
   });
 
-  const startAdd = () => {
-    setEditing({ id: null });
+  const startEdit = (b?: Bookmark) => {
+    setDeleting(null);
+    setTitle(b?.title ?? "");
+    setUrl(b?.url ?? "");
+    setFailure("");
+    setEditing({ id: b?.id ?? null });
+    requestAnimationFrame(() => nameInput?.focus());
+  };
+  const dismiss = () => {
+    clearTimeout(timer);
+    setSaving(false);
+    setEditing(null);
+    setDeleting(null);
     setTitle("");
     setUrl("");
+    setFailure("");
   };
-  const startEdit = (bookmark: Bookmark) => {
-    setEditing({ id: bookmark.id });
-    setTitle(bookmark.title);
-    setUrl(bookmark.url);
+  createEffect(() => {
+    currentProfileKey();
+    dismiss();
+    setQuery("");
+  });
+  onCleanup(() => clearTimeout(timer));
+  onCleanup(on("bookmarks", (m) => {
+    if (!saving() || !editing()) return;
+    if (m.profile != null && m.profile !== (currentProfileKey() ?? "")) return;
+    const id = editing()!.id;
+    const found = m.items.some((b) => (id == null || b.id === id) && b.url === address()
+      && (!title().trim() || b.title === title().trim()));
+    if (!found) return;
+    dismiss();
+    setQuery("");
+    showToast(id == null ? "Bookmark added" : "Bookmark updated");
+    search.focus();
+  }));
+
+  const save = (event: Event) => {
+    event.preventDefault();
+    setFailure("");
+    if (saving() || !address() || error() || !editing()) return;
+    const id = editing()!.id;
+    setSaving(true);
+    timer = setTimeout(() => {
+      setSaving(false);
+      setFailure("Save could not be confirmed. Check the address and try again.");
+    }, 5000);
+    bookmarkOp(id == null ? "add" : "update", { id, title: title().trim(), url: address() });
   };
-  const save = () => {
-    if (!url().trim()) return;
-    const id = editing()?.id;
-    if (id == null) bookmarkOp("add", { title: title(), url: url() });
-    else bookmarkOp("update", { id, title: title(), url: url() });
-    setEditing(null);
+  const cancel = () => {
+    dismiss();
+    search.focus();
   };
-  const remove = (bookmark: Bookmark) => bookmarkOp("remove", { id: bookmark.id });
 
   return (
-    <div class="history-page bookmarks-page" data-overlay>
-      <div class="history-col">
-        <div class="history-head">
-          <h1 class="history-title">Bookmarks</h1>
-          <SearchField pill width={260} value={query()} onInput={setQuery} placeholder="Search bookmarks" />
-          <Button icon={<IconPlus />} onClick={startAdd}>Add</Button>
-        </div>
-        <Show when={editing()}>
-          <div class="bm-editor">
-            <TextInput value={title()} onInput={setTitle} placeholder="Name" autofocus />
-            <TextInput value={url()} onInput={setUrl} placeholder="https://example.com or javascript:…" mono />
-            <div class="bm-editor-actions">
-              <Button variant="primary" disabled={!url().trim()} onClick={save}>{editing()?.id == null ? "Add bookmark" : "Save"}</Button>
-              <Button variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
-            </div>
-            <p class="bm-editor-hint">Use a <code>javascript:</code> URL for a bookmarklet. It runs in the active web page when clicked.</p>
+    <div class="history-page bookmarks-page" data-overlay onKeyDown={(e) => {
+      if (e.key === "Escape" && !saving() && (editing() || deleting())) {
+        e.stopPropagation();
+        cancel();
+      }
+    }}>
+      <Show when={!currentSpace()?.private && !currentSpace()?.agent} fallback={
+        <div class="history-empty" role="status">Open a personal Space to manage bookmarks.</div>
+      }>
+        <div class="history-col">
+          <div class="history-head">
+            <h1 class="history-title">Bookmarks</h1>
+            <Button icon={<IconPlus />} disabled={!!editing()} onClick={() => startEdit()}>Add bookmark</Button>
           </div>
-        </Show>
-        <div class="bm-list">
-          <For
-            each={filtered()}
-            fallback={<div class="history-empty">{query() ? "No matches" : "No bookmarks yet"}</div>}
-          >
-            {(bookmark) => <BookmarkRow bookmark={bookmark} onEdit={startEdit} onRemove={remove} />}
-          </For>
+          {/* Saved splits belong here, outside bookmark filtering and editing. */}
+          <div class="mgr-tools">
+            <ManagerSearch value={query()} onInput={(v) => { setDeleting(null); setQuery(v); }}
+              primary={isBookmarksTab} ref={(el) => (search = el)} placeholder="Search names or addresses" />
+            <Select ariaLabel="Sort bookmarks" value={sort()} onChange={setSort} options={[
+              { value: "newest", label: "Newest first" },
+              { value: "name", label: "Name A–Z" },
+              { value: "site", label: "By site" },
+            ]} />
+          </div>
+          <Show when={editing()}>
+            <form class="bm-editor" onSubmit={save} autocomplete="off">
+              <fieldset disabled={saving()}>
+                <legend>{editing()?.id == null ? "New bookmark" : "Edit bookmark"}</legend>
+                <label>Name
+                  <TextInput ref={(el) => (nameInput = el)} value={title()}
+                    onInput={(v) => { setFailure(""); setTitle(v); }} placeholder="Optional" />
+                </label>
+                <label>Address
+                  <TextInput value={url()} onInput={(v) => { setFailure(""); setUrl(v); }}
+                    placeholder="https://example.com" mono />
+                </label>
+              </fieldset>
+              <Show when={error() || failure()}>
+                <div role="alert" class="mgr-error">{error() || failure()}</div>
+              </Show>
+              <p class="bm-editor-hint">
+                A <code>javascript:</code> bookmarklet runs code on the open web page when you select it from Bookmarks.
+              </p>
+              <div class="bm-editor-actions">
+                <Button variant="ghost" disabled={saving()} onClick={cancel}>Cancel</Button>
+                <Button variant="primary" type="submit" disabled={!address() || !!error() || saving()}>
+                  {saving() ? "Saving…" : editing()?.id == null ? "Add bookmark" : "Save changes"}
+                </Button>
+              </div>
+            </form>
+          </Show>
+          <Show when={bookmarks().length}>
+            <p role="status" class="mgr-count">{filtered().length} of {bookmarks().length} bookmarks</p>
+          </Show>
+          <div class="bm-list">
+            <For each={filtered()} fallback={
+              <div class="history-empty" role="status">
+                <Show when={query()} fallback="No bookmarks yet. Save a page with the star in the toolbar.">
+                  <p>No matching bookmarks</p>
+                  <Button onClick={() => { setQuery(""); search.focus(); }}>Clear search</Button>
+                </Show>
+              </div>
+            }>
+              {(bookmark) => (
+                <Show when={deleting()?.id === bookmark.id} fallback={
+                  <BookmarkRow bookmark={bookmark} onEdit={startEdit} onRemove={setDeleting} disabled={!!editing()} />
+                }>
+                  <div class="mgr-confirm">
+                    <span role="alert">Delete “{bookmark.title}”?</span>
+                    <Button variant="ghost" onClick={cancel}>Cancel</Button>
+                    <Button variant="danger" onClick={() => {
+                      bookmarkOp("remove", { id: bookmark.id });
+                      cancel();
+                    }}>Delete bookmark</Button>
+                  </div>
+                </Show>
+              )}
+            </For>
+          </div>
         </div>
-      </div>
+      </Show>
     </div>
   );
 }

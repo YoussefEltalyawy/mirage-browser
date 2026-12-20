@@ -1,6 +1,8 @@
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { act, appUpdateOp, downloadOp, extensionOp, fontsOp, importOp, on, screenshotOp, send, sitesOp, type Settings as S } from "../ipc";
-import { currentSpace,
+import { clearSiteHost, matchesQuery } from "../managerUtils";
+import { ManagerSearch } from "./ManagerSearch";
+import { currentSpace, isSettingsTab,
   currentProfileKey,
   appUpdate,
   defaultScreenshotDir,
@@ -23,10 +25,10 @@ import { currentSpace,
   vaultProfileName,
   type SettingsSection,
   moveSpaceToProfile } from "../store";
-import { IconBot, IconCamera, IconClose, IconDownload, IconFolder, IconGlobe, IconKey, IconPlus, IconPuzzle, IconSidebar, IconSparkle, IconSun, IconUser } from "./icons";
+import { IconBot, IconCamera, IconDownload, IconFolder, IconGlobe, IconKey, IconPlus, IconPuzzle, IconSidebar, IconSparkle, IconSun, IconUser } from "./icons";
 import { AgentsSettings } from "./AgentsSettings";
 import { PasswordsSettings } from "./Passwords";
-import { Button, Dots, Group, IconButton, Kbd, Row, SearchField, Segmented, Select, Slider, Switch, TextInput, useInlineConfirm } from "./ui";
+import { Button, Dots, Group, IconButton, Kbd, Row, Segmented, Select, Slider, Switch, TextInput, useInlineConfirm } from "./ui";
 import { openMenu, reopenMenu, type MenuItem } from "./Menu";
 
 const PRESETS = [262, 228, 200, 172, 152, 96, 46, 24, 0, 340, 300];
@@ -151,10 +153,13 @@ function BrowserImportSettings() {
 
   return (
     <Group title="Import from another browser">
+      <Show when={!importSourcesReady()}>
+        <Row label={<span role="status">Looking for browser profiles…</span>} />
+      </Show>
       <Show when={importSourcesReady() && importSources().length === 0}>
         <p class="m-group-note">No Chrome, Edge or Brave profiles found.</p>
       </Show>
-      <Show when={importSources().length > 0}>
+      <Show when={importSourcesReady() && importSources().length > 0}>
         <Row label="Browser profile">
           <Show
             when={importSources().length <= 3}
@@ -182,7 +187,7 @@ function BrowserImportSettings() {
           <Switch checked={bookmarks()} onChange={setBookmarks} label="Bookmarks and bookmarklets" disabled={agentSpace() || importRunning()} />
         </Row>
         <Row label="Import">
-          <Button variant="primary" disabled={agentSpace() || importRunning() || !selected()} onClick={startImport}>
+          <Button variant="primary" disabled={agentSpace() || importRunning() || !selected() || !(history() || passwords() || bookmarks())} onClick={startImport}>
             {importRunning() ? "Importing…" : "Import"}
           </Button>
         </Row>
@@ -246,7 +251,7 @@ const TITLES: Record<SettingsSection, [string, string]> = {
   appearance: ["Appearance", "Theme, window material, and your space's colour."],
   layout: ["Tabs & layout", "Where the navigation controls live and how the sidebar behaves."],
   shortcuts: ["Keyboard shortcuts", "Quick navigation for tabs, spaces, screenshots, and tools."],
-  passwords: ["Passwords", "Encrypted on your device with Windows DPAPI. Plaintext never leaves your account."],
+  passwords: ["Passwords", "Manage saved logins and generate passwords."],
   sites: ["Sites", "Zoom, permissions and stored data for individual websites in this profile."],
   downloads: ["Downloads", "Where Mirage saves downloaded files and when the downloads panel appears."],
   screenshots: ["Screenshots", "What happens when you capture an area, the visible page, or a full page."],
@@ -254,9 +259,43 @@ const TITLES: Record<SettingsSection, [string, string]> = {
   agents: ["AI Agents", "Let AI coding agents drive Mirage in their own isolated browser profiles."],
 };
 
+// Search public control names only. Mounting every section for a query triggers
+// profile scans, permission reads and vault access, including in split panes.
+type Destination = [SettingsSection, string, string];
+const DESTINATIONS: Destination[] = [
+  ["general", "Search engine", "address command bar google bing duckduckgo brave"],
+  ["general", "Search suggestions", "share queries typing privacy"],
+  ["general", "Import from another browser", "history passwords bookmarks bookmarklets chrome edge brave"],
+  ["general", "Mirage updates", "version check restart install"],
+  ["general", "Reduce motion", "animation transitions interface"],
+  ["profiles", "Profiles", "new create delete rename move spaces personal cookies"],
+  ["profiles", "Links from other apps", "external links default profile"],
+  ["appearance", "Theme", "light dark system colour color mode window material acrylic mica solid"],
+  ["appearance", "Typography", "interface font"],
+  ["appearance", "Space color", "hue intensity accent colour tint"],
+  ["layout", "Navigation", "address toolbar top bar style framed adaptive in page reload back forward"],
+  ["layout", "Sidebar", "auto hide collapse"],
+  ["shortcuts", "Keyboard shortcuts", SHORTCUTS.flat().join(" ")],
+  ["passwords", "Offer to save passwords", "autofill prompt sign in"],
+  ["passwords", "Saved logins", "vault username edit add delete copy import export csv"],
+  ["passwords", "Password generator", "random length symbols"],
+  ["sites", "Permissions", "allow block reset camera microphone location notifications clipboard sensors autoplay midi fonts file access"],
+  ["sites", "Zoom levels", "size reset"],
+  ["sites", "Clear data for a site", "cookies storage sign out"],
+  ["downloads", "Location", "directory folder path save file"],
+  ["downloads", "Ask where to save each file", "dialog download"],
+  ["downloads", "Open the downloads panel when a download starts", "automatic popover"],
+  ["screenshots", "After capture", "copy clipboard save folder png"],
+  ["extensions", "Extensions", "chrome web store install check updates permissions"],
+  ["extensions", "Installed extensions", "enabled disabled options remove"],
+  ["agents", "Allow AI agents to connect", "connections local pipe"],
+  ["agents", "Setup", "cli path node skills recheck"],
+  ["agents", "Profiles", "spaces tasks activity"],
+];
+
 export default function SettingsPage(p: { url?: string }) {
   // Inside a split pane the page follows its own tab's URL rather than the active tab's.
-  const sec = () => {
+  const sec = createMemo(() => {
     if (p.url) {
       const m = p.url.match(/^mirage:\/\/settings\/([a-z]+)/);
       if (m && m[1] === "search") return "general" as const;
@@ -264,8 +303,8 @@ export default function SettingsPage(p: { url?: string }) {
       return m && SECTIONS.includes(m[1]) ? (m[1] as ReturnType<typeof settingsSection>) : ("appearance" as const);
     }
     return settingsSection();
-  };
-  const setSec = setSettingsSection;
+  });
+  const [narrowRail, setNarrowRail] = createSignal(false);
   const [query, setQuery] = createSignal("");
   let searchInput: HTMLInputElement | undefined;
   let navEl: HTMLDivElement | undefined;
@@ -289,17 +328,61 @@ export default function SettingsPage(p: { url?: string }) {
     else setIndPos(null);
   });
 
-  // `/` focuses search unless typing.
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === "/" && !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLTextAreaElement)) {
-      e.preventDefault();
-      searchInput?.focus();
-    }
-  };
-  window.addEventListener("keydown", onKey);
-  onCleanup(() => window.removeEventListener("keydown", onKey));
-
   const searching = () => query().trim().length > 0;
+  const matches = createMemo(() => {
+    const direct: Destination[] = [];
+    const related: Destination[] = [];
+    for (const item of DESTINATIONS) {
+      const [section, label, tags] = item;
+      const title = TITLES[section][0];
+      if (matchesQuery(query(), title, label)) direct.push(item);
+      else if (matchesQuery(query(), title, label, tags)) related.push(item);
+    }
+    return [...direct, ...related];
+  });
+  let main!: HTMLDivElement;
+  const [pending, setPending] = createSignal<Destination | null>(null);
+  const navigate = (s: SettingsSection, target?: Destination) => {
+    setPending(target ?? null);
+    setQuery("");
+    setSettingsSection(s);
+  };
+
+  createEffect(() => {
+    const section = sec();
+    const target = pending();
+    if (searching() || (target && target[0] !== section)) return;
+    const frame = requestAnimationFrame(() => {
+      main.scrollTop = 0;
+      if (!target) return;
+      const match = [...main.querySelectorAll<HTMLElement>(".m-group-title, .m-row-label")]
+        .find((item) => item.textContent?.trim() === target[1]);
+      const destination = match?.closest<HTMLElement>(".m-row, .m-group-wrap")
+        ?? main.querySelector<HTMLElement>(".st-page-title") ?? main;
+      destination.tabIndex = -1;
+      destination.focus({ preventScroll: true });
+      destination.scrollIntoView({ block: "nearest" });
+    });
+    onCleanup(() => cancelAnimationFrame(frame));
+  });
+
+  const search = () => (
+    <ManagerSearch
+      value={query()}
+      onInput={(value) => {
+        setPending(null);
+        setQuery(value);
+        main.scrollTop = 0;
+      }}
+      placeholder="Search settings"
+      primary={isSettingsTab}
+      ref={(input) => (searchInput = input)}
+      onEnter={() => {
+        const first = matches()[0];
+        if (searching() && first) navigate(first[0], first);
+      }}
+    />
+  );
 
   return (
     <div
@@ -314,19 +397,7 @@ export default function SettingsPage(p: { url?: string }) {
     >
       <nav class="st-rail" aria-label="Settings sections">
         <h1 class="st-rail-title">Settings</h1>
-        <SearchField
-          value={query()}
-          onInput={setQuery}
-          placeholder="Search"
-          kbd="/"
-          ref={(el) => (searchInput = el)}
-          onKeyDown={(e) => {
-            if (e.key === "Escape" && query()) {
-              e.stopPropagation();
-              setQuery("");
-            }
-          }}
-        />
+        <Show when={!narrowRail()}>{search()}</Show>
         <div class="st-nav" ref={(el) => (navEl = el)}>
           <span
             class="st-nav-ind"
@@ -346,10 +417,9 @@ export default function SettingsPage(p: { url?: string }) {
                       classList={{ on: !searching() && sec() === item.sec }}
                       data-sec={item.sec}
                       title={item.label}
-                      onClick={() => {
-                        setQuery("");
-                        setSec(item.sec);
-                      }}
+                      aria-label={item.label}
+                      aria-current={!searching() && sec() === item.sec ? "page" : undefined}
+                      onClick={() => navigate(item.sec)}
                     >
                       {item.icon()}
                       <span>{item.label}</span>
@@ -365,9 +435,27 @@ export default function SettingsPage(p: { url?: string }) {
         </div>
       </nav>
 
-      <div class="st-main">
-        <div class="st-content" classList={{ "st-rows-hidden": searching() }}>
-          <Show when={!searching()} fallback={<SearchResults query={query()} />}>
+      <div class="st-main" ref={main}>
+        <div class="st-content">
+          <Show when={narrowRail()}>{search()}</Show>
+          <Show when={searching()}>
+            <h2 class="st-page-title" role="status">{matches().length} settings results</h2>
+            <div class="st-results">
+              <For each={matches()} fallback={
+                <div class="st-no-results">
+                  <p>Try a setting like “theme” or “cookies”.</p>
+                  <Button onClick={() => { setQuery(""); searchInput?.focus(); }}>Clear search</Button>
+                </div>
+              }>
+                {(item) => (
+                  <Row label={item[1]} desc={TITLES[item[0]][0]} onClick={() => navigate(item[0], item)}>
+                    <span aria-hidden="true">→</span>
+                  </Row>
+                )}
+              </For>
+            </div>
+          </Show>
+          <Show when={!searching()}>
             <For each={[sec()]}>
               {(s) => (
                 <div class="st-sec-enter">
@@ -383,62 +471,6 @@ export default function SettingsPage(p: { url?: string }) {
     </div>
   );
 }
-
-/** All sections stacked for search; rows/groups filtered by the query. */
-function SearchResults(p: { query: string }) {
-  const q = () => p.query.trim().toLowerCase();
-
-  // After render, hide non-matching rows/groups/sections.
-  createEffect(() => {
-    p.query;
-    requestAnimationFrame(() => {
-      document.querySelectorAll<HTMLElement>(".st-content .m-row").forEach((row) => {
-        const hay = `${row.dataset.label ?? ""} ${row.dataset.desc ?? ""}`.toLowerCase();
-        row.hidden = !hay.includes(q());
-      });
-      document.querySelectorAll<HTMLElement>(".st-content .m-group-wrap").forEach((wrap) => {
-        const visible = [...wrap.querySelectorAll<HTMLElement>(".m-row")].some((r) => !r.hidden);
-        const title = wrap.querySelector(".m-group-title")?.textContent?.toLowerCase() ?? "";
-        (wrap as HTMLElement).style.display = visible || title.includes(q()) ? "" : "none";
-      });
-      document.querySelectorAll<HTMLElement>(".st-content .st-search-sec").forEach((sec) => {
-        const visible = [...sec.querySelectorAll<HTMLElement>(".m-group-wrap")].some((g) => g.style.display !== "none");
-        const title = sec.querySelector(".st-page-title")?.textContent?.toLowerCase() ?? "";
-        (sec as HTMLElement).style.display = visible || title.includes(q()) ? "" : "none";
-      });
-    });
-  });
-
-  const [empty, setEmpty] = createSignal(false);
-  createEffect(() => {
-    p.query;
-    requestAnimationFrame(() => {
-      const anyVisible = [...document.querySelectorAll<HTMLElement>('.st-content .st-search-sec')].some((s) => s.style.display !== 'none');
-      setEmpty(!anyVisible);
-    });
-  });
-
-  return (
-    <>
-      <Show when={empty()}>
-        <div class="st-no-results">No settings match &ldquo;{p.query}&rdquo;</div>
-      </Show>
-      <div style={empty() ? 'display:none' : ''}>
-        <For each={Object.keys(TITLES) as SettingsSection[]}>
-          {(s) => (
-            <div class="st-search-sec" style={{ "margin-bottom": "36px" }}>
-              <h2 class="st-page-title">{TITLES[s][0]}</h2>
-              <div style={{ height: "12px" }} />
-              <SectionBody sec={s} />
-            </div>
-          )}
-        </For>
-      </div>
-    </>
-  );
-}
-
-const [narrowRail, setNarrowRail] = createSignal(false);
 
 function ProfilesSection() {
   const confirm = useInlineConfirm();
@@ -675,19 +707,63 @@ function SitesSettings() {
   const confirm = useInlineConfirm(15_000);
   const [site, setSite] = createSignal("");
 
+  const [query, setQuery] = createSignal("");
+  const [decision, setDecision] = createSignal("All");
+  const [loading, setLoading] = createSignal(true);
+  const [timedOut, setTimeoutError] = createSignal(false);
+  const host = () => clearSiteHost(site());
+  const permissions = createMemo(() => siteSettings().permissions.filter((entry) => {
+    const status = entry.allow ? "Allowed" : "Blocked";
+    return (decision() === "All" || decision() === status)
+      && matchesQuery(query(), entry.origin, permissionLabels[entry.kind] ?? entry.kind, status);
+  }));
+  const zoom = createMemo(() => siteSettings().zoom.filter((entry) => matchesQuery(query(), entry.host)));
+  let timer: ReturnType<typeof setTimeout>;
+  const refresh = () => {
+    clearTimeout(timer);
+    setTimeoutError(false);
+    setLoading(true);
+    timer = setTimeout(() => { setLoading(false); setTimeoutError(true); }, 10000);
+    sitesOp("list");
+  };
+  onCleanup(on("sites", () => {
+    clearTimeout(timer);
+    setLoading(false);
+    setTimeoutError(false);
+  }));
+  onCleanup(() => clearTimeout(timer));
   createEffect(() => {
     currentProfileKey();
-    sitesOp("list");
+    setQuery("");
+    setDecision("All");
+    setSite("");
+    confirm.cancel();
+    refresh();
   });
 
+  const resetFilters = () => { setQuery(""); setDecision("All"); };
   return (
-    <>
-      <Group title="Zoom levels">
-        <Show when={siteSettings().zoom.length > 0} fallback={<Row label="Sites you zoom are remembered here." />}>
-          <For each={siteSettings().zoom}>
+    <Show when={!currentSpace()?.private} fallback={<p class="m-group-note">Open a regular window to manage saved site settings.</p>}>
+      <div class="mgr-tools">
+        <ManagerSearch value={query()} onInput={setQuery} placeholder="Find a site or permission" />
+        <Select ariaLabel="Permission status" value={decision()} onChange={setDecision}
+          options={["All", "Allowed", "Blocked"].map((value) => ({ value, label: value === "All" ? "All permissions" : value }))} />
+        <Button onClick={refresh} disabled={loading()}>Refresh</Button>
+      </div>
+      <Show when={loading()}><p role="status" class="m-group-note">Loading site settings…</p></Show>
+      <Show when={timedOut()}><p role="alert" class="mgr-error">Site settings took too long to load. Try Refresh.</p></Show>
+      <Group title="Permissions" note="Reset a permission to let the site ask again.">
+        <Show when={!loading() && !timedOut()}>
+          <For each={permissions()} fallback={
+            <Row label={siteSettings().permissions.length ? "No matching permissions" : "No saved permissions"}>
+              <Show when={query() || decision() !== "All"}><Button onClick={resetFilters}>Clear filters</Button></Show>
+            </Row>
+          }>
             {(entry) => (
-              <Row label={entry.host} desc={`${entry.percent}%`}>
-                <Button variant="ghost" onClick={() => sitesOp("resetZoom", { host: entry.host })}>
+              <Row label={entry.origin} desc={permissionLabels[entry.kind] ?? entry.kind}>
+                <span class="st-permission" classList={{ allowed: entry.allow }}>{entry.allow ? "Allowed" : "Blocked"}</span>
+                <Button variant="ghost" title={`Reset ${permissionLabels[entry.kind] ?? entry.kind} for ${entry.origin}`}
+                  onClick={() => sitesOp("removePermission", { origin: entry.origin, permissionKind: entry.kind })}>
                   Reset
                 </Button>
               </Row>
@@ -695,53 +771,45 @@ function SitesSettings() {
           </For>
         </Show>
       </Group>
-      <Group title="Permissions">
-        <Show when={siteSettings().permissions.length > 0} fallback={<Row label="No stored site permissions." />}>
-          <For each={siteSettings().permissions}>
-            {(permission) => (
-              <Row
-                label={`${permissionLabels[permission.kind] ?? "Other"} — ${permission.allow ? "Allowed" : "Blocked"}`}
-                desc={permission.origin}
-              >
-                <Button
-                  variant="ghost"
-                  onClick={() =>
-                    sitesOp("removePermission", {
-                      origin: permission.origin,
-                      permissionKind: permission.kind,
-                    })
-                  }
-                >
-                  Remove
+      <Group title="Zoom levels">
+        <Show when={!loading() && !timedOut()}>
+          <For each={zoom()} fallback={<Row label={siteSettings().zoom.length ? "No matching zoom levels" : "Sites you zoom are remembered here."} />}>
+            {(entry) => (
+              <Row label={entry.host} desc={`${entry.percent}%`}>
+                <Button variant="ghost" title={`Reset zoom for ${entry.host}`} onClick={() => sitesOp("resetZoom", { host: entry.host })}>
+                  Reset
                 </Button>
               </Row>
             )}
           </For>
         </Show>
       </Group>
-      <Group title="Clear data for a site" note="This doesn't clear browsing history or saved passwords.">
-        <Row label="Host or URL">
-          <span style={{ display: "flex", gap: "8px", width: "100%" }}>
-            <span style={{ flex: "1", "min-width": "120px" }}>
-              <TextInput value={site()} onInput={setSite} placeholder="example.com" />
-            </span>
-            <Button
-              variant={confirm.armedKey() === "clear-site" ? "danger" : "ghost"}
-              disabled={!site().trim()}
-              onClick={() =>
-                confirm.arm("clear-site", () => sitesOp("clearSite", { site: site().trim() }))
-              }
-            >
-              {confirm.armedKey() === "clear-site" ? "Confirm" : "Clear"}
-            </Button>
-          </span>
+      <Group title="Clear data for a site" note="Clears cookies, site storage, permissions and zoom. Related sites may sign you out.">
+        <Row label="Host or URL" desc={site().trim() && !host() ? "Enter a domain name or web URL." : undefined}>
+          <TextInput value={site()} onInput={(value) => { confirm.cancel(); setSite(value); }} placeholder="example.com"
+            ref={(input) => input.setAttribute("aria-label", "Site to clear")}
+            onKeyDown={(e) => { if (e.key === "Escape") confirm.cancel(); }} />
+          <Button disabled={!host() || !!confirm.armedKey()} onClick={() => confirm.arm(host()!, () => {})}>Clear…</Button>
         </Row>
+        <Show when={host() && confirm.armedKey() === host()}>
+          <Row label={`Clear data for ${host()}?`} desc="Open tabs for this host will reload.">
+            <Button variant="ghost" onClick={confirm.cancel}>Cancel</Button>
+            <Button variant="danger" onClick={() => confirm.arm(host()!, () => {
+              sitesOp("clearSite", { site: host() });
+              setSite("");
+            })}>Clear data</Button>
+          </Row>
+        </Show>
       </Group>
-    </>
+    </Show>
   );
 }
 
 function SectionBody(p: { sec: SettingsSection }) {
+  const [extensionQuery, setExtensionQuery] = createSignal("");
+  const installed = () => extensions().filter((ext) =>
+    matchesQuery(extensionQuery(), ext.name, ext.enabled ? "enabled" : "disabled", ext.version ?? "", ext.pendingUpdate ? "pending" : ""),
+  );
   return (
     <>
       <Show when={p.sec === "profiles"}>
@@ -1018,11 +1086,17 @@ function SectionBody(p: { sec: SettingsSection }) {
             </>
           }
         >
-          <Row label="Updates" desc={extensionUpdateLabel()} />
-          <Row label="Last checked" desc={lastExtensionCheck()} />
+          <Row label={<span role="status">{extensionUpdateLabel()}</span>}
+            desc={extensionUpdate().lastUpdateCheck ? "Last checked " + lastExtensionCheck() : undefined} />
           <Show when={extensionUpdate().updateError}>
             <Row label="Update error" desc={extensionUpdate().updateError ?? ""} />
           </Show>
+        </Group>
+        <Group title="Installed extensions" actions={
+          <Show when={extensions().length}>
+            <ManagerSearch value={extensionQuery()} onInput={setExtensionQuery} placeholder="Find extensions" />
+          </Show>
+        }>
           <Show
             when={extensions().length > 0}
             fallback={
@@ -1033,7 +1107,7 @@ function SectionBody(p: { sec: SettingsSection }) {
               </Row>
             }
           >
-            <For each={extensions()}>
+            <For each={installed()} fallback={<Row label="No matching extensions"><Button onClick={() => setExtensionQuery("")}>Clear search</Button></Row>}>
               {(ext) => (
                 <>
                   <Row
@@ -1059,7 +1133,7 @@ function SectionBody(p: { sec: SettingsSection }) {
                   </Row>
                   <Show when={ext.pendingUpdate}>
                     <div class="ext-update-card">
-                      <div class="ext-update-card-title">Update to {ext.pendingUpdate?.version} needs new permissions</div>
+                      <div class="ext-update-card-title">Updating {ext.name} to {ext.pendingUpdate?.version} needs new permissions</div>
                       <For each={ext.pendingUpdate?.newPermissions ?? []}>
                         {(permission) => <div class="ext-update-permission">{permission}</div>}
                       </For>
@@ -1069,7 +1143,7 @@ function SectionBody(p: { sec: SettingsSection }) {
                           disabled={extensionUpdate().updateRunning}
                           onClick={() => extensionOp("approveUpdate", { id: ext.id })}
                         >
-                          Approve
+                          Approve update
                         </Button>
                         <Button
                           variant="ghost"
@@ -1104,7 +1178,7 @@ function ExtMenu(p: { id: string; options: boolean; name: string }) {
             <Button variant="ghost" onClick={() => setConfirming(false)}>
               Cancel
             </Button>
-            <Button variant="danger" onClick={() => extensionOp("remove", { id: p.id })}>
+            <Button variant="danger" disabled={extensionUpdate().updateRunning} onClick={() => extensionOp("remove", { id: p.id })}>
               Remove
             </Button>
           </>
@@ -1117,6 +1191,8 @@ function ExtMenu(p: { id: string; options: boolean; name: string }) {
         </Show>
         <Button
           variant="ghost"
+          disabled={extensionUpdate().updateRunning}
+          title={`Remove ${p.name}`}
           onClick={() => {
             setConfirming(true);
             clearTimeout(timer);
@@ -1142,7 +1218,3 @@ export function bindSettingsKeys() {
   window.addEventListener("keydown", onKey);
   onCleanup(() => window.removeEventListener("keydown", onKey));
 }
-
-// silence unused import warnings for icons referenced only in some sections
-void IconClose;
-void on;
