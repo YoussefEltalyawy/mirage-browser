@@ -2,7 +2,7 @@
 
 Notable Mirage releases are documented here. The format is inspired by [Keep a Changelog](https://keepachangelog.com/), and the project uses semantic version numbers.
 
-## [0.14.2] - 2026-12-20
+## [0.14.3] - 2026-12-20
 
 ### Added
 
@@ -40,6 +40,6 @@ Notable Mirage releases are documented here. The format is inspired by [Keep a C
 
 Earlier releases were primarily iterated through GitHub release notes and pull-request history.
 
-[0.14.2]: https://github.com/YoussefEltalyawy/mirage-browser/releases/tag/v0.14.2
+[0.14.3]: https://github.com/YoussefEltalyawy/mirage-browser/releases/tag/v0.14.3
 [0.13.0]: https://github.com/YoussefEltalyawy/mirage-browser/releases/tag/v0.13.0
 [0.12.2]: https://github.com/YoussefEltalyawy/mirage-browser/releases/tag/v0.12.2
