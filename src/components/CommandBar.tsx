@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
 import { act, actTyped, historyOp, nextHistoryRequestId, on, passwordOp, send, type Action, type HistoryHit, type Tab } from "../ipc";
-import { activeTab, commandOpen, currentProfileKey, currentSpace, dark, openSettings, setCommandOpen, setOverviewOpen, setSettingsOpen, state } from "../store";
-import { IconGlobe, IconMask, IconPlus, IconSearch } from "./icons";
+import { activeSplit, activeTab, commandOpen, currentProfileKey, currentSpace, dark, openSettings, setCommandOpen, setOverviewOpen, setSettingsOpen, state } from "../store";
+import { IconCamera, IconCopy, IconDownload, IconFilePdf, IconGear, IconGlobe, IconGrid, IconMask, IconPlus, IconSearch, IconSplit, IconStar } from "./icons";
 
 interface Item {
   key: string;
@@ -84,6 +84,10 @@ function commands(): Item[] {
     }] : []),
     ...(!privateSpace ? [c("reopen", "Reopen closed tab", { type: "reopenClosed" }, "Ctrl+Shift+T")] : []),
     c("pdf", "Open & Edit PDF…", { type: "openPdf" }, "Ctrl+O"),
+    ...(t?.url.startsWith("https://mirage.pdf/") ? [{
+      key: "fit", title: "Fit PDF to width", kind: "command" as const,
+      run: () => { setCommandOpen(false); send({ kind: "pdfFitWidth" }); act({ type: "focusContent" }); },
+    }] : []),
     c("shot", "Screenshot: select area", { type: "screenshot", mode: "region" }, "Ctrl+Shift+S"),
     c("shotv", "Screenshot: visible page", { type: "screenshot", mode: "visible" }),
     c("shotf", "Screenshot: full page", { type: "screenshot", mode: "full" }),
@@ -111,9 +115,28 @@ function commands(): Item[] {
     c("clear", "Clear Today tabs", { type: "clearToday" }),
     ...(!privateSpace ? [c("space", "New space", { type: "newSpace" })] : []),
     ...state.spaces
-      .filter((s) => !privateSpace && !s.private && s.id !== state.currentSpace)
+      .filter((s) => !privateSpace && !s.private && !s.agent && (s.profile ?? null) === currentProfileKey() && s.id !== state.currentSpace)
       .map((s) => c(`sp${s.id}`, `Switch to ${s.name}`, { type: "switchSpace", id: s.id }, `Ctrl+Shift+${state.spaces.indexOf(s) + 1}`)),
   ];
+}
+
+function suggestions(): Item[] {
+  const tab = activeTab();
+  const split = activeSplit() ? "swapsplit" : "splitview";
+  const keys = !tab || tab.url.startsWith("mirage://")
+    ? currentSpace()?.private ? ["pdf", "theme", "settings"] : ["ov", "bookmarks", "downloads"]
+    : tab.url.startsWith("https://mirage.pdf/") ? ["shot", split, "fit"]
+    : activeSplit() ? ["swapsplit", "unsplit", "shot"] : ["splitview", "shot", "copy"];
+  const icons: Record<string, () => JSX.Element> = {
+    splitview: IconSplit, swapsplit: IconSplit, unsplit: IconSplit, shot: IconCamera, fit: IconFilePdf,
+    copy: IconCopy, ov: IconGrid, bookmarks: () => <IconStar />, downloads: IconDownload, pdf: IconFilePdf,
+  };
+  const available = commands();
+  return keys.flatMap((key) => {
+    const item = available.find((c) => c.key === key);
+    const Icon = icons[key] ?? IconGear;
+    return item ? [{ ...item, icon: <Icon /> }] : [];
+  });
 }
 
 export default function CommandBar() {
@@ -178,6 +201,7 @@ export default function CommandBar() {
     if (!q) {
       const recent = [...tabs].sort((a, b) => b.lastActive - a.lastActive).slice(0, 6);
       return [
+        ...suggestions(),
         ...recent.map((t): Item => ({
           key: `t${t.id}`, kind: "tab", title: t.title || host(t.url), subtitle: badge(t) ?? host(t.url),
           icon: <TabIcon tab={t} />, run: run({ type: "activate", id: t.id }),
@@ -244,6 +268,11 @@ export default function CommandBar() {
     }, 110);
   };
   const choose = (i: number) => items()[i]?.run();
+
+  createEffect(() => {
+    const index = sel();
+    if (commandOpen()) requestAnimationFrame(() => input?.closest(".cmd")?.querySelectorAll(".cmd-item")[index]?.scrollIntoView({ block: "nearest" }));
+  });
 
   const onKey = (e: KeyboardEvent) => {
     const n = items().length;

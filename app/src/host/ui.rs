@@ -179,6 +179,13 @@ impl Host {
                 }
                 Err(e) => eprintln!("[mirage] bad action from UI: {e}"),
             },
+            Some("pdfFitWidth") => {
+                if let Some(tab) = self.visible_tab(w).filter(|id| self.state.tab(*id).is_some_and(|t| super::pdf::is_pdf_editor_url(&t.url))) {
+                    if let Some(view) = self.views.get(&tab) {
+                        unsafe { let _ = view.core.PostWebMessageAsJson(&HSTRING::from(r#"{"fitWidth":true}"#)); }
+                    }
+                }
+            }
             Some("find") => {
                 self.focus_from_window(w);
                 self.on_find_message(w, &msg);

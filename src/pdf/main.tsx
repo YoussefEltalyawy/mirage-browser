@@ -783,13 +783,13 @@ function PdfApp() {
     }
   };
 
-  const toggleFit = () => {
+  const toggleFit = (widthOnly = false) => {
     const p0 = pages()[0];
     if (!p0 || !viewport) return;
     const swapped = rotation() % 180 !== 0;
     const pw = swapped ? p0.height : p0.width;
     const ph = swapped ? p0.width : p0.height;
-    if (fitWidthMode()) {
+    if (!widthOnly && fitWidthMode()) {
       const scale = Math.max(0.4, (viewport.clientHeight - 40) / ph);
       setZoom(Math.round(scale * 100) / 100);
       setFitWidthMode(false);
@@ -830,7 +830,8 @@ function PdfApp() {
   onMount(async () => {
     document.title = fileName;
     webview?.addEventListener("message", (e) => {
-      const d = e.data as { saved?: boolean } | null;
+      const d = e.data as { saved?: boolean; fitWidth?: boolean } | null;
+      if (d?.fitWidth) toggleFit(true);
       if (d?.saved) setSavedIdx(histIdx());
     });
 
@@ -948,7 +949,7 @@ function PdfApp() {
 
             <div class="tb-sep" />
 
-            <button class="ibtn" title={fitWidthMode() ? "Fit to page" : "Fit to width"} onClick={toggleFit}>
+            <button class="ibtn" title={fitWidthMode() ? "Fit to page" : "Fit to width"} onClick={() => toggleFit()}>
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="3" width="16" height="18" rx="2" /><path d="M8 10h8M8 14h8" /></svg>
             </button>
             <button class="ibtn" title="Rotate counterclockwise" onClick={() => setRotation((r) => (r + 270) % 360)}>
