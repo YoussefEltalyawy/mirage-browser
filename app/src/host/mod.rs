@@ -874,6 +874,7 @@ impl Host {
                 "sidebarCollapsed": s.sidebar_collapsed_of(w),
                 "closed": closed,
                 "tabUndo": s.tab_undo_notice(w),
+                "homeTask": s.home_task(s.space_of(w)).map(|c| json!({ "url": c.url, "title": c.title, "space": c.space })),
                 "settings": s.settings,
                 "profiles": s.profiles,
                 "splits": s.splits,

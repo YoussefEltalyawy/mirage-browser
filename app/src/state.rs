@@ -190,6 +190,10 @@ pub struct Tab {
     /// User profile this essential belongs to (None = Personal). Only meaningful for essentials.
     #[serde(default)]
     pub essential_profile: Option<String>,
+    /// Only user tabs with known provenance can surface on Space Home.
+    /// Old sessions, agent tabs and tabs carried across profiles opt out.
+    #[serde(default)]
+    home_eligible: bool,
 }
 
 /// Agent ownership of a task space (the ego bindings contract).
@@ -239,6 +243,8 @@ pub struct Closed {
     pub title: String,
     pub favicon: Option<String>,
     pub space: SpaceId,
+    #[serde(default)]
+    home_eligible: bool,
 }
 
 /// A user profile (Arc-style): own cookies/storage, Essentials, passwords and extensions.
@@ -689,6 +695,7 @@ impl State {
                 t.pinned = false;
             }
             if !spaces.contains(&t.space) {
+                t.home_eligible = false;
                 t.space = first;
             }
         }
@@ -1190,6 +1197,7 @@ impl State {
             .filter(|a| self.tab(*a).is_some_and(|t| !t.essential && t.space == space && !t.pinned))
             .and_then(|a| self.index_of(a))
             .map_or_else(|| self.section_index(space, false), |i| i + 1);
+        let home_eligible = self.space(space).is_some_and(|s| !s.is_agent() && !s.is_private());
         self.tabs.insert(
             at,
             Tab {
@@ -1213,6 +1221,7 @@ impl State {
                 keep_awake: false,
                 opener: None,
                 essential_profile: None,
+                home_eligible,
             },
         );
         if is_internal_url(&self.tabs[at].url) {
@@ -1440,9 +1449,25 @@ impl State {
         if self.space(tab.space).is_some_and(Space::is_private) {
             return;
         }
-        self.closed.push(Closed { url: tab.url, title: tab.title, favicon: tab.favicon, space: tab.space });
+        let home_eligible = tab.home_eligible && !tab.essential && self.space(tab.space).is_some_and(|s| !s.is_agent());
+        self.closed.push(Closed { url: tab.url, title: tab.title, favicon: tab.favicon, space: tab.space, home_eligible });
         let excess = self.closed.len().saturating_sub(MAX_CLOSED);
         self.closed.drain(..excess);
+    }
+
+    /// Closed tabs are newest-last. The command bar snapshot only has the last
+    /// ten globally, which can omit the current Space entirely.
+    pub fn home_task(&self, id: SpaceId) -> Option<&Closed> {
+        let space = self.space(id)?;
+        if space.active.is_some() || space.is_agent() || space.is_private() {
+            return None;
+        }
+        self.closed.iter().rev().find(|c| {
+            c.space == id && c.home_eligible && Url::parse(&c.url).is_ok_and(|url| {
+                matches!(url.scheme(), "http" | "https") && url.username().is_empty() && url.password().is_none()
+                    && !matches!(url.host_str(), Some("mirage.ui" | "mirage.pdf"))
+            })
+        })
     }
 
     fn step(&mut self, delta: isize, fx: &mut Vec<Effect>) {
@@ -1467,6 +1492,8 @@ impl State {
         let mut tab = self.tabs.remove(i);
         if essential {
             tab.essential = true;
+            // Essentials can outlive their original Space and its profile.
+            tab.home_eligible = false;
             tab.pinned = false;
             tab.essential_profile = self.space(self.current_space).and_then(|s| s.profile.clone());
             if tab.pinned_url.is_none() {
@@ -1814,6 +1841,9 @@ impl State {
                     let mut tab = self.tabs.remove(i);
                     tab.essential = false;
                     tab.space = space;
+                    if cross_profile {
+                        tab.home_eligible = false;
+                    }
                     tab.pinned = false;
                     tab.pinned_url = None;
                     // Moving across profiles: the webview belongs to the old profile,
@@ -1847,6 +1877,7 @@ impl State {
                     if let Some(t) = self.tab_mut(id) {
                         t.title = c.title;
                         t.favicon = c.favicon;
+                        t.home_eligible &= c.home_eligible && t.space == c.space;
                     }
                 }
             }
@@ -2161,6 +2192,7 @@ impl State {
                             keep_awake: false,
                             opener: None,
                             essential_profile: None,
+                            home_eligible: false,
                         },
                     );
                     self.splits.push(Split { left: active, right: picker, ratio: 0.5 });
@@ -2356,6 +2388,9 @@ impl State {
                 if self.space(id).is_some_and(Space::is_private) {
                     return;
                 }
+                for tab in self.tabs.iter_mut().filter(|tab| tab.space == id && !tab.essential) {
+                    tab.home_eligible = false;
+                }
                 if let Some(s) = self.space_mut(id) {
                     s.finished_at = None;
                     match s.agent.as_mut() {
@@ -2505,6 +2540,7 @@ impl State {
                 keep_awake: false,
                 opener: None,
                 essential_profile: None,
+                home_eligible: false,
             },
         );
         self.set_active(space, Some(id));
@@ -2517,6 +2553,13 @@ impl State {
     /// Discards all live non-essential tabs of a space (their webviews belong to
     /// the old profile) and re-shows the active one, which re-creates in the new profile.
     fn recreate_space_tabs(&mut self, space: SpaceId, fx: &mut Vec<Effect>) {
+        // A profile move preserves the Space ID, including on profile deletion.
+        for closed in self.closed.iter_mut().filter(|c| c.space == space) {
+            closed.home_eligible = false;
+        }
+        for tab in self.tabs.iter_mut().filter(|t| !t.essential && t.space == space) {
+            tab.home_eligible = false;
+        }
         let ids: Vec<TabId> = self
             .tabs
             .iter()
@@ -2810,6 +2853,51 @@ mod tests {
         let fx = s.reduce(Action::NewTab { url: Some("x.com".into()) });
         assert_eq!(order(&s), vec![4, 3, 2]);
         assert!(matches!(fx[..], [Effect::Hide(3), Effect::Create(4, _)]));
+    }
+
+    #[test]
+    fn home_task_is_local_to_an_empty_space_and_stops_at_profile_changes() {
+        let mut s = with(1);
+        s.reduce(Action::CloseTab { id: None });
+        s.reduce(Action::NewSpace { name: None, profile: None });
+        assert!(s.home_task(s.current_space).is_none());
+        s.reduce(Action::NewTab { url: Some("https://elsewhere.example".into()) });
+        s.reduce(Action::CloseTab { id: None });
+        s.reduce(Action::SwitchSpace { id: 1 });
+        s.reduce(Action::OpenInternal { url: "mirage://history".into() });
+        assert!(s.home_task(1).is_none());
+        s.reduce(Action::CloseTab { id: None });
+        let mut s = s.persistable().restored();
+        assert_eq!(s.home_task(1).unwrap().url, "https://e0.com/");
+        s.reduce(Action::NewTab { url: Some("https://personal.example".into()) });
+        s.reduce(Action::CreateProfile { name: "Work".into(), move_space: Some(1) });
+        s.reduce(Action::CloseTab { id: None });
+        assert!(s.home_task(1).is_none());
+    }
+
+    #[test]
+    fn home_task_skips_legacy_and_sensitive_records() {
+        let mut s = with(1);
+        s.reduce(Action::CloseTab { id: None });
+        let mut legacy = serde_json::to_value(&s).unwrap();
+        legacy["closed"][0].as_object_mut().unwrap().remove("homeEligible").unwrap();
+        let loaded: State = serde_json::from_value(legacy).unwrap();
+        assert!(loaded.restored().home_task(1).is_none());
+        for url in ["https://user@example.org/", "https://mirage.ui/index.html", "file:///C:/report.pdf"] {
+            s.closed[0].url = url.into();
+            assert!(s.home_task(1).is_none());
+        }
+    }
+
+    #[test]
+    fn home_task_excludes_agent_tabs_even_after_personal_space_is_released() {
+        let mut s = with(1);
+        s.reduce(Action::AgentClaimSpace { agent: "test".into(), id: 1, name: None });
+        s.reduce(Action::AgentNewTab { space: 1, url: "https://task.example".into() });
+        s.reduce(Action::AgentCompleteSpace { id: 1 });
+        s.reduce(Action::CloseTab { id: None });
+        s.reduce(Action::CloseTab { id: None });
+        assert!(s.home_task(1).is_none());
     }
 
     #[test]
@@ -4470,6 +4558,7 @@ mod tests {
             title: String::new(),
             favicon: None,
             space: private_space,
+            home_eligible: false,
         });
         s.splits.push(Split { left: normal_tab, right: private_tab, ratio: 0.5 });
 

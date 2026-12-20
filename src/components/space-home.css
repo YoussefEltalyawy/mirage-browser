@@ -1,0 +1,267 @@
+.space-home {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  overflow: auto;
+  container-type: inline-size;
+  border-radius: inherit;
+  background: var(--m-bg);
+  color: var(--m-text);
+  font-size: 13px;
+}
+
+.home-body {
+  width: min(540px, 90%);
+  margin: auto;
+  padding: 28px 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+}
+
+/* The same small landscapes scale down to the artwork picker and Space cards. */
+.home-scene {
+  --ink: color-mix(in oklch, oklch(65% 0.15 var(--hue)) 65%, var(--m-text));
+  --mist: color-mix(in srgb, var(--ink) 15%, var(--m-bg));
+  display: block;
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 3.4;
+  background: var(--m-bg);
+  pointer-events: none;
+}
+.home-body > .home-scene {
+  width: min(100%, 390px);
+  justify-self: center;
+  mask-image: linear-gradient(to right, transparent, black 24% 76%, transparent);
+}
+.home-scene::before,
+.home-scene::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.home-scene[data-art="Horizon"] {
+  background:
+    radial-gradient(circle closest-side at 57% 48%, var(--ink) 0 68%, transparent 69%),
+    radial-gradient(ellipse 48% 80% at 57% 80%, var(--mist), transparent);
+}
+.home-scene[data-art="Horizon"]::before {
+  background:
+    radial-gradient(ellipse 73% 65% at 17% 114%, var(--mist) 99%, transparent 100%),
+    radial-gradient(ellipse 68% 65% at 97% 106%, color-mix(in srgb, var(--ink) 36%, var(--m-bg)) 99%, transparent 100%);
+}
+.home-scene[data-art="Horizon"]::after {
+  background:
+    radial-gradient(ellipse 72% 51% at 4% 114%, var(--m-bg) 99%, transparent 100%),
+    radial-gradient(ellipse 73% 51% at 92% 115%, var(--m-bg) 99%, transparent 100%);
+}
+.home-scene[data-art="Orbit"] {
+  background: radial-gradient(circle closest-side at center, var(--mist), var(--ink) 57%, transparent 58%);
+}
+.home-scene[data-art="Orbit"]::before {
+  inset: 30% 22%;
+  border: 1px solid var(--ink);
+  border-radius: 50%;
+  rotate: -12deg;
+  mask-image: linear-gradient(transparent 24%, black 60%);
+}
+.home-scene[data-art="Orbit"]::after {
+  background:
+    radial-gradient(circle closest-side at 25% 23%, var(--ink) 13%, transparent 15%),
+    radial-gradient(circle closest-side at 72% 66%, var(--ink) 14%, transparent 16%);
+}
+.home-scene[data-art="Tides"]::before,
+.home-scene[data-art="Tides"]::after {
+  inset: 0 -15%;
+  background: repeating-radial-gradient(ellipse 57% 100% at 15% 120%, transparent 0 5px, var(--ink) 6px, transparent 7px);
+  mask-image: linear-gradient(transparent, black 65%, transparent);
+}
+.home-scene[data-art="Tides"]::after {
+  rotate: 180deg;
+}
+.ov-thumb > .home-scene {
+  position: absolute;
+  inset: auto 0 0;
+  background-color: transparent;
+  opacity: 0.65;
+}
+.ov-thumb > .home-scene + .ov-initial {
+  position: relative;
+  color: var(--m-text);
+}
+
+.space-home h1 {
+  font: 600 clamp(24px, 7cqi, 36px)/1.15 var(--font-display);
+  letter-spacing: -0.035em;
+  margin: 0 0 6px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.space-home h1 span {
+  margin-inline-end: 0.32em;
+  color: var(--m-accent-text);
+}
+.space-home form {
+  display: flex;
+  align-items: center;
+  padding: 0 11px 0 5px;
+  background: var(--m-group);
+  border-radius: 16px;
+  box-shadow: var(--m-group-shadow), 0 7px 24px -12px rgb(0 0 0 / 20%);
+}
+.space-home form:focus-within {
+  box-shadow: 0 0 0 2px var(--m-accent-ring), 0 10px 25px -14px var(--m-accent-ring);
+}
+.space-home form .m-search {
+  height: 52px;
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.space-home form .m-search-icon {
+  left: 13px;
+  width: 18px;
+  height: 18px;
+  color: var(--m-text-2);
+}
+.space-home form .m-search input {
+  padding-left: 41px;
+  font-size: 15px;
+}
+.space-home input::placeholder { color: var(--m-text-2); }
+.home-keys { display: flex; gap: 4px; }
+.home-links, .space-home footer, .home-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.home-links button {
+  width: 80px;
+  max-width: 100%;
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  padding: 8px 3px;
+  border-radius: var(--m-r-group);
+  font-size: 12px;
+}
+.home-links span, .home-glyph, .home-swatch {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--m-r-ctl);
+  background: var(--m-fill);
+  font-size: 16px;
+}
+.home-links span {
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  background: var(--m-group);
+  box-shadow: var(--m-group-shadow);
+  font-weight: 600;
+}
+.home-continue, .home-panel {
+  border-radius: var(--m-r-pop);
+  background: var(--m-group);
+  box-shadow: var(--m-group-shadow);
+}
+.home-continue {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 14px;
+  padding: 14px 18px;
+  font-size: 12px;
+  color: var(--m-text-2);
+}
+.home-continue span { flex: 1; }
+.home-continue bdi {
+  display: block;
+  margin-top: 3px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--m-text);
+}
+.home-links bdi, .home-continue bdi, .home-continue span, .home-options span {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.space-home button { cursor: pointer; }
+.space-home button:focus-visible {
+  outline: 2px solid var(--m-accent-text);
+  outline-offset: 2px;
+}
+.home-continue:hover, .home-links button:hover, .home-options label:hover, .home-glyph:hover {
+  background: var(--m-fill-hover);
+}
+.home-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: stretch;
+  gap: 14px;
+  padding: 18px;
+  overflow-wrap: anywhere;
+}
+.home-panel p {
+  margin: 5px 0 0;
+  color: var(--m-text-2);
+  line-height: 1.5;
+}
+.home-panel strong { font-weight: 600; }
+.home-tour strong { font-size: 15px; }
+.home-controls { justify-content: flex-start; }
+.home-controls > :first-child { margin-right: auto; }
+.home-tour .home-controls span { font-size: 12px; color: var(--m-text-2); }
+.home-customize { outline: none; }
+.home-customize > .m-btn { justify-self: end; }
+.home-controls .m-input { width: 80px; }
+.home-swatch {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: hsl(var(--color) 55% 44%);
+  color: white;
+}
+.home-art-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(90px, 100%), 1fr));
+  gap: 8px;
+}
+.home-art-choices button {
+  padding: 6px;
+  border-radius: var(--m-r-ctl);
+  background: var(--m-bg);
+  font-size: 12px;
+}
+.home-art-choices .home-scene { margin-bottom: 4px; }
+.home-customize button[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--m-group), 0 0 0 4px var(--m-accent-ring);
+}
+.home-options {
+  max-height: 150px;
+  overflow-y: auto;
+  accent-color: var(--m-accent);
+}
+.home-options label {
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  align-items: center;
+  border-radius: var(--m-r-ctl);
+}
+.reduce-motion .space-home .m-switch.on .m-switch-knob { left: 16px; }
+@container (max-width: 460px) {
+  .home-controls > span:first-child:not(:has(+ .m-switch)) { flex-basis: 100%; }
+  .home-panel { padding: 12px; }
+  .home-keys { display: none; }
+  .home-links button { width: 68px; }
+}

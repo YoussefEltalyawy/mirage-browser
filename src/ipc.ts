@@ -196,6 +196,7 @@ export interface Snapshot {
   sidebarCollapsed: boolean;
   closed: Closed[];
   tabUndo?: { token: number; cleared: number } | null;
+  homeTask?: Closed | null;
   settings: Settings;
   profiles?: UserProfile[];
   splits?: Split[];

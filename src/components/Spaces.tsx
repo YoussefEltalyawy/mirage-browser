@@ -1,4 +1,5 @@
 import { spaceTarget } from "./TabDrop";
+import { firstGlyph, homePreferences } from "../spaceHome";
 import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { act, type Space } from "../ipc";
 import { currentSpace, moveSpaceToProfile, state } from "../store";
@@ -248,6 +249,7 @@ export function SpaceBar() {
             <button
               class="space-dot"
               data-space-id={s.id}
+              aria-label={s.name}
               data-drop={spaceTarget()?.space.id === s.id ? (spaceTarget()?.blocked ? "blocked" : "move") : undefined}
               classList={{ active: s.id === state.currentSpace, agent: !!s.agent, private: !!s.private, "other-window": state.otherWindowSpaces.includes(s.id) }}
               style={{ "--h": s.hue }}
@@ -264,7 +266,7 @@ export function SpaceBar() {
               onDblClick={() => startRename(s)}
               onContextMenu={(e) => !s.private && openMenu(e, spaceMenu(s))}
             >
-              {s.name.trim().charAt(0).toUpperCase()}
+              {homePreferences(s).icon || firstGlyph(s.name).toUpperCase()}
               <Show when={s.agent}>
                 <span class="space-dot-bot"><IconBot /></span>
               </Show>
