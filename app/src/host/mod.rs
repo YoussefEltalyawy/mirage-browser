@@ -864,6 +864,7 @@ impl Host {
                 "tabs": s.tabs,
                 "sidebarCollapsed": s.sidebar_collapsed_of(w),
                 "closed": closed,
+                "tabUndo": s.tab_undo_notice(w),
                 "settings": s.settings,
                 "profiles": s.profiles,
                 "splits": s.splits,
@@ -992,6 +993,12 @@ impl Host {
     }
 
     fn dispatch_inner(&mut self, action: Action, typed: bool) {
+        // The Undo notice times out independently of page input and session writes.
+        if matches!(action, Action::DismissTabUndo { .. }) {
+            self.state.reduce(action);
+            self.emit_state();
+            return;
+        }
         let profile_before = self.state.current_profile();
         let focused_before = self.state.focused_window;
         let visible_before = self.visible_tab(focused_before);

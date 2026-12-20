@@ -6,6 +6,8 @@ use url::Url;
 
 use crate::omnibox;
 
+mod tab_drop;
+
 pub type TabId = u64;
 pub type SpaceId = u64;
 pub type WindowId = u64;
@@ -271,6 +273,10 @@ pub struct State {
     pub splits: Vec<Split>,
     #[serde(skip)]
     pub restarted_agent_spaces: Vec<SpaceId>,
+    #[serde(skip)]
+    tab_undo: Option<tab_drop::TabUndo>,
+    #[serde(skip)]
+    undo_generation: u64,
 }
 
 /// User preferences (persisted with the session).
@@ -385,6 +391,8 @@ impl Default for State {
             profiles: Vec::new(),
             splits: Vec::new(),
             restarted_agent_spaces: Vec::new(),
+            tab_undo: None,
+            undo_generation: 0,
         }
     }
 }
@@ -438,6 +446,10 @@ pub enum Action {
     MoveToSpace { id: TabId, space: SpaceId },
     ReopenClosed,
     ClearToday,
+    DropOnSpace { id: TabId, space: SpaceId },
+    SplitAtEdge { id: TabId, active: TabId, left: bool },
+    UndoTabChange { token: u64 },
+    DismissTabUndo { token: u64 },
     NewSpace {
         name: Option<String>,
         #[serde(default)]
@@ -596,6 +608,7 @@ pub fn now_ms() -> u64 {
 impl State {
     /// Normalizes a state loaded from disk: nothing is live yet, ids are consistent.
     pub fn restored(mut self) -> Self {
+        self.tab_undo = None;
         let private_spaces: std::collections::HashSet<SpaceId> =
             self.spaces.iter().filter(|space| space.is_private()).map(|space| space.id).collect();
         if !private_spaces.is_empty() {
@@ -768,6 +781,7 @@ impl State {
 
     pub fn persistable(&self) -> Self {
         let mut state = self.clone();
+        state.tab_undo = None;
         let private_spaces: std::collections::HashSet<SpaceId> =
             state.spaces.iter().filter(|space| space.is_private()).map(|space| space.id).collect();
         let private_tabs: std::collections::HashSet<TabId> = state
@@ -1608,6 +1622,7 @@ impl State {
     }
 
     pub fn reduce(&mut self, action: Action) -> Vec<Effect> {
+        self.invalidate_tab_undo(&action);
         let mut fx = Vec::new();
         match action {
             Action::NewTab { url: None } | Action::CommandBar => fx.push(Effect::Ui("command-bar")),
@@ -1722,7 +1737,9 @@ impl State {
                 }
             }
             Action::ForceCloseTab { id } => self.force_close(id, fx),
-            Action::Move { id, before, pinned, essential } => self.place(id, before, pinned, essential),
+            Action::Move { id, before, pinned, essential } => {
+                self.drop_in_sidebar(id, before, pinned, essential);
+            }
             Action::Duplicate { id } => {
                 if let Some(url) = self.tab(id).and_then(|t| Url::parse(&t.url).ok()) {
                     self.open_at(url, Some(id), fx);
@@ -1740,6 +1757,14 @@ impl State {
                     }
                 }
             }
+            Action::DropOnSpace { id, space } => {
+                if self.can_drop_on_space(id, space) {
+                    self.reduce_inner(Action::MoveToSpace { id, space }, fx);
+                }
+            }
+            Action::SplitAtEdge { id, active, left } => self.split_at_edge(id, active, left, fx),
+            Action::UndoTabChange { token } => self.undo_tab_change(token, fx),
+            Action::DismissTabUndo { token } => self.dismiss_tab_undo(token),
             Action::MoveToSpace { id, space } => {
                 // Tabs carry their space's WebView2 profile; never move across profiles.
                 let src = self.tab(id).map(|t| if t.essential { self.current_space } else { t.space });
@@ -1754,13 +1779,18 @@ impl State {
                     && !agent_involved
                     && !private_mismatch;
                 if valid {
+                    if self.can_drop_on_space(id, space) {
+                        self.remember_move(id);
+                    }
+                    let visible = self.is_visible(id);
+                    let partner = self.split_of(id).map(|sp| if sp.left == id { sp.right } else { sp.left });
                     if self.remove_splits_for(&[id]) {
                         fx.push(Effect::Relayout);
                     }
                     let old = self.tab(id).map(|t| if t.essential { self.current_space } else { t.space }).expect("exists");
                     let was_active = self.spaces.iter().any(|s| s.active == Some(id));
-                    let next = if was_active { self.neighbor(id) } else { None };
-                    if was_active && self.active() == Some(id) && self.tab(id).is_some_and(|t| t.life != Life::Discarded) {
+                    let next = if was_active { partner.or_else(|| self.neighbor(id)) } else { None };
+                    if visible && self.tab(id).is_some_and(|t| t.life != Life::Discarded) {
                         fx.push(Effect::Hide(id));
                     }
                     let i = self.index_of(id).expect("exists");
@@ -1812,6 +1842,7 @@ impl State {
                     .filter(|t| !t.essential && t.space == space && !t.pinned && !vis.contains(&t.id))
                     .map(|t| t.id)
                     .collect();
+                self.remember_clear(&ids);
                 self.remove_tabs(&ids, fx);
             }
             Action::NewSpace { name, profile } => {
@@ -2828,6 +2859,162 @@ mod tests {
         assert_eq!(s.tab(3).unwrap().pinned_url.as_deref(), Some("https://e1.com/"));
         s.reduce(Action::Move { id: 2, before: None, pinned: false, essential: false });
         assert_eq!(order(&s), vec![3, 4, 2]);
+    }
+
+    #[test]
+    fn split_at_edge_orders_panes_and_rejects_stale_targets() {
+        for left in [true, false] {
+            let mut s = with(3);
+            let fx = s.reduce(Action::SplitAtEdge { id: 2, active: 4, left });
+            let split = s.active_split().unwrap();
+            assert_eq!((split.left, split.right), if left { (2, 4) } else { (4, 2) });
+            assert!(fx.contains(&Effect::Show(2)) && fx.contains(&Effect::Relayout));
+            assert_eq!(s.active(), Some(2));
+            let before = s.splits.clone();
+            assert!(s.reduce(Action::SplitAtEdge { id: 3, active: 4, left }).is_empty());
+            assert_eq!(s.splits, before);
+        }
+    }
+
+    #[test]
+    fn drops_refuse_other_profiles_private_agent_and_foreign_tabs() {
+        let mut s = with(3);
+        add_space(&mut s, 10, "Work", None);
+        s.space_mut(10).unwrap().profile = Some("work".into());
+        add_space(&mut s, 11, "Private", None);
+        s.space_mut(11).unwrap().private = true;
+        add_space(&mut s, 12, "Task", None);
+        s.space_mut(12).unwrap().agent = Some(AgentSpace::default());
+        s.tab_mut(2).unwrap().space = 10;
+        for space in [1, 10, 11, 12, 13] {
+            assert!(s.reduce(Action::DropOnSpace { id: 4, space }).is_empty());
+        }
+        s.reduce(Action::Move { id: 2, before: None, pinned: false, essential: true });
+        s.reduce(Action::Move { id: 4, before: Some(2), pinned: false, essential: false });
+        s.reduce(Action::SplitAtEdge { id: 2, active: 4, left: false });
+        assert!(!s.tab(2).unwrap().essential);
+        assert_eq!(order(&s), vec![4, 3]);
+        assert!(s.splits.is_empty());
+        assert!(s.tab_undo_notice(1).is_none());
+    }
+
+    #[test]
+    fn undo_move_restores_position_and_pinned_home_without_reverting_live_page() {
+        let mut s = with(3);
+        add_space(&mut s, 10, "Other", None);
+        s.reduce(Action::Move { id: 4, before: None, pinned: true, essential: false });
+        let stale = s.tab_undo_notice(1).unwrap().token;
+        let home = s.tab(4).unwrap().pinned_url.clone();
+        let fx = s.reduce(Action::DropOnSpace { id: 4, space: 10 });
+        assert!(fx.contains(&Effect::Hide(4)) && !fx.contains(&Effect::Close(4)));
+        assert_eq!(s.active(), Some(3));
+        let token = s.tab_undo_notice(1).unwrap().token;
+        s.reduce(Action::UndoTabChange { token: stale });
+        assert_eq!(s.tab(4).unwrap().space, 10);
+        s.tab_mut(4).unwrap().url = "https://live.example/".into();
+        let fx = s.reduce(Action::UndoTabChange { token });
+        assert_eq!(s.active(), Some(4));
+        assert_eq!(order(&s), vec![4, 3, 2]);
+        assert_eq!(s.tab(4).unwrap().url, "https://live.example/");
+        assert_eq!(s.tab(4).unwrap().pinned_url, home);
+        assert!(s.tab(4).unwrap().pinned);
+        assert!(fx.contains(&Effect::Show(4)) && fx.contains(&Effect::Hide(3)));
+        assert!(s.reduce(Action::UndoTabChange { token }).is_empty());
+    }
+
+    #[test]
+    fn undo_reorder_restores_exact_slot_and_dismiss_is_token_scoped() {
+        let mut s = with(3);
+        s.reduce(Action::Move { id: 3, before: Some(4), pinned: false, essential: false });
+        assert_eq!(order(&s), vec![3, 4, 2]);
+        let token = s.tab_undo_notice(1).unwrap().token;
+        s.reduce(Action::DismissTabUndo { token: token + 1 });
+        assert!(s.reduce(Action::UndoTabChange { token }).is_empty());
+        assert_eq!(order(&s), vec![4, 3, 2]);
+        s.reduce(Action::Move { id: 3, before: None, pinned: true, essential: false });
+        let token = s.tab_undo_notice(1).unwrap().token;
+        s.reduce(Action::DismissTabUndo { token });
+        s.reduce(Action::UndoTabChange { token });
+        assert!(s.tab(3).unwrap().pinned);
+    }
+
+    #[test]
+    fn undo_private_clear_remains_in_memory_in_its_own_window() {
+        let mut s = with(1);
+        s.reduce(Action::NewPrivateWindow);
+        let window = s.focused_window;
+        let private = s.current_space;
+        s.reduce(Action::NewTab { url: Some("https://private.example".into()) });
+        s.reduce(Action::NewTab { url: Some("https://active.example".into()) });
+        s.reduce(Action::ClearToday);
+        let token = s.tab_undo_notice(window).unwrap().token;
+        assert!(s.tab_undo_notice(1).is_none());
+        assert!(!serde_json::to_string(&s.persistable()).unwrap().contains("private.example"));
+        s.reduce(Action::UndoTabChange { token });
+        assert_eq!(s.tabs.iter().filter(|tab| tab.space == private).count(), 2);
+        assert!(s.closed.is_empty());
+    }
+
+    #[test]
+    fn moving_unfocused_split_half_hides_it_and_undo_restores_both_views() {
+        let (mut s, a, b) = split_pair();
+        add_space(&mut s, 10, "Other", None);
+        let fx = s.reduce(Action::DropOnSpace { id: a, space: 10 });
+        assert!(fx.contains(&Effect::Hide(a)) && fx.contains(&Effect::Relayout));
+        assert_eq!(s.visible_tabs(), vec![b]);
+        let token = s.tab_undo_notice(1).unwrap().token;
+        let fx = s.reduce(Action::UndoTabChange { token });
+        assert!(fx.contains(&Effect::Show(a)) && fx.contains(&Effect::Relayout));
+        assert_eq!(s.active(), Some(b));
+        assert_eq!(s.visible_tabs(), vec![a, b]);
+    }
+
+    #[test]
+    fn undo_clear_restores_order_closed_history_and_background_split_with_fresh_ids() {
+        let mut s = with(MAX_CLOSED + 5);
+        s.reduce(Action::CloseTab { id: None });
+        let closed = s.closed.clone();
+        let active = s.active().unwrap();
+        s.reduce(Action::Activate { id: 2 });
+        s.reduce(Action::SplitWith { id: 3 });
+        s.reduce(Action::Activate { id: active });
+        s.tab_mut(3).unwrap().opener = Some(2);
+        s.tab_mut(2).unwrap().audible = true;
+        let urls: Vec<_> = s.tabs.iter().map(|t| t.url.clone()).collect();
+        let first_fresh = s.next_id;
+        s.reduce(Action::ClearToday);
+        let notice = s.tab_undo_notice(1).unwrap();
+        assert_eq!(notice.cleared, urls.len() - 1);
+        assert_eq!(s.closed.len(), MAX_CLOSED);
+        assert!(s.persistable().tab_undo_notice(1).is_none());
+        assert!(s.reduce(Action::UndoTabChange { token: notice.token }).is_empty());
+        assert_eq!(s.closed, closed);
+        assert_eq!(s.tabs.iter().map(|t| t.url.clone()).collect::<Vec<_>>(), urls);
+        assert_eq!(s.visible_tabs(), vec![active]);
+        assert!(s.tabs.iter().filter(|t| t.id != active).all(|t| {
+            t.id >= first_fresh && t.life == Life::Discarded && !t.loading && !t.audible
+        }));
+        let split = &s.splits[0];
+        assert_eq!(s.tab(split.right).unwrap().opener, Some(split.left));
+        assert_eq!(s.tab(split.left).unwrap().url, "https://e0.com/");
+    }
+
+    #[test]
+    fn undo_is_scoped_to_source_window_and_reopen_supersedes_clear() {
+        let mut s = with(3);
+        add_space(&mut s, 10, "Other", None);
+        add_window(&mut s, 11, 10, false);
+        s.reduce(Action::ClearToday);
+        let token = s.tab_undo_notice(1).unwrap().token;
+        s.focus_window(11);
+        assert!(s.tab_undo_notice(11).is_none());
+        s.reduce(Action::UndoTabChange { token });
+        assert_eq!(s.tabs.len(), 1);
+        s.focus_window(1);
+        s.reduce(Action::ReopenClosed);
+        assert!(s.tab_undo_notice(1).is_none());
+        s.reduce(Action::UndoTabChange { token });
+        assert_eq!(s.tabs.len(), 2);
     }
 
     #[test]
