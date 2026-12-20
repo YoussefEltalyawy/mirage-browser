@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
 import { act, actTyped, historyOp, nextHistoryRequestId, on, passwordOp, send, type Action, type HistoryHit, type Tab } from "../ipc";
-import { activeSplit, activeTab, commandOpen, currentProfileKey, currentSpace, dark, openSettings, setCommandOpen, setOverviewOpen, state } from "../store";
+import { activeSplit, activeTab, commandOpen, currentProfileKey, currentSpace, dark, historyAvailable, historyScope, isAgentSpace, openSettings, setCommandOpen, setOverviewOpen, state } from "../store";
 import { realTabUrl, searchName } from "./Omnibox";
 import { clearSiteHost } from "../managerUtils";
 import { showToast } from "../toast";
@@ -46,7 +46,7 @@ function host(url: string) {
 
 function activeSite() {
   const url = activeTab()?.url;
-  if (!url || !/^https?:\/\//i.test(url) || currentSpace()?.private || currentSpace()?.agent) return null;
+  if (!url || !/^https?:\/\//i.test(url) || !historyAvailable()) return null;
   const site = clearSiteHost(url);
   return site === "mirage.pdf" || site === "mirage.ui" ? null : site;
 }
@@ -58,7 +58,7 @@ const TabIcon = (p: { tab?: Tab; favicon?: string | null }) => {
 
 function commands(): Item[] {
   const t = activeTab();
-  const privateSpace = !!(currentSpace()?.private || currentSpace()?.agent);
+  const privateSpace = !historyAvailable();
   const c = (key: string, title: string, a: Action, subtitle?: string): Item => ({ key, title, subtitle, kind: "command", run: run(a) });
   return [
     ...(t ? [...(!privateSpace ? [c("ess", t.essential ? "Remove from Essentials" : "Add to Essentials", { type: "toggleEssential", id: t.id }, "Ctrl+Shift+D")] : []),
@@ -118,7 +118,7 @@ function commands(): Item[] {
 function suggestions(): Item[] {
   const tab = activeTab();
   const split = activeSplit() ? "swapsplit" : "splitview";
-  const keys = currentSpace()?.agent ? ["shot", "theme", "settings"]
+  const keys = isAgentSpace() ? ["shot", "theme", "settings"]
     : !tab || tab.url.startsWith("mirage://")
     ? currentSpace()?.private ? ["pdf", "theme", "new-private-window"] : ["ov", "pdf", "theme"]
     : tab.url.startsWith("https://mirage.pdf/") ? ["shot", split, "fit"]
@@ -147,9 +147,17 @@ export default function CommandBar() {
   let historyReqId = 0;
 
   createEffect(() => {
+    historyScope();
+    historyReqId = 0;
+    setQuery("");
+    setSel(0);
+    setReset(undefined);
+    setHistoryHits([]);
+  });
+
+  createEffect(() => {
     const q = query().trim();
-    currentProfileKey();
-    if (!commandOpen() || !q || currentSpace()?.agent || currentSpace()?.private || reset()) {
+    if (!commandOpen() || !q || !historyAvailable() || reset()) {
       historyReqId = 0;
       setHistoryHits([]);
       return;
@@ -158,7 +166,7 @@ export default function CommandBar() {
     setHistoryHits([]);
     const timer = window.setTimeout(() => {
       historyReqId = nextHistoryRequestId();
-      historyOp("suggest", { q, reqId: historyReqId, private: !!currentSpace()?.private });
+      historyOp("suggest", { q, reqId: historyReqId });
     }, 150);
     onCleanup(() => window.clearTimeout(timer));
   });
@@ -190,7 +198,7 @@ export default function CommandBar() {
     const q = query().trim();
     const ql = q.toLowerCase();
     const cur = currentProfileKey();
-    const inAgent = !!currentSpace()?.agent;
+    const inAgent = isAgentSpace();
     const privateSpace = currentSpace()?.private ?? false;
     const spaceOk = (id: number) => {
       const s = state.spaces.find((x) => x.id === id);
@@ -393,7 +401,7 @@ export default function CommandBar() {
               </For>
             </div>
           <footer class="cmd-foot">
-            <Show when={!currentSpace()?.agent && !currentSpace()?.private}>
+            <Show when={historyAvailable()}>
               <button title="Bookmarks" onClick={run({ type: "openInternal", url: "mirage://bookmarks" })}><IconStar /><span>Bookmarks</span></button>
               <button title="History (Ctrl+H)" onClick={run({ type: "openInternal", url: "mirage://history" })}>
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true">

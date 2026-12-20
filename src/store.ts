@@ -104,6 +104,15 @@ export const [siteSettings, setSiteSettings] = createSignal<{
 export const [localFonts, setLocalFonts] = createSignal<string[]>([]);
 
 export const currentSpace = (): Space | undefined => state.spaces.find((s) => s.id === state.currentSpace);
+export const isAgentSpace = (space = currentSpace()) => !!(space?.agent || space?.profile?.startsWith("agent-"));
+export const historyAvailable = () => {
+  const space = currentSpace();
+  return !!space && !space.private && !isAgentSpace(space);
+};
+export const historyScope = createMemo(() => {
+  const space = currentSpace();
+  return JSON.stringify([space?.id, space?.profile, !!space?.private, isAgentSpace(space)]);
+});
 
 /** Settings, Downloads, Bookmarks, and History are real internal tabs (mirage://...) — derived, not overlays. */
 export const isSettingsTab = () => (activeTab()?.url ?? "").startsWith("mirage://settings");

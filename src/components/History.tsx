@@ -4,7 +4,7 @@ import { IconGlobe, IconTrash } from "./icons";
 import { openMenu } from "./Menu";
 import { Button, IconButton } from "./ui";
 import { ManagerSearch } from "./ManagerSearch";
-import { currentProfileKey, isHistoryTab } from "../store";
+import { historyAvailable, historyScope, isHistoryTab } from "../store";
 import "./manager-pages.css";
 
 function hostOf(url: string): string {
@@ -38,7 +38,6 @@ export default function HistoryPage() {
   const [loading, setLoading] = createSignal(true);
   const [failed, setFailed] = createSignal(false);
   const [confirmAll, setConfirmAll] = createSignal(false);
-  const profile = createMemo(currentProfileKey);
   let search!: HTMLInputElement;
   let timeout: number;
   let debounce: number;
@@ -67,12 +66,12 @@ export default function HistoryPage() {
   };
 
   createEffect(() => {
-    profile();
+    historyScope();
     setQuery("");
     setConfirmAll(false);
   });
   createEffect(() => {
-    profile();
+    historyScope();
     const text = query();
     requestId = 0;
     setLoading(true);
@@ -80,6 +79,10 @@ export default function HistoryPage() {
     setItems([]);
     setMore(false);
     if (scroller) scroller.scrollTop = 0;
+    if (!historyAvailable()) {
+      setLoading(false);
+      return;
+    }
     debounce = window.setTimeout(() => load(false), text.trim() ? 150 : 0);
     onCleanup(() => {
       window.clearTimeout(debounce);
@@ -158,18 +161,18 @@ export default function HistoryPage() {
           <div class="library-heading">
             <h1>History</h1>
             <span role="status">
-              <Show when={!loading() && !failed()} fallback={failed() ? "History unavailable" : "Loading visits…"}>
+              <Show when={historyAvailable() && !loading() && !failed()} fallback={failed() || !historyAvailable() ? "History unavailable" : "Loading visits…"}>
                 {items().length}{more() ? "+" : ""} {items().length === 1 && !more() ? "visit" : "visits"}
                 {query().trim() ? " found" : " in this profile"}
               </Show>
             </span>
           </div>
-          <Button icon={<IconTrash />} onClick={clearMenu}>Clear history…</Button>
+          <Show when={historyAvailable()}><Button icon={<IconTrash />} onClick={clearMenu}>Clear history…</Button></Show>
         </header>
-        <div class="mgr-tools">
+        <Show when={historyAvailable()}><div class="mgr-tools">
           <ManagerSearch primary={isHistoryTab} value={query()} onInput={setQuery}
             ref={(el) => (search = el)} placeholder="Search history" />
-        </div>
+        </div></Show>
         <Show when={confirmAll()}>
           <div class="mgr-confirm">
             <span role="alert">Clear all browsing history in this profile?</span>
@@ -191,8 +194,8 @@ export default function HistoryPage() {
               </svg>
               <Show when={query().trim()} fallback={
                 <>
-                  <h2>No history yet</h2>
-                  <p>Pages you visit in this profile will appear here, grouped by day.</p>
+                  <h2>{historyAvailable() ? "No history yet" : "History is off in this Space"}</h2>
+                  <p>{historyAvailable() ? "Pages you visit in this profile will appear here, grouped by day." : "Switch to a regular Space to view saved visits."}</p>
                 </>
               }>
                 <h2>No matching visits</h2>

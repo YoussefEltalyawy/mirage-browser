@@ -46,6 +46,41 @@ async function open(ui, path) {
   return loaded(ui, path);
 }
 
+async function history(ui, query = "") {
+  return ui.evaluate(`new Promise(resolve => {
+    const reqId = 987654;
+    const q = ${JSON.stringify(query)};
+    function receive({data}) {
+      if (data.reqId !== reqId || data.kind !== (q ? 'suggest' : 'historyList')) return;
+      const hits = q ? data.history : data.items;
+      if (!hits) return;
+      chrome.webview.removeEventListener('message', receive);
+      resolve(hits.map(item => item.url));
+    }
+    chrome.webview.addEventListener('message', receive);
+    chrome.webview.postMessage({kind:'history', op:q ? 'suggest' : 'list', q, reqId});
+  })`);
+}
+
+async function privateHistory(app, ui) {
+  const url = base + "/form";
+  await until("saved visit", async () => (await history(ui)).includes(url));
+  assert.ok((await history(ui, url)).includes(url));
+  await ui.act("newPrivateWindow");
+  const other = await app.window();
+  const snapshot = await other.state();
+  assert.ok(snapshot.spaces.find(space => space.id === snapshot.currentSpace)?.private);
+  assert.deepEqual(await history(other), []);
+  assert.deepEqual(await history(other, url), []);
+  await other.post({ kind: "history", op: "clear", range: "all" });
+  assert.ok((await history(ui)).includes(url));
+  await other.act("openInternal", { url: "mirage://history" });
+  await until("private History page", () => other.evaluate(
+    "document.querySelector('.history-page h2')?.textContent === 'History is off in this Space'"));
+  assert.equal(await other.evaluate("document.querySelectorAll('.history-page input, .history-row').length"), 0);
+  console.log("Passed private History page, suggestion isolation and clear protection");
+}
+
 async function browse(app, ui, root) {
   const downloadDir = join(root, "downloads");
   await mkdir(downloadDir);
@@ -194,6 +229,7 @@ try {
       const ui = await app.window();
       await loaded(ui, "/existing");
       await browse(app, ui, root);
+      await privateHistory(app, ui);
       await app.quit(ui);
     } finally {
       app.dispose();
