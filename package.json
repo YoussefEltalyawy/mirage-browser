@@ -1,7 +1,7 @@
 {
   "name": "mirage",
   "private": true,
-  "version": "0.14.1",
+  "version": "0.14.2",
   "description": "Fast, minimal, Arc-inspired native Windows browser built with Rust and WebView2",
   "license": "MIT",
   "repository": {
