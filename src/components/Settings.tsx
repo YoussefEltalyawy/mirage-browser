@@ -260,7 +260,7 @@ const DESTINATIONS: Destination[] = [
   ["profiles", "Profiles", "new create delete rename move spaces personal cookies"],
   ["profiles", "Links from other apps", "external links default profile"],
   ["appearance", "Theme", "light dark system colour color mode window material acrylic mica solid"],
-  ["appearance", "Command palette", "command bar launcher current classic afterglow ctrl+k ctrl+t"],
+  ["appearance", "Command palette", "command bar launcher drift classic afterglow ctrl+k ctrl+t"],
   ["appearance", "Typography", "interface font"],
   ["appearance", "Space color", "hue intensity accent colour tint"],
   ["layout", "Navigation", "address toolbar top bar style framed adaptive in page reload back forward"],
@@ -915,16 +915,16 @@ function SectionBody(p: { sec: SettingsSection }) {
             />
           </Row>
         </Group>
-        <Group title="Command palette" note="Press Ctrl+K to try it. Classic and Afterglow use the active Space’s color.">
+        <Group title="Command palette" note="Press Ctrl+K to try it.">
           <div class="m-row st-themes" role="group" aria-label="Command palette">
-            <For each={["current", "classic", "afterglow"] as const}>
+            <For each={["drift", "classic", "afterglow"] as const}>
               {(style) => (
                 <button class="st-theme" aria-pressed={style === state.settings.commandPalette}
                   onClick={() => set({ commandPalette: style })}>
                   <span class="st-sample st-palette" data-style={style} aria-hidden="true">
                     <span class="st-mini-palette"><i /><i /></span>
                   </span>
-                  <span>{style === "current" ? "Current" : style === "classic" ? "Classic" : "Afterglow"}</span>
+                  <span>{style === "drift" ? "Drift" : style === "classic" ? "Classic" : "Afterglow"}</span>
                   <Show when={style === state.settings.commandPalette}><IconCheck /></Show>
                 </button>
               )}

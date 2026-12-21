@@ -2,6 +2,13 @@
 
 Notable Mirage releases are documented here. The format is inspired by [Keep a Changelog](https://keepachangelog.com/), and the project uses semantic version numbers.
 
+## [0.15.1] - 2026-12-22
+
+### Changed
+
+- The Current command palette is now called Drift. Classic and Afterglow keep their layouts and use the same glass surface as Drift.
+- Afterglow lines its results up with the search text, spaces them evenly under the header and keeps its moon scene while you type.
+
 ## [0.15.0] - 2026-12-21
 
 ### Added
@@ -52,6 +59,7 @@ Notable Mirage releases are documented here. The format is inspired by [Keep a C
 
 Earlier releases were primarily iterated through GitHub release notes and pull-request history.
 
+[0.15.1]: https://github.com/YoussefEltalyawy/mirage-browser/releases/tag/v0.15.1
 [0.15.0]: https://github.com/YoussefEltalyawy/mirage-browser/releases/tag/v0.15.0
 [0.14.3]: https://github.com/YoussefEltalyawy/mirage-browser/releases/tag/v0.14.3
 [0.13.0]: https://github.com/YoussefEltalyawy/mirage-browser/releases/tag/v0.13.0

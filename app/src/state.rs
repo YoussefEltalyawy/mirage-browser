@@ -300,9 +300,10 @@ pub struct State {
 pub enum CommandPalette {
     Classic,
     Afterglow,
+    /// Also catches the "current" id saved by 0.15.0.
     #[default]
     #[serde(other)]
-    Current,
+    Drift,
 }
 
 /// User preferences (persisted with the session).
@@ -377,7 +378,7 @@ impl Default for Settings {
             material: "mica".into(),
             nav_in_page: false,
             nav_style: "framed".into(),
-            command_palette: CommandPalette::Current,
+            command_palette: CommandPalette::Drift,
             tint: 0.5,
             ui_font: String::new(),
             search: "google".into(),
@@ -3637,8 +3638,9 @@ mod tests {
         for (name, expected) in [
             ("classic", CommandPalette::Classic),
             ("afterglow", CommandPalette::Afterglow),
-            ("current", CommandPalette::Current),
-            ("unknown", CommandPalette::Current),
+            ("drift", CommandPalette::Drift),
+            ("current", CommandPalette::Drift),
+            ("unknown", CommandPalette::Drift),
         ] {
             s.reduce(Action::UpdateSettings { patch: serde_json::json!({"commandPalette": name}) });
             let saved = serde_json::to_string(&s).unwrap();
@@ -3653,7 +3655,7 @@ mod tests {
         let json = r#"{"theme":"dark","material":"mica","nav_in_page":false,"nav_style":"framed","tint":0.5,"search":"google"}"#;
         let s: Settings = serde_json::from_str(json).expect("old settings json parses");
         assert!(!s.reduce_motion);
-        assert_eq!(s.command_palette, CommandPalette::Current);
+        assert_eq!(s.command_palette, CommandPalette::Drift);
         assert_eq!(s.theme, "dark");
         assert!(s.download_open_panel, "default_true fields still default");
     }

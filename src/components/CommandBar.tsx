@@ -135,15 +135,15 @@ function suggestions(): Item[] {
   });
 }
 
-function PaletteSunset() {
+function PaletteSunset(p: { quiet: boolean }) {
   return (
-    <svg class="cmd-sunset" viewBox="0 0 330 72" aria-hidden="true">
+    <svg class="cmd-sunset" classList={{ quiet: p.quiet }} viewBox="0 0 330 72" aria-hidden="true">
       <path fill="none" stroke="currentColor" stroke-linecap="round" opacity=".7"
         d="M81 21h.4m17-13h.4m22 17h.4m10-10h.4m19 7h.4m6-16h.4m37 8h.4m20 3h.4m8 11h.4m9-20h.4m24 14h.4m10-11h.4m35 5h.4" />
       <circle cx="184" cy="47" r="20" fill="currentColor" />
-      <path fill="oklch(.57 .11 var(--hue))" d="M0 11Q35 20 52 34T100 44Q130 45 148 52Q168 59 199 51T247 37T330 13V72H0" />
-      <path fill="oklch(.44 .118 var(--hue))" d="M0 28Q34 24 60 38T120 55T170 56Q220 55 245 45T330 31V72H0" />
-      <path fill="oklch(.33 .10 var(--hue))" d="M0 47Q53 38 104 57Q133 68 164 61L184 58Q220 62 261 46T330 47V72H0" />
+      <path fill="color-mix(in oklch, var(--sheet) 82%, var(--m-accent))" d="M0 11Q35 20 52 34T100 44Q130 45 148 52Q168 59 199 51T247 37T330 13V72H0" />
+      <path fill="color-mix(in oklch, var(--sheet) 70%, var(--m-accent))" d="M0 28Q34 24 60 38T120 55T170 56Q220 55 245 45T330 31V72H0" />
+      <path fill="color-mix(in oklch, var(--sheet) 90%, var(--m-accent))" d="M0 47Q53 38 104 57Q133 68 164 61L184 58Q220 62 261 46T330 47V72H0" />
       <path stroke="currentColor" opacity=".54" d="M146 65h37m5 0h15m-29 3h17m-28 0h5m15 3h11" />
     </svg>
   );
@@ -151,7 +151,7 @@ function PaletteSunset() {
 
 export default function CommandBar() {
   let input!: HTMLInputElement;
-  const palette = () => state.settings.commandPalette ?? "current";
+  const palette = () => state.settings.commandPalette ?? "drift";
   const afterglow = () => palette() === "afterglow";
   const [query, setQuery] = createSignal("");
   const [sel, setSel] = createSignal(0);
@@ -234,7 +234,7 @@ export default function CommandBar() {
         key: `c${i}`, kind: "closed", title: c.title || host(c.url), subtitle: "Recently closed",
         icon: <IconGlobe />, run: i === 0 ? run({ type: "reopenClosed" }) : run({ type: "newTab", url: c.url }),
       }));
-      return palette() === "current" ? [...actions, ...recent, ...reopen] : [...recent, ...actions, ...reopen];
+      return palette() === "drift" ? [...actions, ...recent, ...reopen] : [...recent, ...actions, ...reopen];
     }
     const open: Item = {
       key: "open", kind: "open",
@@ -302,7 +302,7 @@ export default function CommandBar() {
   const choose = (i: number) => { if (!closing() && !reset()) items()[i]?.run(); };
   const selected = () => items()[sel()];
   const group = (i: number) => {
-    if (palette() === "current" || query().trim()) return;
+    if (palette() === "drift" || query().trim()) return;
     if (palette() === "classic" && i === 0) return;
     const kind = items()[i]?.kind;
     if (kind === items()[i - 1]?.kind) return;
@@ -356,7 +356,7 @@ export default function CommandBar() {
   return (
     <Show when={commandOpen()}>
       <div class="cmd-backdrop" classList={{ closing: closing(), empty: !activeTab() }} onPointerDown={(e) => e.target === e.currentTarget && close()}>
-        <div class="cmd" data-palette={reset() ? undefined : palette()} classList={{ "cmd-sheet": !reset() && palette() !== "current" }}
+        <div class="cmd" data-palette={reset() ? undefined : palette()} classList={{ "cmd-sheet": !reset() && palette() !== "drift" }}
           role="dialog" aria-modal="true" aria-label="Command bar" onKeyDown={onKey}
           onPointerDown={(e) => e.target === e.currentTarget && close()}>
           <Show when={reset()} keyed>
@@ -382,7 +382,7 @@ export default function CommandBar() {
           <div class="cmd-input">
             <Show when={afterglow()} fallback={<IconSearch />}>
               <IconMirage />
-              <Show when={!query()}><PaletteSunset /></Show>
+              <PaletteSunset quiet={!!query()} />
             </Show>
             <input
               ref={input}
@@ -429,7 +429,7 @@ export default function CommandBar() {
                           <span class="cmd-keys"><For each={it.subtitle?.split("+")}>{key => <Kbd>{key}</Kbd>}</For></span>
                         </Show>
                       </Show>
-                      <Show when={palette() !== "current" && sel() === i()} fallback={
+                      <Show when={palette() !== "drift" && sel() === i()} fallback={
                         <span class="cmd-kind">{it.kind === "open" ? it.subtitle : { tab: "Tab", history: "History", closed: "Closed", command: "Action" }[it.kind]}</span>
                       }>
                         <span class="cmd-enter"><span>{verb()}</span><Kbd>↵</Kbd></span>

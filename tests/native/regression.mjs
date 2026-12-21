@@ -106,7 +106,7 @@ async function browse(app, ui, root) {
   assert.equal((await ui.state()).tabs.length, 2);
   console.log("Passed native launcher shortcut, selection, focus, typing and dismissal");
 
-  for (const style of ["classic", "afterglow", "current"]) {
+  for (const style of ["classic", "afterglow", "drift"]) {
     await ui.act("updateSettings", { patch: { commandPalette: style } });
     await until(style + " preference", async () => (await ui.state()).settings.commandPalette === style);
     input("-Keys", "ctrl+k");

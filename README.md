@@ -171,7 +171,7 @@ Please report security issues privately as described in [SECURITY.md](SECURITY.m
 
 Mirage is an early public project built primarily for Windows x64. It is usable and actively developed, but still evolving; expect occasional sharp edges, especially around niche extension APIs and platform integrations.
 
-Current release: **v0.15.0**
+Current release: **v0.15.1**
 
 ## Contributing
 
