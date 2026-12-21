@@ -14,7 +14,7 @@ use windows::Win32::UI::Shell::*;
 
 use super::{defer, Host};
 use crate::passwords::{self, PendingPrompt};
-use crate::state::TabId;
+use crate::state::{TabId, WindowId};
 
 pub const AUTOFILL_SCRIPT: &str = include_str!("autofill.js");
 
@@ -55,7 +55,7 @@ impl Host {
         let key = self.pw_key_current();
         let name = self.state.profile_name(&self.state.current_profile());
         let vault = self.vault(&key).public_snapshot();
-        self.send(json!({
+        self.broadcast(json!({
             "kind": "passwords",
             "vault": vault,
             "profile": key,
@@ -63,31 +63,35 @@ impl Host {
         }));
     }
 
-    pub fn dismiss_autofill(&mut self) {
+    pub fn dismiss_autofill(&mut self, w: WindowId) {
         let key = self.pw_key_current();
         if self.vault(&key).autofill_rect.take().is_some() {
-            self.send(json!({ "kind": "autofill", "open": false }));
+            self.send_to(w, json!({ "kind": "autofill", "open": false }));
         }
     }
 
     /// Handles `autofill.js` events from a web page (`source` is verified by WebView2 `args.Source()`).
     pub fn on_page_password_event(&mut self, tab: TabId, source: &str, json_str: &str) {
+        let w = self.win_of_tab(tab);
         if !(source.starts_with("https://") || source.starts_with("http://")) {
             return;
         }
         let Ok(msg) = serde_json::from_str::<Value>(json_str) else { return };
+        if self.state.window_of_tab(tab) == Some(w) {
+            self.focus_from_window(w);
+        }
         match msg["miragePw"].as_str() {
             Some("blur") => {
                 // Ignore page blur if the user is actively pressing Mirage's UI overlay (e.g. clicking Autofill!).
-                if self.input.capture == Some(super::Target::Ui) {
+                if self.win(w).is_some_and(|win| win.input.capture == Some(super::Target::Ui)) {
                     return;
                 }
-                if self.state.is_visible_anywhere(tab) {
-                    self.dismiss_autofill();
+                if self.state.window_of_tab(tab) == Some(w) {
+                    self.dismiss_autofill(w);
                 }
             }
             Some("focus") => {
-                if !self.state.is_visible_anywhere(tab) {
+                if self.state.window_of_tab(tab) != Some(w) {
                     return;
                 }
                 let Some((vl, vt)) = self.views.get(&tab).map(|v| (v.rect.left, v.rect.top)) else { return };
@@ -102,33 +106,34 @@ impl Host {
                     .collect();
                 let suggest_new = field == "new-password";
                 if matches.is_empty() && !suggest_new {
-                    self.dismiss_autofill();
+                    self.dismiss_autofill(w);
                     return;
                 }
-                let page_x = vl as f64 / self.scale;
-                let page_y = vt as f64 / self.scale;
+                let scale = self.win(w).map_or(1.0, |win| win.scale);
+                let page_x = vl as f64 / scale;
+                let page_y = vt as f64 / scale;
                 let x = (page_x + rect[0]).max(8.0);
                 let input_top = page_y + rect[1];
                 let y = (input_top + rect[3] + 4.0).max(44.0);
-                let w = rect[2].clamp(220.0, 320.0);
+                let width = rect[2].clamp(220.0, 320.0);
                 let item_rows = matches.len() + usize::from(suggest_new);
                 let est_h = (item_rows as f64) * 50.0 + 44.0;
-                self.vault(&key).autofill_rect = Some([x, y, w, est_h]);
-                self.send(json!({
+                self.vault(&key).autofill_rect = Some([x, y, width, est_h]);
+                self.send_for_tab(tab, json!({
                     "kind": "autofill",
                     "open": true,
                     "tab": tab,
                     "x": x,
                     "y": y,
                     "inputTop": input_top,
-                    "width": w,
+                    "width": width,
                     "field": field,
                     "items": matches,
                     "suggest": suggest_new,
                 }));
             }
             Some("submit") => {
-                self.dismiss_autofill();
+                self.dismiss_autofill(w);
                 if !self.state.settings.save_passwords {
                     return;
                 }
@@ -136,7 +141,7 @@ impl Host {
                 let password = msg["password"].as_str().unwrap_or("");
                 let key = self.pw_key_tab(tab);
                 if let Some(prompt) = self.vault(&key).check_submission(source, username, password) {
-                    self.send(json!({
+                    self.send_for_tab(tab, json!({
                         "kind": "pwPrompt",
                         "open": true,
                         "update": prompt.existing_id.is_some(),
@@ -161,13 +166,14 @@ impl Host {
         unsafe {
             let _ = v.core.ExecuteScript(&HSTRING::from(js), None);
         }
-        self.focus(super::Target::Tab(tab));
+        let w = self.win_of_tab(tab);
+        self.focus(w, super::Target::Tab(tab));
     }
 
     /// Handles privileged `kind: "password"` commands from Mirage's chrome UI.
-    pub fn on_password_ui_message(&mut self, msg: &Value) {
+    pub fn on_password_ui_message(&mut self, w: WindowId, msg: &Value) {
         match msg["op"].as_str() {
-            Some("dismissAutofill") => self.dismiss_autofill(),
+            Some("dismissAutofill") => self.dismiss_autofill(w),
             Some("add") => {
                 let site = msg["site"].as_str().unwrap_or("");
                 let user = msg["username"].as_str().unwrap_or("");
@@ -197,7 +203,7 @@ impl Host {
                 let purpose = msg["purpose"].as_str().unwrap_or("view");
                 let pw = self.vault_current().get(id).map(|c| c.password.clone());
                 if let Some(pw) = pw {
-                    self.send(json!({
+                    self.send_to(w, json!({
                         "kind": "pwRevealed",
                         "id": id,
                         "purpose": purpose,
@@ -206,9 +212,9 @@ impl Host {
                 }
             }
             Some("autofill") => {
-                self.dismiss_autofill();
+                self.dismiss_autofill(w);
                 let Some(cred_id) = msg["id"].as_u64() else { return };
-                let Some(tab) = self.visible_tab() else { return };
+                let Some(tab) = self.visible_tab(w) else { return };
                 // Re-verify the active tab's live top-level URL before injecting credentials!
                 let live_url = self.views.get(&tab).and_then(|v| unsafe {
                     let mut p = PWSTR::null();
@@ -230,11 +236,11 @@ impl Host {
                 let len = msg["length"].as_u64().unwrap_or(18) as usize;
                 let symbols = msg["symbols"].as_bool().unwrap_or(true);
                 let pw = passwords::generate_password(len, symbols);
-                self.send(json!({ "kind": "pwGenerated", "password": pw }));
+                self.send_to(w, json!({ "kind": "pwGenerated", "password": pw }));
             }
             Some("fillGenerated") => {
-                self.dismiss_autofill();
-                let Some(tab) = self.visible_tab() else { return };
+                self.dismiss_autofill(w);
+                let Some(tab) = self.visible_tab(w) else { return };
                 let pw = passwords::generate_password(18, true);
                 let live_url = self.views.get(&tab).and_then(|v| unsafe {
                     let mut p = PWSTR::null();
@@ -252,7 +258,7 @@ impl Host {
                         password: pw.clone(),
                         existing_id: None,
                     });
-                    self.send(json!({
+                    self.send_for_tab(tab, json!({
                         "kind": "pwPrompt",
                         "open": true,
                         "update": false,
@@ -273,21 +279,21 @@ impl Host {
                 } else {
                     self.vault(&key).upsert(&p.origin, user, pw);
                 }
-                self.send(json!({ "kind": "pwPrompt", "open": false }));
+                self.send_to(w, json!({ "kind": "pwPrompt", "open": false }));
                 self.emit_passwords();
             }
             Some("promptNever") => {
                 let key = self.pw_key_pending();
                 if let Some(p) = self.vault(&key).pending.take() {
                     self.vault(&key).add_never_save(&p.origin);
-                    self.send(json!({ "kind": "pwPrompt", "open": false }));
+                    self.send_to(w, json!({ "kind": "pwPrompt", "open": false }));
                     self.emit_passwords();
                 }
             }
             Some("promptDismiss") => {
                 let key = self.pw_key_pending();
                 self.vault(&key).pending = None;
-                self.send(json!({ "kind": "pwPrompt", "open": false }));
+                self.send_to(w, json!({ "kind": "pwPrompt", "open": false }));
             }
             Some("allowHost") => {
                 if let Some(host) = msg["host"].as_str() {
@@ -296,7 +302,7 @@ impl Host {
                 }
             }
             Some("importCsv") => {
-                let hwnd = self.hwnd;
+                let Some(hwnd) = self.win(w).map(|win| win.hwnd) else { return };
                 super::run_unborrowed(move || {
                     if let Some(path) = pick_open_csv(hwnd) {
                         // Reading the file off-borrow keeps the modal-free path short.
@@ -305,20 +311,20 @@ impl Host {
                             if let Some(text) = text {
                                 let count = h.vault_current().import_csv(&text);
                                 h.emit_passwords();
-                                h.send(json!({ "kind": "pwImported", "count": count }));
+                                h.send_to(w, json!({ "kind": "pwImported", "count": count }));
                             }
                         });
                     }
                 });
             }
             Some("exportCsv") => {
-                let hwnd = self.hwnd;
+                let Some(hwnd) = self.win(w).map(|win| win.hwnd) else { return };
                 let csv = self.vault_current().export_csv();
                 super::run_unborrowed(move || {
                     if let Some(path) = pick_save_csv(hwnd) {
                         defer(move |h| {
                             if std::fs::write(&path, csv).is_ok() {
-                                h.send(json!({ "kind": "pwExported", "path": path.display().to_string() }));
+                                h.send_to(w, json!({ "kind": "pwExported", "path": path.display().to_string() }));
                             }
                         });
                     }

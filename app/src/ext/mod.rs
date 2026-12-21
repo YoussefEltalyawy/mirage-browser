@@ -277,7 +277,7 @@ impl Host {
         }
         self.ext.busy = true;
         self.notify_store(tab);
-        self.send(json!({ "kind": "install", "phase": "loading", "id": id }));
+        self.send_for_tab(tab, json!({ "kind": "install", "phase": "loading", "id": id }));
         std::thread::spawn(move || {
             let result = prepare(&id);
             post(move |h| h.install_prepared(tab, id, result));
@@ -289,7 +289,7 @@ impl Host {
             Ok((crx, info)) => {
                 let perms = permissions(&crx.zip);
                 let key = self.pw_key_tab(tab);
-                self.send(json!({ "kind": "install", "phase": "confirm", "id": id, "name": info.name, "icon": info.icon, "permissions": perms,
+                self.send_for_tab(tab, json!({ "kind": "install", "phase": "confirm", "id": id, "name": info.name, "icon": info.icon, "permissions": perms,
                     "update": self.ext.is_installed_in(&id, &key) }));
                 self.ext.pending = Some(Pending { id, tab, crx, info });
             }
@@ -301,22 +301,22 @@ impl Host {
         eprintln!("[mirage] extension install failed: {error}");
         self.ext.busy = false;
         self.ext.pending = None;
-        self.send(json!({ "kind": "install", "phase": "error", "error": error }));
+        self.send_for_tab(tab, json!({ "kind": "install", "phase": "error", "error": error }));
         self.notify_store(tab);
     }
 
-    pub fn on_extension_message(&mut self, msg: &Value) {
+    pub fn on_extension_message(&mut self, w: crate::state::WindowId, msg: &Value) {
         let id = msg["id"].as_str().unwrap_or_default().to_string();
         match msg["op"].as_str() {
             Some("confirm") => {
                 let Some(p) = self.ext.pending.take() else { return };
                 if !msg["ok"].as_bool().unwrap_or(false) || p.id != id {
                     self.ext.busy = false;
-                    self.send(json!({ "kind": "install", "phase": "cancelled" }));
+                    self.send_for_tab(p.tab, json!({ "kind": "install", "phase": "cancelled" }));
                     self.notify_store(p.tab);
                     return;
                 }
-                self.send(json!({ "kind": "install", "phase": "installing", "id": id }));
+                self.send_for_tab(p.tab, json!({ "kind": "install", "phase": "installing", "id": id }));
                 std::thread::spawn(move || {
                     // Already on disk for another profile at the same version: reuse the files.
                     let reuse = p.info.dir.join("manifest.json").is_file();
@@ -334,9 +334,9 @@ impl Host {
             }
             Some("open") => {
                 let (x, y) = (msg["x"].as_f64().unwrap_or(0.0), msg["y"].as_f64().unwrap_or(0.0));
-                self.open_popup(&id, x, y);
+                self.open_popup(w, &id, x, y);
             }
-            Some("close") => self.close_popup(),
+            Some("close") => self.close_popup(w),
             Some("options") => {
                 if let Some(page) = self.ext.get(&id).and_then(|e| e.options.clone()) {
                     self.dispatch(Action::NewTab { url: Some(format!("chrome-extension://{id}/{}", page.trim_start_matches('/'))) });
@@ -397,8 +397,13 @@ impl Host {
                 let _ = std::fs::remove_dir_all(e.dir.parent().unwrap_or(&e.dir));
             }
         }
-        if self.popup.as_ref().is_some_and(|p| p.ext == id) {
-            self.close_popup();
+        let popups: Vec<_> = self
+            .wins
+            .iter()
+            .filter_map(|(w, win)| win.popup.as_ref().is_some_and(|p| p.ext == id).then_some(*w))
+            .collect();
+        for w in popups {
+            self.close_popup(w);
         }
         self.ext.save();
         self.emit_extensions();
@@ -548,7 +553,7 @@ impl Host {
         self.ext.list.push(info);
         self.ext.save();
         self.ext.busy = false;
-        self.send(json!({ "kind": "install", "phase": "done", "name": name }));
+        self.send_for_tab(tab, json!({ "kind": "install", "phase": "done", "name": name }));
         self.emit_extensions();
         self.notify_store(tab);
         self.notify_stores_for_profile(&key);

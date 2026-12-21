@@ -24,8 +24,8 @@ Fast, minimal, Arc-inspired browser for Windows. A native Rust host (Win32 + Dir
 - `mirage://settings[/section]` and `mirage://downloads` are real tabs with no webview (`state::is_internal_url`); the UI renders them in `.content`.
 
 ## Architecture
-- `app/src/host/`: one window, one DComp visual tree with layers (back to front): pages → chrome UI (transparent webview covering the window) → extension popups.
-  - `window.rs`: frameless but native (WM_NCCALCSIZE/NCHITTEST, snap layouts via HTMAXBUTTON, Mica, DPI, fullscreen, WM_COPYDATA single instance).
+- `app/src/host/`: shared browser services plus a `Win` per browser window, each with its own DComp visual tree and layers (back to front): pages → chrome UI (transparent webview covering the window) → extension popups. Stage 2 holds the per-window model while the app still creates one browser window.
+  - `window.rs`: frameless but native (WM_NCCALCSIZE/NCHITTEST, snap layouts via HTMAXBUTTON, Mica, DPI, fullscreen); a message-only pump window handles deferred work, timers, and single-instance WM_COPYDATA forwarding.
   - `view.rs`: composition-controller WebViews as visuals (AA rounded clip, GPU fade/slide).
   - `input.rs`: routes mouse input: popup > UI overlays (`regions.overlays`/`modal`) > visible page > UI. Keyboard follows `MoveFocus`.
   - `tabs.rs`: tab creation and events. `window.open`/`chrome.tabs.create` become real tabs through `SetNewWindow` (opener kept, closing returns to the opener).
