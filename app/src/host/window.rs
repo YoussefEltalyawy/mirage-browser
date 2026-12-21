@@ -11,23 +11,17 @@ use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::input::WM_MOUSELEAVE;
-use crate::state::{Action, TabId, WindowId};
+use crate::state::{Action, Placement, TabId, WindowId};
 use super::{drain, run_posted, with_host, Fullscreen, Host, WM_APP_DRAIN, WM_APP_RUN};
 
 const CLASS: PCWSTR = w!("MirageWindow");
 const PUMP_CLASS: PCWSTR = w!("MiragePump");
 const MIN_W: i32 = 640;
 const MIN_H: i32 = 420;
-/// Second instances send URLs/commands with this WM_COPYDATA id.
+pub const OPEN_NEW_WINDOW_TOKEN: &str = "\u{1}new-window";
 pub const COPYDATA_OPEN: usize = 0x4D49;
 
-/// Optional window geometry requested at launch (tab tear-off, cascade).
-pub struct WindowGeom {
-    pub pos: Option<(i32, i32)>,
-    pub size: Option<(i32, i32)>,
-}
-
-pub fn create(geom: Option<WindowGeom>, secondary: bool, win_id: WindowId) -> Result<HWND> {
+pub fn create(placement: Option<Placement>, win_id: WindowId) -> Result<HWND> {
     unsafe {
         let instance = GetModuleHandleW(None)?;
         let icon_big = LoadImageW(Some(instance.into()), PCWSTR(1 as _), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_DEFAULTCOLOR)
@@ -54,44 +48,26 @@ pub fn create(geom: Option<WindowGeom>, secondary: bool, win_id: WindowId) -> Re
             hIconSm: icon_sm,
             ..Default::default()
         });
-        // Size in logical pixels for the primary monitor's DPI, centered — unless the launch
-        // asked for a specific position (tab tear-off at the cursor) or a cascade offset.
+        // Default size in logical pixels for the primary monitor's DPI.
         let dpi = GetDpiForSystem() as i32;
-        let (w, h) = ((1280 * dpi / 96), (820 * dpi / 96));
+        let (mut w, mut h) = ((1280 * dpi / 96), (820 * dpi / 96));
         let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         let (mut x, mut y) = ((sw - w).max(0) / 2, (sh - h).max(0) / 2);
-        let (mut w, mut h) = (w, h);
-        let geom = geom.unwrap_or(WindowGeom { pos: None, size: None });
-        if let Some((px, py)) = geom.pos {
-            // Tear-off: monitor at the cursor, centered on it horizontally, near its top,
-            // clamped fully inside the work area.
-            let monitor = MonitorFromPoint(POINT { x: px, y: py }, MONITOR_DEFAULTTONEAREST);
-            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-            let _ = GetMonitorInfoW(monitor, &mut mi);
-            let mdpi = dpi; // per-monitor-aware: WM_DPICHANGED corrects the rest after creation
-            if let Some((sw2, sh2)) = geom.size {
-                (w, h) = (sw2.max(MIN_W), sh2.max(MIN_H));
-            } else {
-                (w, h) = ((1280 * mdpi / 96), (820 * mdpi / 96));
+        if let Some(saved) = placement {
+            x = saved.x;
+            y = saved.y;
+            w = saved.w.max(MIN_W);
+            h = saved.h.max(MIN_H);
+            let rect = RECT { left: x, top: y, right: x + w, bottom: y + h };
+            if MonitorFromRect(&rect, MONITOR_DEFAULTTONULL).0.is_null() {
+                let primary = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+                let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                if !primary.0.is_null() && GetMonitorInfoW(primary, &mut mi).as_bool() {
+                    let work = mi.rcWork;
+                    x = work.left + (work.right - work.left - w) / 2;
+                    y = work.top + (work.bottom - work.top - h) / 2;
+                }
             }
-            let work = mi.rcWork;
-            x = px - w / 2;
-            y = py - 20;
-            x = x.max(work.left).min((work.right - w).max(work.left));
-            y = y.max(work.top).min((work.bottom - h).max(work.top));
-        } else if let Some((sw2, sh2)) = geom.size {
-            (w, h) = (sw2.max(MIN_W), sh2.max(MIN_H));
-            x = ((sw - w).max(0)) / 2;
-            y = ((sh - h).max(0)) / 2;
-            if secondary {
-                let off = ((std::process::id() % 5) as i32 + 1) * 36;
-                x = (x + off).min((sw - w - 8).max(0));
-                y = (y + off).min((sh - h - 8).max(0));
-            }
-        } else if secondary {
-            let off = ((std::process::id() % 5) as i32 + 1) * 36;
-            x = (x + off).min((sw - w - 8).max(0));
-            y = (y + off).min((sh - h - 8).max(0));
         }
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP,
@@ -334,6 +310,7 @@ impl Host {
         }
         // A split partner hidden for fullscreen becomes visible again at its normal rect.
         for id in self.state.visible_tabs_in(self.state.space_of(w)) {
+            self.move_view(id, w);
             if self.views.get(&id).is_some_and(|v| !v.visible) {
                 let rect = self.tab_rect(w, id);
                 let radius = self.radius(w);
@@ -352,7 +329,13 @@ impl Host {
             return None;
         }
         self.focus_from_window(w);
+        self.capture_placement(w);
         self.dispatch(Action::CloseWindow { id: w });
+        let target = self.state.focused_window;
+        let tabs: Vec<_> = self.views.iter().filter_map(|(id, view)| (view.win == w).then_some(*id)).collect();
+        for id in tabs {
+            self.move_view(id, target);
+        }
         let mut win = self.wins.remove(&w)?;
         if let Some(popup) = win.popup.take() {
             popup.view.close(&win.popup_layer);
@@ -360,7 +343,115 @@ impl Host {
         if let Some(ui) = win.ui.take() {
             ui.close(&win.ui_layer);
         }
+        self.layout_all(false);
+        self.emit_state();
         Some(win.hwnd)
+    }
+
+    pub fn capture_placement(&mut self, w: WindowId) {
+        self.capture_window_placements(w, false);
+    }
+
+    pub fn capture_all_placements(&mut self) {
+        for w in self.wins.keys().copied().collect::<Vec<_>>() {
+            self.capture_window_placements(w, true);
+        }
+    }
+
+    fn capture_window_placements(&mut self, w: WindowId, include_fullscreen: bool) {
+        let Some((hwnd, fullscreen)) = self.win(w).map(|win| (win.hwnd, win.fullscreen.as_ref().map(|fs| fs.placement))) else { return };
+        let native = if let Some(placement) = fullscreen {
+            if !include_fullscreen {
+                return;
+            }
+            placement
+        } else {
+            let mut placement = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            if unsafe { GetWindowPlacement(hwnd, &mut placement) }.is_err() {
+                return;
+            }
+            placement
+        };
+        let rect = native.rcNormalPosition;
+        self.dispatch(Action::SetWindowPlacement {
+            id: w,
+            placement: Some(Placement {
+                x: rect.left,
+                y: rect.top,
+                w: rect.right - rect.left,
+                h: rect.bottom - rect.top,
+                maximized: native.showCmd == SW_SHOWMAXIMIZED.0 as u32,
+            }),
+        });
+    }
+
+    pub fn quit(&mut self) {
+        super::run_unborrowed(|| {
+            let Some(Some(mut host)) = super::uninstall() else { return };
+            let windows: Vec<_> = host.wins.values().map(|win| win.hwnd).collect();
+            host.capture_all_placements();
+            host.shutdown();
+            unsafe {
+                for hwnd in windows {
+                    let _ = DestroyWindow(hwnd);
+                }
+                let _ = DestroyWindow(super::pump_hwnd());
+                PostQuitMessage(0);
+            }
+        });
+    }
+
+    pub fn open_window(&mut self, w: WindowId) {
+        if self.wins.contains_key(&w) {
+            return;
+        }
+        let saved = self.state.windows.iter().find(|window| window.id == w).and_then(|window| window.placement.clone());
+        let geometry = saved.clone().or_else(|| self.cascade_placement(w));
+        let hwnd = match create(geometry, w) {
+            Ok(hwnd) => hwnd,
+            Err(e) => return crate::fatal(&format!("Failed to create window {w}: {e}")),
+        };
+        let win = match super::Win::new(w, hwnd, &self.dcomp) {
+            Ok(win) => win,
+            Err(e) => {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                return crate::fatal(&format!("Failed to initialize window {w}: {e}"));
+            }
+        };
+        self.wins.insert(w, win);
+        self.apply_theme();
+        self.create_ui(w);
+        self.on_resize(w);
+        unsafe {
+            let command = if saved.as_ref().is_some_and(|placement| placement.maximized) { SW_SHOWMAXIMIZED } else { SW_SHOW };
+            let _ = ShowWindow(hwnd, command);
+            let _ = SetForegroundWindow(hwnd);
+        }
+        self.layout_all(false);
+        self.emit_state();
+    }
+
+    fn cascade_placement(&self, new_window: WindowId) -> Option<Placement> {
+        let source = self
+            .wins
+            .contains_key(&self.state.focused_window)
+            .then_some(self.state.focused_window)
+            .filter(|id| *id != new_window)
+            .or_else(|| unsafe { self.win_of_hwnd(GetForegroundWindow()).filter(|id| *id != new_window) })
+            .or_else(|| self.wins.keys().copied().find(|id| *id != new_window))?;
+        let hwnd = self.win(source)?.hwnd;
+        unsafe {
+            let mut rect = RECT::default();
+            GetWindowRect(hwnd, &mut rect).is_ok().then_some(Placement {
+                x: rect.left + 32,
+                y: rect.top + 32,
+                w: rect.right - rect.left,
+                h: rect.bottom - rect.top,
+                maximized: false,
+            })
+        }
     }
 }
 
@@ -417,8 +508,35 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if with_host(|h| h.on_resize(w)).is_none() {
                 super::defer(move |h| h.on_resize(w));
             }
+            if wparam.0 as u32 == SIZE_MAXIMIZED || wparam.0 as u32 == SIZE_RESTORED {
+                if with_host(|h| h.capture_placement(w)).is_none() {
+                    super::defer(move |h| h.capture_placement(w));
+                }
+            }
             LRESULT(0)
         }
+        WM_EXITSIZEMOVE => {
+            if with_host(|h| h.capture_placement(w)).is_none() {
+                super::defer(move |h| h.capture_placement(w));
+            }
+            LRESULT(0)
+        }
+        WM_QUERYENDSESSION => LRESULT(1),
+        WM_ENDSESSION if wparam.0 != 0 => {
+            if with_host(|h| {
+                h.capture_all_placements();
+                h.writer.flush(&h.state);
+            })
+            .is_none()
+            {
+                super::defer(|h| {
+                    h.capture_all_placements();
+                    h.writer.flush(&h.state);
+                });
+            }
+            LRESULT(0)
+        }
+        WM_ENDSESSION => LRESULT(0),
         WM_DPICHANGED => {
             let r = &*(lparam.0 as *const RECT);
             let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -496,6 +614,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                     Some(host) => {
                         if let Some(mut h) = host {
+                            h.capture_all_placements();
                             h.shutdown();
                         }
                         let _ = DestroyWindow(super::pump_hwnd());

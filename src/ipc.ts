@@ -142,6 +142,7 @@ export interface Snapshot {
   currentSpace: number;
   windowId: number;
   focused: boolean;
+  otherWindowSpaces: number[];
   tabs: Tab[];
   sidebarCollapsed: boolean;
   closed: Closed[];
@@ -214,6 +215,7 @@ export type Action =
   | { type: "swapSplit"; id?: number | null }
   | { type: "setSplitRatio"; ratio: number }
   | { type: "newWindow" }
+  | { type: "quit" }
   | { type: "detachTab"; id: number };
 
 /** Messages from the host, keyed by `kind`. */
@@ -303,7 +305,7 @@ const tabs = demo
   : [];
 const mockState: Snapshot = {
   spaces: [{ id: 1, name: "Personal", hue: 262, active: tabs[4]?.id ?? null }, ...(demo ? [{ id: 2, name: "Work", hue: 200, active: null }] : [])],
-  currentSpace: 1, windowId: 1, focused: true, tabs, sidebarCollapsed: false, closed: [],
+  currentSpace: 1, windowId: 1, focused: true, otherWindowSpaces: [], tabs, sidebarCollapsed: false, closed: [],
   settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, search: "google", savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false, externalLinkProfile: "current" },
 };
 

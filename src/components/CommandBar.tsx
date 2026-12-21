@@ -78,6 +78,7 @@ function commands(): Item[] {
     c("swapsplit", "Swap split sides", { type: "swapSplit" }, "Ctrl+Shift+\\"),
     c("unsplit", "Unsplit tabs", { type: "unsplit" }),
     c("newwin", "New window", { type: "newWindow" }, "Ctrl+N"),
+    c("quit", "Exit Mirage", { type: "quit" }),
     c("sidebar", "Toggle sidebar", { type: "toggleSidebar" }, "Ctrl+S"),
     c("clear", "Clear Today tabs", { type: "clearToday" }),
     c("space", "New space", { type: "newSpace" }),

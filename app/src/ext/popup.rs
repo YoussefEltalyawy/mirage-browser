@@ -95,7 +95,7 @@ impl Host {
             old.view.close(&win.popup_layer);
         }
         let popup_layer = self.win(w).expect("window exists").popup_layer.clone();
-        let view = match View::new(comp, &self.dcomp, &popup_layer, false) {
+        let view = match View::new(comp, w, &self.dcomp, &popup_layer, false) {
             Ok(v) => v,
             Err(e) => return eprintln!("[mirage] popup failed: {e}"),
         };

@@ -22,6 +22,7 @@ const [state, setState] = createStore<Snapshot>({
   currentSpace: 0,
   windowId: 0,
   focused: true,
+  otherWindowSpaces: [],
   tabs: [],
   sidebarCollapsed: false,
   closed: [],

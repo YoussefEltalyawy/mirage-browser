@@ -234,9 +234,9 @@ export function SpaceBar() {
           {(s, i) => (
             <button
               class="space-dot"
-              classList={{ active: s.id === state.currentSpace, agent: !!s.agent }}
+              classList={{ active: s.id === state.currentSpace, agent: !!s.agent, "other-window": state.otherWindowSpaces.includes(s.id) }}
               style={{ "--h": s.hue }}
-              title={(() => {
+              title={state.otherWindowSpaces.includes(s.id) ? "Open in another window" : (() => {
                 const prof = s.profile ? (state.profiles ?? []).find((p) => p.id === s.profile)?.name : null;
                 const base = prof ? `${s.name} · ${prof}` : s.name;
                 return s.agent

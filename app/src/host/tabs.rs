@@ -77,7 +77,7 @@ impl Host {
             return;
         };
         let Some(tabs_layer) = self.win(w).map(|win| win.tabs_layer.clone()) else { return };
-        let mut v = match View::new(comp, &self.dcomp, &tabs_layer, false) {
+        let mut v = match View::new(comp, w, &self.dcomp, &tabs_layer, false) {
             Ok(v) => v,
             Err(e) => return eprintln!("[mirage] tab {id} setup failed: {e}"),
         };

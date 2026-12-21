@@ -8,7 +8,10 @@ use windows::core::{Interface, Result, HSTRING};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::DirectComposition::*;
 
+use crate::state::WindowId;
+
 pub struct View {
+    pub win: WindowId,
     pub ctl: ICoreWebView2Controller,
     pub comp: ICoreWebView2CompositionController,
     pub core: ICoreWebView2,
@@ -50,6 +53,7 @@ impl View {
     /// Wraps a freshly created controller, attaching it to a new visual under `parent`.
     pub fn new(
         comp: ICoreWebView2CompositionController,
+        win: WindowId,
         dcomp: &IDCompositionDesktopDevice,
         parent: &IDCompositionVisual2,
         transparent: bool,
@@ -66,7 +70,7 @@ impl View {
                 ctl.cast::<ICoreWebView2Controller2>()?.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 0, R: 0, G: 0, B: 0 })?;
             }
             let core = ctl.CoreWebView2()?;
-            Ok(Self { ctl, comp, core, visual, clip, rect: RECT::default(), visible: true, gpu_hidden: false })
+            Ok(Self { win, ctl, comp, core, visual, clip, rect: RECT::default(), visible: true, gpu_hidden: false })
         }
     }
 
@@ -113,6 +117,10 @@ impl View {
                 let _ = self.ctl.SetIsVisible(visible);
             }
         }
+    }
+
+    pub fn is_gpu_hidden(&self) -> bool {
+        self.gpu_hidden
     }
 
     /// Detaches (or re-attaches) the visual while the WebView2 keeps rendering.

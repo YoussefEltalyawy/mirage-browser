@@ -10,12 +10,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::session::data_dir;
 
 static RESTARTING: AtomicBool = AtomicBool::new(false);
-/// Secondary windows never respawn: the primary owns the session.
-static SECONDARY: AtomicBool = AtomicBool::new(false);
-
-pub fn set_secondary(v: bool) {
-    SECONDARY.store(v, Ordering::SeqCst);
-}
 static LAST_BEAT: AtomicU64 = AtomicU64::new(0);
 static STALL_SINCE: AtomicU64 = AtomicU64::new(0);
 
@@ -70,10 +64,6 @@ fn recent_restarts(window_secs: u64) -> usize {
 pub fn restart(reason: &str) -> bool {
     if RESTARTING.swap(true, Ordering::SeqCst) {
         return true;
-    }
-    if SECONDARY.load(Ordering::SeqCst) {
-        log(&format!("{} restart skipped (secondary): {reason}", now_secs()));
-        std::process::exit(0);
     }
     log(&format!("{} restart: {reason}", now_secs()));
     if recent_restarts(600) > 3 {
