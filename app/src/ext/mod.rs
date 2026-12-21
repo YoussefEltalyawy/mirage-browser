@@ -17,13 +17,32 @@ use webview2_com::{BrowserExtensionEnableCompletedHandler, BrowserExtensionRemov
 use windows::core::{Interface, HSTRING, PWSTR};
 
 use crate::host::{defer, post, Host};
-use crate::state::{Action, TabId};
+use crate::state::{Action, TabId, WindowId};
 use crx::Source;
 
 /// Chromium version advertised to the update service (any recent version works).
 const PROD_VERSION: &str = "157.0.0.0";
 
 pub const STORE_SCRIPT: &str = include_str!("store.js");
+
+pub fn store_origin(source: &str) -> bool {
+    url::Url::parse(source).is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some("chromewebstore.google.com") && u.port().is_none())
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct Toolbar {
+    pub panel: Option<String>,
+    pub action: bool,
+}
+
+impl Toolbar {
+    fn parse(m: &Value) -> Self {
+        let panel = m["side_panel"]["default_path"].as_str()
+            .filter(|path| !path.trim().is_empty() && !path.contains([':', '\\']) && !path.starts_with("//"))
+            .map(str::to_owned);
+        Self { panel, action: ["action", "browser_action", "page_action"].iter().any(|key| m[*key].is_object()) }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +54,8 @@ pub struct ExtInfo {
     pub icon: Option<String>,
     pub popup: Option<String>,
     pub options: Option<String>,
+    #[serde(default)]
+    toolbar: Option<Toolbar>,
     #[serde(default = "yes")]
     pub enabled: bool,
     /// Profile keys this extension is installed into ("" = Personal).
@@ -126,7 +147,12 @@ fn root_dir() -> PathBuf {
 
 impl Extensions {
     pub fn load() -> Self {
-        let list = std::fs::read(registry_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut list: Vec<ExtInfo> = std::fs::read(registry_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        for e in &mut list {
+            if e.toolbar.is_none() {
+                e.toolbar = crx::manifest_from_dir(&e.dir).ok().map(|m| Toolbar::parse(&m));
+            }
+        }
         let last_update_check = std::fs::read(metadata_path())
             .ok()
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
@@ -158,6 +184,8 @@ impl Extensions {
                 "icon": e.icon,
                 "enabled": e.is_enabled_in(profile),
                 "popup": e.popup.is_some(),
+                "panel": e.toolbar.as_ref().is_some_and(|t| t.panel.is_some()),
+                "action": e.toolbar.as_ref().is_some_and(|t| t.action),
                 "options": e.options.is_some(),
                 "pendingUpdate": e.pending_update.as_ref().map(|pending| json!({
                     "version": pending.version,
@@ -230,6 +258,7 @@ fn prepare(id: &str) -> Result<(crx::Crx, ExtInfo), String> {
             icon,
             popup,
             options,
+            toolbar: Some(Toolbar::parse(&m)),
             enabled: true,
             profiles: vec![String::new()],
             disabled_profiles: Vec::new(),
@@ -294,6 +323,7 @@ pub(super) fn unreferenced_stale_dirs(info: &ExtInfo, candidates: impl IntoItera
 /// "Turn off" when the extension isn't loaded right now: just record the choice.
 fn toggle_locally(id: String, key: String) -> impl FnOnce(&mut Host) + 'static {
     move |h| {
+        h.close_extension_popups(&id);
         if let Some(e) = h.ext.list.iter_mut().find(|e| e.id == id) {
             let on = !e.is_enabled_in(&key);
             e.set_enabled_in(&key, on);
@@ -350,6 +380,7 @@ impl Host {
     }
 
     pub fn on_store_message(&mut self, tab: TabId, json: &str) {
+        if !self.live_store(tab) { return; }
         let Ok(msg) = serde_json::from_str::<Value>(json) else { return };
         match msg["mirage"].as_str() {
             Some("hello") => self.notify_store(tab),
@@ -361,7 +392,17 @@ impl Host {
         }
     }
 
+    fn live_store(&self, tab: TabId) -> bool {
+        let Some(t) = self.state.tab(tab) else { return false };
+        if self.state.space(t.space).is_some_and(|s| s.is_private()) { return false; }
+        self.views.get(&tab).is_some_and(|v| unsafe {
+            let mut p = PWSTR::null();
+            v.core.Source(&mut p).is_ok() && store_origin(&webview2_com::take_pwstr(p))
+        })
+    }
+
     fn notify_store(&self, tab: TabId) {
+        if !self.live_store(tab) { return; }
         if let Some(v) = self.views.get(&tab) {
             let key = self.pw_key_tab(tab);
             let ids = self.ext.installed_ids_for(&key);
@@ -393,10 +434,11 @@ impl Host {
 
     fn start_install(&mut self, tab: TabId, id: String) {
         if self.ext.busy || self.ext.update_running {
+            self.notify_store(tab);
             return;
         }
         self.ext.busy = true;
-        self.notify_store(tab);
+        self.notify_extension_stores();
         self.send_for_tab(tab, json!({ "kind": "install", "phase": "loading", "id": id }));
         std::thread::spawn(move || {
             let result = prepare(&id);
@@ -422,14 +464,56 @@ impl Host {
         self.ext.busy = false;
         self.ext.pending = None;
         self.send_for_tab(tab, json!({ "kind": "install", "phase": "error", "error": error }));
-        self.notify_store(tab);
+        self.notify_extension_stores();
     }
 
-    pub fn on_extension_message(&mut self, w: crate::state::WindowId, msg: &Value) {
-        if self.ext.update_running {
+    fn can_launch(&self, w: WindowId, id: &str) -> bool {
+        let Some(space) = self.state.space(self.state.space_of(w)) else { return false };
+        let key = space.profile.as_deref().unwrap_or_default();
+        !space.is_private() && crx::valid_id(id) && self.ext.get(id).is_some_and(|e| {
+            e.has_profile(key) && e.is_enabled_in(key) && !e.stale_profiles.iter().any(|p| p == key)
+        })
+    }
+
+    fn trigger_action(&mut self, w: WindowId, id: String) {
+        use crate::agent::cdp::{fetch_target_id, wv2_send};
+        let Some(tab) = self.visible_tab(w) else {
+            self.send_to(w, json!({"kind":"toast","text":"Open a web page to use this extension."}));
+            return;
+        };
+        let Some(url) = self.state.tab(tab).map(|t| t.url.clone()) else { return };
+        let action = id.clone();
+        let failed = move |h: &Host| {
+            if h.visible_tab(w) == Some(tab) && h.can_launch(w, &action) {
+                h.send_to(w, json!({"kind":"actionUnavailable", "tab":tab, "id":action}));
+            }
+        };
+        fetch_target_id(self, tab, move |h, target| {
+            if h.visible_tab(w) != Some(tab) || !h.state.tab(tab).is_some_and(|t| t.url == url)
+                || !h.can_launch(w, &id) || h.ext.update_running {
+                return;
+            }
+            let Some(target) = target else { return failed(h) };
+            let params = json!({"id":id,"targetId":target}).to_string();
+            wv2_send(h, tab, None, "Extensions.triggerAction", &params, move |result| {
+                if !result.ok().and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                    .is_some_and(|v| v.is_object() && v.get("error").is_none()) {
+                    defer(move |h| failed(h));
+                }
+            });
+        });
+    }
+
+    pub fn on_extension_message(&mut self, w: WindowId, msg: &Value) {
+        if self.ext.update_running && msg["op"] != "close" {
+            self.send_to(w, json!({"kind":"toast","text":"Extensions are updating. Try again shortly."}));
             return;
         }
         let id = msg["id"].as_str().unwrap_or_default().to_string();
+        if matches!(msg["op"].as_str(), Some("open" | "options")) && !self.can_launch(w, &id) {
+            self.send_to(w, json!({"kind":"toast","text":"This extension is unavailable in this profile."}));
+            return;
+        }
         match msg["op"].as_str() {
             Some("checkUpdates") => self.check_extension_updates(),
             Some("approveUpdate") => self.approve_extension_update(&id),
@@ -439,7 +523,7 @@ impl Host {
                 if !msg["ok"].as_bool().unwrap_or(false) || p.id != id {
                     self.ext.busy = false;
                     self.send_for_tab(p.tab, json!({ "kind": "install", "phase": "cancelled" }));
-                    self.notify_store(p.tab);
+                    self.notify_extension_stores();
                     return;
                 }
                 self.send_for_tab(p.tab, json!({ "kind": "install", "phase": "installing", "id": id }));
@@ -459,6 +543,10 @@ impl Host {
                 });
             }
             Some("open") => {
+                let Some(e) = self.ext.get(&id) else { return };
+                if e.popup.is_none() && e.toolbar.as_ref().is_some_and(|t| t.action && t.panel.is_none()) {
+                    return self.trigger_action(w, id);
+                }
                 let (x, y) = (msg["x"].as_f64().unwrap_or(0.0), msg["y"].as_f64().unwrap_or(0.0));
                 self.open_popup(w, &id, x, y);
             }
@@ -481,6 +569,9 @@ impl Host {
                             &BrowserExtensionEnableCompletedHandler::create(Box::new(move |hr| {
                                 if hr.is_ok() {
                                     defer(move |h| {
+                                        if !on {
+                                            h.close_extension_popups(&ext_id);
+                                        }
                                         if let Some(e) = h.ext.list.iter_mut().find(|e| e.id == ext_id) {
                                             e.set_enabled_in(&key_done, on);
                                         }
@@ -514,7 +605,8 @@ impl Host {
         let popups: Vec<_> = self
             .wins
             .iter()
-            .filter_map(|(w, win)| win.popup.as_ref().is_some_and(|p| p.ext == id).then_some(*w))
+            .filter_map(|(w, win)| (win.popup.as_ref().is_some_and(|p| p.ext == id)
+                || win.popup_pending.as_ref().is_some_and(|p| p.1 == id)).then_some(*w))
             .collect();
         for w in popups {
             self.close_popup(w);
@@ -994,8 +1086,7 @@ impl Host {
         self.ext.busy = false;
         self.send_for_tab(tab, json!({ "kind": "install", "phase": "done", "name": name }));
         self.emit_extensions();
-        self.notify_store(tab);
-        self.notify_stores_for_profile(&key);
+        self.notify_extension_stores();
     }
 
     /// WebView2 persists extensions per profile; when a profile's first webview appears,
@@ -1116,6 +1207,7 @@ mod tests {
             icon: None,
             popup: None,
             options: None,
+            toolbar: None,
             enabled: true,
             profiles: profiles.iter().map(|s| s.to_string()).collect(),
             disabled_profiles: Vec::new(),
@@ -1124,6 +1216,25 @@ mod tests {
             stale_profile_dirs: std::collections::HashMap::new(),
             updated_version: None,
             last_error: None,
+        }
+    }
+
+    #[test]
+    fn store_messages_require_exact_https_origin() {
+        assert!(store_origin("https://chromewebstore.google.com/detail/abc"));
+        for url in ["http://chromewebstore.google.com", "https://chromewebstore.google.com:123", "https://chromewebstore.google.com.example.com"] {
+            assert!(!store_origin(url));
+        }
+    }
+
+    #[test]
+    fn toolbar_surfaces_are_distinct_from_options() {
+        let marker = Toolbar::parse(&json!({"action":{}, "options_page":"options.html"}));
+        assert!(marker.action && marker.panel.is_none());
+        let bot = Toolbar::parse(&json!({"action":{}, "side_panel":{"default_path":"sidepanel.html"}}));
+        assert_eq!(bot.panel.as_deref(), Some("sidepanel.html"));
+        for path in ["", "https://other.test", "//other.test", "\\other"] {
+            assert!(Toolbar::parse(&json!({"side_panel":{"default_path":path}})).panel.is_none());
         }
     }
 

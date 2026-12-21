@@ -791,7 +791,9 @@ impl Host {
         }
         if let Some(win) = self.win_mut(w) {
             if let Some(popup) = win.popup.as_mut() {
-                popup.clamp(win.scale, win.client);
+                if let Some(rect) = popup.clamp(win.scale, win.client) {
+                    self.send_to(w, json!({"kind":"popup","rect":rect}));
+                }
             }
         }
         self.commit();
@@ -1090,6 +1092,9 @@ impl Host {
                     _ => {}
                 }
             }
+        }
+        if self.visible_tab(focused_before) != visible_before || self.state.current_profile() != profile_before {
+            self.close_popup(focused_before);
         }
         if let Some(id) = visible_before.filter(|id| self.visible_tab(self.state.focused_window) != Some(*id)) {
             self.stop_find(id);
