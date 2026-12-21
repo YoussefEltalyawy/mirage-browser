@@ -1092,28 +1092,3 @@ fn download_progress(h: &mut Host, tab: TabId, guid: &str, op: &ICoreWebView2Dow
         }
     }
 }
-
-/// Called for every tab webview of an agent-profile Space: disable native JS
-/// dialogs (ScriptDialogOpening is emulated over CDP).
-pub fn wire_agent_webview(core: &ICoreWebView2, tab: TabId) {
-    unsafe {
-        if let Ok(settings) = core.Settings() {
-            let _ = settings.SetAreDefaultScriptDialogsEnabled(false);
-        }
-        let mut token = 0i64;
-        let _ = core.add_ScriptDialogOpening(
-            &ScriptDialogOpeningEventHandler::create(Box::new(move |_, args| {
-                let Some(args) = args else { return Ok(()) };
-                // The deferral must be taken during the event callback; taken
-                // later the dialog is already gone.
-                let deferral = args.GetDeferral().ok();
-                defer(move |h| script_dialog_opened(h, tab, args, deferral));
-                Ok(())
-            })),
-            &mut token,
-        );
-        // DownloadStarting is registered centrally in host::tabs::configure and
-        // routed here from Host::download_starting when a download behaviour is
-        // active, so there is exactly one deferral per download.
-    }
-}

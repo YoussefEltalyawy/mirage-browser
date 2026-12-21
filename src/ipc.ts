@@ -238,6 +238,24 @@ export interface HostMessages {
   pwGenerated: { password: string };
   pwImported: { count: number };
   pwExported: { path: string };
+  pageDialog: {
+    id: number;
+    tab: number;
+    type: "alert" | "confirm" | "prompt" | "beforeunload";
+    message: string;
+    defaultText: string;
+    origin: string;
+  };
+  authPrompt: { id: number; tab: number; host: string; realm: string };
+  externalPrompt: { id: number; tab: number; scheme: string; uri: string; initiator: string };
+  permissionPrompt: {
+    id: number;
+    tab: number;
+    origin: string;
+    permission: string;
+    userInitiated: boolean;
+  };
+  pagePromptClosed: { id: number };
   agentPrompt: { id: number; agent: string; task: string };
   agentCursor: { space: number; tab: number | null; x: number; y: number; click?: boolean };
   thumbs: { thumbs: Record<string, string> };

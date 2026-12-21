@@ -35,6 +35,7 @@ import SpacesOverview, { useOverviewKeys, useThumbEvents } from "./components/Sp
 import { Kbd } from "./components/ui";
 import { IconMirage } from "./components/icons";
 import { DownloadsPage, useDownloadEvents } from "./components/Downloads";
+import PagePrompts, { pagePromptsOpen, usePagePromptEvents } from "./components/PagePrompts";
 
 export default function App() {
   const collapsed = () => state.sidebarCollapsed;
@@ -59,10 +60,11 @@ export default function App() {
 
   // Note: settingsOpen uses [data-overlay] on .settings-page rather than global modal,
   // so the sidebar and window drag bar stay naturally interactive beside Settings!
-  trackRegions(() => commandOpen() || installOpen() || regionPicking() || overviewOpen());
+  trackRegions(() => commandOpen() || installOpen() || regionPicking() || overviewOpen() || pagePromptsOpen());
   useBrowserActions();
   usePasswordEvents();
   useAgentEvents();
+  usePagePromptEvents();
   useAgentToasts();
   useThumbEvents();
   useDownloadEvents();
@@ -131,6 +133,7 @@ export default function App() {
       <AutofillPopover />
       <PasswordPrompt />
       <AgentPrompts />
+      <PagePrompts />
       <SpacesOverview />
       <CommandBar />
       <InstallDialog />
