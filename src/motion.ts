@@ -1,7 +1,7 @@
 // Small motion helpers. Everything animates transform/opacity only (compositor-friendly) and
 // respects the system "reduce motion" preference.
 
-export const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+export const reduced = () => document.documentElement.classList.contains("reduce-motion") || matchMedia("(prefers-reduced-motion: reduce)").matches;
 export const EASE = "cubic-bezier(.2,.8,.2,1)";
 
 type Snapshot = Map<string, number>;

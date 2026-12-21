@@ -53,7 +53,7 @@ fn contains(r: &[f64; 4], x: f64, y: f64) -> bool {
 /// The top of the input-routing precedence chain, pure so unit tests can check
 /// fullscreen routing without a window. Returns `Some` when the popup, modal,
 /// overlay or fullscreen rules decide the target; `None` falls through to the
-/// framed-window rules (peek sidebar, autofill popover, visible tab rects).
+/// framed-window rules (peek sidebar, visible tab rects).
 fn route_chrome(popup_hit: bool, regions: &Regions, fullscreen: bool, lx: f64, ly: f64, page: Option<TabId>) -> Option<Target> {
     if popup_hit {
         return Some(Target::Popup);
@@ -89,9 +89,6 @@ impl Host {
             return t;
         }
         if self.state.sidebar_collapsed_of(w) && win.input.peek && lx < SIDEBAR_WIDTH {
-            return Target::Ui;
-        }
-        if self.pw_autofill_rect(w).as_ref().is_some_and(|r| contains(r, lx, ly)) {
             return Target::Ui;
         }
         for id in self.state.visible_tabs_in(self.state.space_of(w)) {
@@ -449,6 +446,13 @@ mod tests {
         assert!(regions(true, &[], false).needs_fullscreen_ui());
         assert!(regions(false, &[[0.0, 0.0, 10.0, 10.0]], false).needs_fullscreen_ui());
         assert!(regions(false, &[], true).needs_fullscreen_ui());
+    }
+
+    #[test]
+    fn flipped_autofill_uses_the_rendered_overlay_only() {
+        let r = regions(false, &[[30.0, 300.0, 240.0, 110.0]], false);
+        assert_eq!(route_chrome(false, &r, false, 50.0, 350.0, Some(7)), Some(Target::Ui));
+        assert_eq!(route_chrome(false, &r, false, 50.0, 490.0, Some(7)), None);
     }
 
     #[test]

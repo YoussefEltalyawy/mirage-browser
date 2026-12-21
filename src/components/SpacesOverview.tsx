@@ -3,6 +3,8 @@
 // (CapturePreview); agent-controlled Spaces refresh about once a second.
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { act, on, send } from "../ipc";
+import { firstGlyph, homeKey, homePreferences } from "../spaceHome";
+import { HomeScene } from "./SpaceHome";
 import { moveSpaceToProfile, overviewOpen, setOverviewOpen, state } from "../store";
 import { IconClose, IconPlus } from "./icons";
 import { openMenu, type MenuItem } from "./Menu";
@@ -67,7 +69,8 @@ export function useOverviewKeys() {
 
 function SpaceCard(p: { id: number; index: number }) {
   const s = () => state.spaces.find((x) => x.id === p.id);
-  const thumb = () => thumbs()[String(p.id)];
+  const thumb = () => s()?.active != null && thumbs()[String(p.id)];
+  const prefs = () => homePreferences(s());
   const agent = () => s()?.agent;
   const waiting = () => agent()?.ownership === "agentDelegatedToUser";
   const tabCount = () => {
@@ -122,13 +125,20 @@ function SpaceCard(p: { id: number; index: number }) {
       type="button"
       class="ov-card"
       classList={{ current: s()?.id === state.currentSpace, private: !!s()?.private, "drag-src": drag()?.id === p.id }}
-      style={{ "animation-delay": `${p.index * 16}ms`, "--hue": s()?.hue ?? 262 }}
+      style={{ "animation-delay": `${Math.min(6, p.index) * 16}ms`, "--hue": s()?.hue ?? 262 }}
       onClick={open}
       onPointerDown={onPointerDown}
     >
       <span class="ov-thumb">
-        <Show when={thumb()} fallback={<span class="ov-initial">{s()?.name.trim().charAt(0).toUpperCase()}</span>}>
-          <img src={thumb()} alt="" draggable={false} />
+        <Show when={thumb()} fallback={
+          <>
+            <Show when={homeKey(s()) && !prefs().minimal && prefs().art !== "None"}>
+              <HomeScene art={prefs().art} />
+            </Show>
+            <span class="ov-initial" aria-hidden="true">{prefs().icon || firstGlyph(s()?.name ?? "").toUpperCase()}</span>
+          </>
+        }>
+          {(url) => <img src={url()} alt="" draggable={false} />}
         </Show>
         <Show when={agent()}>
           <span class="ov-agent-pill" classList={{ waiting: waiting() }}>
@@ -138,7 +148,10 @@ function SpaceCard(p: { id: number; index: number }) {
         </Show>
       </span>
       <span class="ov-meta">
-        <div class="ov-name">{s()?.name}</div>
+        <div class="ov-name">
+          <Show when={thumb() && prefs().icon}><span aria-hidden="true">{prefs().icon}</span></Show>
+          <bdi>{s()?.name}</bdi>
+        </div>
         <div class="ov-sub">{meta()}</div>
       </span>
       <Show when={draggable() && moveMenuItems(s()!).length > 0}>

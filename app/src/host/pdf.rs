@@ -17,6 +17,8 @@ use super::ui::{mime, ASSETS};
 use super::{defer, post, Host};
 use crate::state::{Action, TabId};
 
+mod position;
+
 pub const PDF_ORIGIN: &str = "https://mirage.pdf";
 pub const PDF_HOST: &str = "mirage.pdf";
 
@@ -231,14 +233,14 @@ impl Host {
     }
 
     /// Writes the annotated PDF and reports back to the editor tab and the chrome UI.
-    fn finish_pdf_save(&mut self, w: crate::state::WindowId, tab: TabId, dest: std::path::PathBuf, bytes: Vec<u8>, name: String) {
+    fn finish_pdf_save(&mut self, w: crate::state::WindowId, tab: TabId, dest: std::path::PathBuf, bytes: Vec<u8>, name: String, revision: String) {
         match write_atomic(&dest, &bytes) {
             Ok(()) => {
                 let path_str = dest.display().to_string();
                 let file_name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| name.to_string());
                 self.send_to(w, json!({ "kind": "pdfSaved", "path": path_str, "name": file_name }));
                 if let Some(v) = self.views.get(&tab) {
-                    let reply = json!({ "saved": true, "path": path_str, "name": file_name }).to_string();
+                    let reply = json!({ "saved": true, "revision":revision }).to_string();
                     unsafe {
                         let _ = v.core.PostWebMessageAsJson(&HSTRING::from(reply));
                     }
@@ -250,9 +252,22 @@ impl Host {
         }
     }
 
-    pub fn on_pdf_message(&mut self, tab: TabId, json_str: &str) {
+    pub fn on_pdf_message(&mut self, tab: TabId, source: &str, json_str: &str) {
         let w = self.win_of_tab(tab);
         let Ok(msg) = serde_json::from_str::<Value>(json_str) else { return };
+        if matches!(msg["mirage"].as_str(), Some("pdf-resume" | "pdf-position")) {
+            self.pdf_position(tab, source, &msg);
+            return;
+        }
+        if msg["mirage"] == "pdf-dirty" {
+            if !self.state.tab(tab).is_some_and(|t| t.url == source && is_pdf_editor_url(source)) { return; }
+            if msg["dirty"] == true {
+                self.dirty_pdfs.insert(tab);
+            } else {
+                self.dirty_pdfs.remove(&tab);
+            }
+            return;
+        }
         if self.state.window_of_tab(tab) == Some(w) {
             self.focus_from_window(w);
         }
@@ -267,6 +282,7 @@ impl Host {
                 }
             }
             Some("pdf-save") => {
+                let revision = msg["revision"].as_str().unwrap_or_default().to_string();
                 let mode = msg["mode"].as_str().unwrap_or("save");
                 let src = msg["src"].as_str().unwrap_or("");
                 let name = msg["name"].as_str().unwrap_or("annotated.pdf");
@@ -282,7 +298,7 @@ impl Host {
                     .and_then(|u| u.to_file_path().ok());
 
                 if let Some(p) = direct_path {
-                    self.finish_pdf_save(w, tab, p, bytes, name.to_string());
+                    self.finish_pdf_save(w, tab, p, bytes, name.to_string(), revision);
                 } else {
                     // The save dialog is modal: it must run with HOST unborrowed or its
                     // message pump can't paint (re-entrant drain flood).
@@ -290,7 +306,7 @@ impl Host {
                     let name = name.to_string();
                     super::run_unborrowed(move || {
                         if let Some(dest) = pick_save_pdf(hwnd, &name) {
-                            defer(move |h| h.finish_pdf_save(w, tab, dest, bytes, name));
+                            defer(move |h| h.finish_pdf_save(w, tab, dest, bytes, name, revision));
                         }
                     });
                 }

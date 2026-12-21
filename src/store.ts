@@ -34,7 +34,7 @@ const [state, setState] = createStore<Snapshot>({
   tabs: [],
   sidebarCollapsed: false,
   closed: [],
-  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, uiFont: "", search: "google", searchSuggestions: true, savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false, externalLinkProfile: "current" },
+  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", commandPalette: "current", tint: 0.5, uiFont: "", search: "google", searchSuggestions: true, savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false, externalLinkProfile: "current" },
 });
 
 export { state };
@@ -73,7 +73,9 @@ export const [appUpdate, setAppUpdate] = createSignal<AppUpdateState>({
   downloaded: null,
   total: null,
 });
-export const [bookmarks, setBookmarks] = createSignal<Bookmark[]>([]);
+const [bookmarkList, setBookmarkList] = createSignal<{ profile?: string; items: Bookmark[] }>({ items: [] });
+export const bookmarks = () => bookmarkList().items;
+export const bookmarkProfile = () => bookmarkList().profile;
 export const [bookmarksPanelOpen, setBookmarksPanelOpen] = createSignal(false);
 let appUpdateNoticeKey = "";
 export const [vault, setVault] = createSignal<PasswordVaultState>({ items: [], neverSave: [] });
@@ -102,6 +104,15 @@ export const [siteSettings, setSiteSettings] = createSignal<{
 export const [localFonts, setLocalFonts] = createSignal<string[]>([]);
 
 export const currentSpace = (): Space | undefined => state.spaces.find((s) => s.id === state.currentSpace);
+export const isAgentSpace = (space = currentSpace()) => !!(space?.agent || space?.profile?.startsWith("agent-"));
+export const historyAvailable = () => {
+  const space = currentSpace();
+  return !!space && !space.private && !isAgentSpace(space);
+};
+export const historyScope = createMemo(() => {
+  const space = currentSpace();
+  return JSON.stringify([space?.id, space?.profile, !!space?.private, isAgentSpace(space)]);
+});
 
 /** Settings, Downloads, Bookmarks, and History are real internal tabs (mirage://...) — derived, not overlays. */
 export const isSettingsTab = () => (activeTab()?.url ?? "").startsWith("mirage://settings");
@@ -254,7 +265,7 @@ export function initStore() {
     });
   });
   on("appUpdate", (m) => setAppUpdate(m));
-  on("bookmarks", (m) => setBookmarks(m.items));
+  on("bookmarks", (m) => setBookmarkList(m));
   on("sites", (m) => setSiteSettings({ zoom: m.zoom, permissions: m.permissions }));
   on("fonts", (m) => setLocalFonts(m.items));
   on("toast", (m) => {

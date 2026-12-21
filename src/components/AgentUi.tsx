@@ -7,7 +7,7 @@ import { act, agentSettingsOp, on, send } from "../ipc";
 import { agentActivity, currentSpace, state } from "../store";
 import { showToast } from "../toast";
 import { AgentActivity } from "./AgentActivity";
-import { IconList } from "./icons";
+import { IconBot, IconList, IconUser } from "./icons";
 import { IconButton } from "./ui";
 
 interface AgentPrompt {
@@ -227,16 +227,25 @@ export function AgentPrompts() {
       <div class="agent-prompts">
         <For each={prompts()}>
           {(p) => (
-            <div class="agent-prompt" data-overlay>
+            <div class="agent-prompt" data-overlay role="dialog" aria-label="Personal profile access"
+              onKeyDown={(e) => {
+                if (e.key !== "Escape") return;
+                e.stopPropagation();
+                answer(p.id, false);
+              }}>
+              <div class="prompt-context"><IconBot /> Approval needed</div>
+              <strong class="page-prompt-title">Let <bdi>{p.agent}</bdi> use your Personal profile?</strong>
               <div class="agent-prompt-text">
-                <strong>{p.agent}</strong> wants to use your Personal profile (your logins) for “{p.task}”
+                <span><IconUser /> Personal</span>
+                <bdi>{p.task}</bdi>
               </div>
+              <div class="page-prompt-subtitle">This task can use sites where you’re already signed in.</div>
               <div class="agent-prompt-actions">
                 <button class="btn" onClick={() => answer(p.id, false)}>
                   Deny
                 </button>
-                <button class="btn primary" ref={(el) => requestAnimationFrame(() => el.focus())} onClick={() => answer(p.id, true)}>
-                  Allow
+                <button class="btn primary" onClick={() => answer(p.id, true)}>
+                  Allow this task
                 </button>
               </div>
             </div>

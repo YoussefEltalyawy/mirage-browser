@@ -665,6 +665,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_CLOSE => {
+            if with_host(|h| h.warn_before_close(w, super::close_guard::Request::Window)) == Some(true) {
+                return LRESULT(0);
+            }
             if with_host(|h| h.wins.len() > 1) == Some(true) {
                 match with_host(|h| h.close_window(w)) {
                     Some(Some(closing)) => {

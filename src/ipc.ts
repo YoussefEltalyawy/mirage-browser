@@ -72,6 +72,14 @@ export interface Split {
   ratio: number;
 }
 
+export interface SavedSplit {
+  id: number;
+  name: string;
+  left: string;
+  right: string;
+  ratio: number;
+}
+
 export type ScreenshotAction = "both" | "copy" | "save";
 
 export interface Settings {
@@ -79,6 +87,7 @@ export interface Settings {
   material: "solid" | "mica" | "acrylic";
   navInPage: boolean;
   navStyle: "framed" | "adaptive";
+  commandPalette: "current" | "classic" | "afterglow";
   tint: number;
   uiFont: string;
   search: "google" | "bing" | "duckduckgo" | "brave";
@@ -187,6 +196,8 @@ export interface Snapshot {
   tabs: Tab[];
   sidebarCollapsed: boolean;
   closed: Closed[];
+  tabUndo?: { token: number; cleared: number } | null;
+  homeTask?: Closed | null;
   settings: Settings;
   profiles?: UserProfile[];
   splits?: Split[];
@@ -280,6 +291,9 @@ export type Action =
   | { type: "moveToSpace"; id: number; space: number }
   | { type: "reopenClosed" }
   | { type: "clearToday" }
+  | { type: "dropOnSpace"; id: number; space: number }
+  | { type: "splitAtEdge"; id: number; active: number; left: boolean }
+  | { type: "undoTabChange" | "dismissTabUndo"; token: number }
   | { type: "newSpace"; name?: string | null; profile?: string | null }
   | { type: "switchSpace"; id: number }
   | { type: "switchSpaceIndex"; index: number }
@@ -319,6 +333,7 @@ export type Action =
 
 /** Messages from the host, keyed by `kind`. */
 export interface HostMessages {
+  closeWarning: { token: number; title: string; confirm: string; downloads: number; documents: number };
   state: { state: Snapshot };
   tab: { tab: Tab };
   "ui-action": { name: "command-bar" | "focus-omnibox" | "copy-url" | "screenshot-region" | "toggle-settings" | "spaces-overview" | "downloads-page" | "downloads-panel" | "find" | "find-next" | "find-prev" };
@@ -334,7 +349,7 @@ export interface HostMessages {
   suggest: { reqId: number; history?: HistoryHit[]; inline?: string | null; search?: string[] };
   historyList: { reqId: number; items: HistoryVisit[]; more: boolean };
   fonts: { items: string[] };
-  bookmarks: { items: Bookmark[]; profile?: string };
+  bookmarks: { items: Bookmark[]; profile?: string; splits?: SavedSplit[] };
   screenshot: { path?: string | null; copied?: boolean; thumb?: string; error?: string };
   screenshotInfo: { defaultDir: string };
   pdfSaved: { path?: string; name?: string; error?: string };
@@ -457,7 +472,7 @@ const tabs = demo
 const mockState: Snapshot = {
   spaces: [{ id: 1, name: "Personal", hue: 262, active: tabs[4]?.id ?? null }, ...(demo ? [{ id: 2, name: "Work", hue: 200, active: null }] : [])],
   currentSpace: 1, windowId: 1, focused: true, otherWindowSpaces: [], tabs, sidebarCollapsed: false, closed: [],
-  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", tint: 0.5, uiFont: "", search: "google", searchSuggestions: true, savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false, externalLinkProfile: "current" },
+  settings: { theme: "system", material: "mica", navInPage: false, navStyle: "framed", commandPalette: "current", tint: 0.5, uiFont: "", search: "google", searchSuggestions: true, savePasswords: true, screenshotAction: "both", screenshotDir: "", agentsEnabled: true, downloadDir: "", downloadAsk: false, downloadOpenPanel: true, reduceMotion: false, externalLinkProfile: "current" },
 };
 
 function mock(msg: { kind: string; [k: string]: unknown }) {

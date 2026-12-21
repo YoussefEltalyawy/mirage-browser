@@ -2,6 +2,7 @@ import { createSignal, For, onCleanup, Show } from "solid-js";
 import { on, send, type HostMessages } from "../ipc";
 import { activeSplit, activeTab, state } from "../store";
 import { Button, TextInput } from "./ui";
+import { IconGlobe, IconKey, IconLock, IconNewWindow } from "./icons";
 
 type Prompt =
   | ({ view: "dialog" } & HostMessages["pageDialog"])
@@ -148,7 +149,7 @@ function PromptCard(p: { prompt: Prompt }) {
       event.preventDefault();
       event.stopPropagation();
       cancel();
-    } else if (event.key === "Enter") {
+    } else if (event.key === "Enter" && event.target instanceof HTMLInputElement && !event.isComposing) {
       event.preventDefault();
       event.stopPropagation();
       primary();
@@ -171,12 +172,17 @@ function PromptCard(p: { prompt: Prompt }) {
         requestAnimationFrame(() => {
           const focus =
             el.querySelector<HTMLInputElement>("input") ??
-            el.querySelector<HTMLButtonElement>("button.primary") ??
             el.querySelector<HTMLButtonElement>("button");
           focus?.focus();
         });
       }}
     >
+      <div class="prompt-context">
+        {auth() ? <><IconKey /> Site sign-in</>
+          : permission() ? <><IconLock /> Site permission</>
+          : external() ? <><IconNewWindow /> External link</>
+          : <><IconGlobe /> Website message</>}
+      </div>
       <Show when={dialog()}>
         {(message) => (
           <>

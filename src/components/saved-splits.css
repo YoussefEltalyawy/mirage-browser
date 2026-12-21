@@ -1,0 +1,135 @@
+.split-name-form {
+  padding: 9px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  max-height: calc(100vh - 22px);
+  overflow: auto;
+  color: var(--m-text);
+  font-size: 12px;
+}
+.split-name-form strong { font-weight: 600; font-size: 13px; }
+.split-name-form label { display: grid; gap: 5px; color: var(--m-text-2); }
+.split-name-form .m-input { min-width: 0; width: 100%; }
+.split-name-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.split-name-form button:focus-visible, .split-divider:focus-visible .split-divider-pill {
+  outline: 2px solid var(--m-accent-text);
+  outline-offset: 1px;
+}
+.split-divider:focus-visible .split-divider-pill { background: var(--m-accent); height: 48px; }
+
+/* Miniature windows share the live divider geometry and the Space's hue. */
+.split-mini {
+  display: grid;
+  direction: ltr;
+  flex: none;
+  width: 88px;
+  height: 48px;
+  padding: 3px;
+  gap: 3px;
+  border-radius: 9px;
+  background: color-mix(in oklch, var(--m-accent) 16%, var(--m-bg));
+  box-shadow: inset 0 0 0 1px var(--m-line);
+  font-size: 11px;
+  font-weight: 600;
+}
+.split-mini > span {
+  display: grid;
+  position: relative;
+  place-items: center;
+  min-width: 0;
+  overflow: hidden;
+  padding-top: 5px;
+  border-radius: 6px;
+  color: var(--m-accent-text);
+  background: linear-gradient(150deg, var(--m-group) 8%, var(--m-accent-soft));
+  box-shadow: var(--m-thumb-shadow);
+}
+.split-mini > span + span { background: var(--m-group); color: var(--m-text-2); }
+.split-mini > span::before {
+  content: "";
+  position: absolute;
+  inset: 4px 14% auto;
+  height: 3px;
+  border-radius: 3px;
+  background: currentColor;
+  opacity: 0.25;
+}
+.split-name-form .split-mini {
+  width: 100%;
+  height: 74px;
+  font-size: 16px;
+  padding: 5px;
+  gap: 5px;
+  border-radius: 11px;
+}
+.split-legend { display: grid; gap: 4px; font-variant-numeric: tabular-nums; }
+.split-legend span, .split-sites {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--m-text-2);
+  font-size: 12px;
+  min-width: 0;
+}
+.split-legend span::before, .split-sites bdi::before {
+  display: inline-block;
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--m-accent);
+}
+.split-legend span + span::before, .split-sites bdi + bdi::before { background: var(--m-text-3); }
+.split-legend bdi, .split-sites bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.split-legend bdi { flex: 1; color: var(--m-text); }
+.split-sites bdi::before { margin-right: 5px; vertical-align: 1px; }
+.split-sites { gap: 12px; }
+
+.saved-splits { margin: 20px 0; }
+.saved-splits .m-group-title { font-weight: 600; }
+.split-count { font-size: 12px; color: var(--m-text-2); }
+/* The optional bookmark count sits between saved pairs and bookmark results. */
+.saved-splits ~ .bm-list > .history-empty { display: none; }
+.saved-split, .saved-split-open {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.saved-split { padding: 0 10px 0 0; }
+.saved-split + .saved-split { border-top: 1px solid var(--m-line); }
+.saved-split:is(:hover, :focus-within) { background: color-mix(in oklch, var(--m-accent) 5%, var(--m-group)); }
+.saved-split .bm-name { font-weight: 600; margin-bottom: 3px; }
+.saved-split .m-iconbtn { color: var(--m-text-2); }
+.saved-split .m-iconbtn:hover { color: var(--m-danger); }
+.saved-split-open {
+  flex: 1;
+  background: transparent;
+  border: none;
+  padding: 10px 0 10px 10px;
+  cursor: pointer;
+  text-align: left;
+}
+.saved-split-open:focus-visible, .saved-split .m-iconbtn:focus-visible {
+  outline: 2px solid var(--m-accent-text);
+  outline-offset: -2px;
+  border-radius: var(--m-r-ctl);
+}
+.saved-split-ratio { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--m-text-2); white-space: nowrap; }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not(.reduce-motion) .saved-split { transition: background var(--m-fast) var(--m-ease); }
+  :root:not(.reduce-motion) .saved-split .split-mini { transition: transform var(--m-med) var(--m-ease); }
+  :root:not(.reduce-motion) .saved-split-open:is(:hover, :focus-visible) .split-mini { transform: translateY(-2px); }
+}
+@container (max-width: 460px) {
+  .saved-split-ratio { display: none; }
+  .saved-split { gap: 2px; padding-right: 4px; }
+  .saved-split .split-mini { width: 68px; height: 42px; font-size: 10px; }
+  .saved-split-open { padding: 8px 0 8px 7px; gap: 7px; }
+}
+@container (max-width: 320px) {
+  .split-sites { display: grid; gap: 1px; }
+  .saved-split .split-mini { width: 58px; height: 38px; font-size: 9px; }
+}

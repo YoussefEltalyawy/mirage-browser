@@ -4,7 +4,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "so
 import { downloadOp, on, type DownloadEntry } from "../ipc";
 import {
   downloads,
-  downloadsDir,
+  isDownloadsTab,
   downloadsPanelOpen,
   openSettings,
   setDownloadsPanelOpen,
@@ -14,6 +14,8 @@ import {
 import { showToast } from "../toast";
 import {
   IconClose,
+  IconCopy,
+  IconDownload,
   IconFileApp,
   IconFileArchive,
   IconFileAudio,
@@ -23,13 +25,17 @@ import {
   IconFilePdf,
   IconFileVideo,
   IconFolder,
+  IconGear,
   IconPause,
   IconPlay,
   IconReload,
   IconTrash,
 } from "./icons";
 import { openMenu } from "./Menu";
-import { IconButton, SearchField } from "./ui";
+import { Button, IconButton, Select } from "./ui";
+import { ManagerSearch } from "./ManagerSearch";
+import { downloadCategory, matchesQuery } from "../managerUtils";
+import "./manager-pages.css";
 
 export function fmtBytes(n: number): string {
   if (n < 0) return "";
@@ -126,7 +132,7 @@ export function statusLine(d: DownloadEntry): string {
     case "failed":
       return d.reason || "Download failed";
     case "interrupted":
-      return "Interrupted";
+      return d.reason || "Interrupted";
     case "canceled":
       return "Canceled";
   }
@@ -135,12 +141,21 @@ export function statusLine(d: DownloadEntry): string {
 function progressOf(d: DownloadEntry): number {
   if (d.state !== "inProgress" && d.state !== "paused") return d.state === "completed" ? 1 : 0;
   if (d.total <= 0) return -1; // indeterminate
-  return Math.min(1, d.received / d.total);
+  return Math.max(0, Math.min(1, d.received / d.total));
 }
 
 function timeOf(ms: number): string {
   const d = new Date(ms);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+async function copyDownloadUrl(url: string) {
+  try {
+    await navigator.clipboard.writeText(url);
+    showToast("Download link copied");
+  } catch {
+    showToast("Couldn't copy the link");
+  }
 }
 
 function rowMenu(e: MouseEvent, d: DownloadEntry) {
@@ -151,78 +166,69 @@ function rowMenu(e: MouseEvent, d: DownloadEntry) {
   }
   items.push({
     label: "Copy download link",
-    onSelect: () => navigator.clipboard.writeText(d.url).then(() => showToast("Download link copied")),
+    onSelect: () => copyDownloadUrl(d.url),
   });
   if (["failed", "interrupted", "canceled"].includes(d.state)) {
     items.push({ label: "Retry", onSelect: () => downloadOp("retry", d.id) });
   }
-  items.push({ separator: true as const });
-  items.push({ label: "Remove from list", onSelect: () => downloadOp("remove", d.id) });
+  if (downloadCategory(d.state) !== "Active") {
+    items.push({ separator: true as const });
+    items.push({ label: "Remove from list", onSelect: () => downloadOp("remove", d.id) });
+  }
   openMenu(e, items);
 }
 
-/** One download row: tile, name, sub-line (+progress), time ↔ hover actions. */
+/** Keep the file action and transfer controls independent keyboard targets. */
 export function DownloadRow(p: { d: DownloadEntry; compact?: boolean }) {
   const d = () => p.d;
   const pct = () => progressOf(d());
-  const active = () => d().state === "inProgress" || d().state === "paused";
+  const active = () => downloadCategory(d().state) === "Active";
   const openable = () => d().state === "completed" && !d().deleted;
-  const isErr = () => d().state === "failed" || d().state === "interrupted" || d().state === "canceled";
-  const open = () => {
-    if (openable()) downloadOp("open", d().id);
+  const unfinished = () => downloadCategory(d().state) === "Unfinished";
+  const status = () => {
+    const text = d().deleted ? "File missing" : statusLine(d());
+    const host = hostOf(d().url);
+    return p.compact || !host || text === host ? text : text + " · " + host;
   };
   return (
-    <div
-      class="dl-row"
-      classList={{ clickable: openable(), deleted: d().deleted }}
-      onClick={open}
-      onContextMenu={(e) => rowMenu(e, d())}
-      title={d().path}
-    >
+    <div class="dl-row" classList={{ deleted: d().deleted }} data-state={d().state}
+      onContextMenu={(e) => rowMenu(e, d())} title={d().path}>
       <FileIcon name={d().name} small={p.compact} />
       <div class="dl-meta">
-        <span class="dl-name">{d().name}</span>
-        <span class="dl-sub" classList={{ err: isErr() }}>
-          {d().deleted ? "File deleted" : statusLine(d())}
-        </span>
+        <Show when={openable()} fallback={<span class="dl-name">{d().name}</span>}>
+          <button type="button" class="dl-name dl-open" aria-label={"Open " + d().name}
+            onClick={() => downloadOp("open", d().id)}>{d().name}</button>
+        </Show>
+        <span class="dl-sub" classList={{ err: unfinished() || d().deleted }} title={status()}>{status()}</span>
         <Show when={active()}>
-          <div class="dl-progress" classList={{ indeterminate: pct() < 0 }}>
-            <div class="dl-progress-fill" style={pct() >= 0 ? { width: `${Math.round(pct() * 100)}%` } : {}} />
+          <div class="dl-progress" classList={{ indeterminate: pct() < 0, paused: d().state === "paused" }}
+            role="progressbar" aria-label={d().name}
+            aria-valuenow={pct() < 0 ? undefined : Math.round(pct() * 100)} aria-valuetext={statusLine(d())}>
+            <div class="dl-progress-fill" style={pct() >= 0 ? { width: Math.round(pct() * 100) + "%" } : {}} />
           </div>
         </Show>
       </div>
-      <div class="dl-right">
-        <span class="dl-time">{timeOf(d().started)}</span>
-        <span class="dl-hover-acts">
-          <Show when={d().state === "inProgress"}>
-            <IconButton title="Pause" onClick={(e) => { e.stopPropagation(); downloadOp("pause", d().id); }}>
-              <IconPause />
-            </IconButton>
-          </Show>
-          <Show when={d().state === "paused"}>
-            <IconButton title="Resume" onClick={(e) => { e.stopPropagation(); downloadOp("resume", d().id); }}>
-              <IconPlay />
-            </IconButton>
-          </Show>
-          <Show when={active()}>
-            <IconButton title="Cancel" onClick={(e) => { e.stopPropagation(); downloadOp("cancel", d().id); }}>
-              <IconClose />
-            </IconButton>
-          </Show>
-          <Show when={["failed", "interrupted", "canceled"].includes(d().state)}>
-            <IconButton title="Retry" onClick={(e) => { e.stopPropagation(); downloadOp("retry", d().id); }}>
-              <IconReload />
-            </IconButton>
-          </Show>
-          <Show when={!active() && !d().deleted}>
-            <IconButton title="Show in folder" onClick={(e) => { e.stopPropagation(); downloadOp("showInFolder", d().id); }}>
-              <IconFolder />
-            </IconButton>
-          </Show>
-          <IconButton title="Remove from list" onClick={(e) => { e.stopPropagation(); downloadOp("remove", d().id); }}>
-            <IconTrash />
+      <div class="dl-right" role="group" aria-label={d().name}>
+        <Show when={!p.compact}><span class="dl-time" title={new Date(d().started).toLocaleString()}>{timeOf(d().started)}</span></Show>
+        <Show when={active()}>
+          <IconButton title={d().state === "paused" ? "Resume" : "Pause"}
+            onClick={() => downloadOp(d().state === "paused" ? "resume" : "pause", d().id)}>
+            <Show when={d().state === "paused"} fallback={<IconPause />}><IconPlay /></Show>
           </IconButton>
-        </span>
+          <IconButton title="Cancel download" onClick={() => downloadOp("cancel", d().id)}><IconClose /></IconButton>
+        </Show>
+        <Show when={unfinished()}>
+          <IconButton title="Retry download" onClick={() => downloadOp("retry", d().id)}><IconReload /></IconButton>
+        </Show>
+        <Show when={openable()}>
+          <IconButton title="Show in folder" onClick={() => downloadOp("showInFolder", d().id)}><IconFolder /></IconButton>
+        </Show>
+        <Show when={!p.compact}>
+          <IconButton title="Copy download link" onClick={() => void copyDownloadUrl(d().url)}><IconCopy /></IconButton>
+        </Show>
+        <Show when={!active()}>
+          <IconButton title="Remove from list" onClick={() => downloadOp("remove", d().id)}><IconTrash /></IconButton>
+        </Show>
       </div>
     </div>
   );
@@ -233,7 +239,7 @@ export function aggregateProgress(): number | null {
   const act = downloads().filter((d) => d.state === "inProgress" || d.state === "paused");
   if (!act.length) return null;
   const total = act.reduce((s, d) => s + Math.max(0, d.total), 0);
-  if (total <= 0) return -1;
+  if (act.some((d) => d.total <= 0)) return -1;
   return Math.min(1, act.reduce((s, d) => s + Math.max(0, d.received), 0) / total);
 }
 
@@ -287,7 +293,8 @@ export function DownloadsPanel() {
 function dayKey(ms: number): string {
   const d = new Date(ms);
   const today = new Date();
-  const yest = new Date(today.getTime() - 86400_000);
+  const yest = new Date(today);
+  yest.setDate(today.getDate() - 1);
   if (d.toDateString() === today.toDateString()) return "Today";
   if (d.toDateString() === yest.toDateString()) return "Yesterday";
   return "Earlier";
@@ -296,68 +303,102 @@ function dayKey(ms: number): string {
 /** Full-page downloads manager (mirage://downloads, Ctrl+J). */
 export function DownloadsPage() {
   const [query, setQuery] = createSignal("");
-  let searchInput: HTMLInputElement | undefined;
-
-  // Ctrl+F focuses the search field while on the downloads page.
-  const onKey = (e: KeyboardEvent) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "f") {
-      e.preventDefault();
-      searchInput?.focus();
-    }
-  };
-  window.addEventListener("keydown", onKey);
-  onCleanup(() => window.removeEventListener("keydown", onKey));
-
-  const filtered = createMemo(() => {
-    const q = query().trim().toLowerCase();
-    const l = downloads();
-    return q ? l.filter((d) => d.name.toLowerCase().includes(q) || d.url.toLowerCase().includes(q)) : l;
-  });
+  const [filter, setFilter] = createSignal("All");
+  const [clearing, setClearing] = createSignal(false);
+  let search!: HTMLInputElement;
+  const filtered = createMemo(() => downloads().filter((d) =>
+    (filter() === "All" || filter() === downloadCategory(d.state)) &&
+    (!query().trim() || matchesQuery(query(), d.name, d.url, d.path, fileKind(d.name), d.state, d.reason)),
+  ));
+  const activeCount = createMemo(() => downloads().filter((d) => downloadCategory(d.state) === "Active").length);
   const groups = createMemo(() => {
-    const out: { label: string; items: DownloadEntry[] }[] = [];
+    const byDay = new Map<string, DownloadEntry[]>();
     for (const d of filtered()) {
-      const label = dayKey(d.started);
-      let g = out.find((x) => x.label === label);
-      if (!g) out.push((g = { label, items: [] }));
-      g.items.push(d);
+      const day = dayKey(d.started);
+      if (!byDay.has(day)) byDay.set(day, []);
+      byDay.get(day)!.push(d);
     }
-    return out;
+    return byDay;
   });
-
-  const overflow = (e: MouseEvent) => {
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    openMenu(
-      { clientX: r.right - 200, clientY: r.bottom + 6, preventDefault: () => {}, stopPropagation: () => {} } as unknown as MouseEvent,
-      [
-        { label: "Clear completed", disabled: !downloads().some((d) => d.state === "completed"), onSelect: () => downloadOp("clearCompleted") },
-        { label: "Clear all", disabled: downloads().length === 0, onSelect: () => downloadOp("clearAll") },
-        { separator: true },
-        { label: "Download settings", onSelect: () => openSettings("downloads") },
-      ],
-    );
+  const reset = () => {
+    setQuery("");
+    setFilter("All");
+    search.focus();
   };
-
   return (
-    <div class="downloads-page" data-overlay>
+    <div class="downloads-page library-page" data-overlay onKeyDown={(e) => {
+      if (e.key === "Escape") setClearing(false);
+    }}>
       <div class="dl-col">
-        <div class="dl-head">
-          <h1 class="dl-title">Downloads</h1>
-          <SearchField pill width={240} value={query()} onInput={setQuery} placeholder="Search downloads" ref={(el) => (searchInput = el)} />
-          <IconButton title="Open downloads folder" onClick={() => downloadOp("openDir")}>
-            <IconFolder />
-          </IconButton>
-          <IconButton title="More" onClick={overflow}>
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="4" cy="8" r="1.2" /><circle cx="8" cy="8" r="1.2" /><circle cx="12" cy="8" r="1.2" /></svg>
-          </IconButton>
+        <header class="library-head">
+          <span class="library-mark" aria-hidden="true"><IconDownload /></span>
+          <div class="library-heading">
+            <h1>Downloads</h1>
+            <span role="status">
+              {downloads().length} {downloads().length === 1 ? "file" : "files"}
+              <Show when={activeCount()}> · {activeCount()} active</Show>
+            </span>
+          </div>
+          <div class="library-actions">
+            <Button icon={<IconFolder />} onClick={() => downloadOp("openDir")}>Open folder</Button>
+            <IconButton title="Download settings" onClick={() => openSettings("downloads")}><IconGear /></IconButton>
+          </div>
+        </header>
+        <div class="mgr-tools">
+          <ManagerSearch value={query()} onInput={setQuery} primary={isDownloadsTab}
+            ref={(el) => (search = el)} placeholder="Search files or sites" />
+          <Select ariaLabel="Filter downloads" value={filter()} onChange={setFilter}
+            options={["All", "Active", "Completed", "Unfinished"].map((value) =>
+              ({ value, label: value === "All" ? "All downloads" : value }))} />
         </div>
-        <For
-          each={groups()}
-          fallback={<div class="dl-empty">{query() ? "No matches" : "No downloads yet"}</div>}
-        >
-          {(g) => (
+        <Show when={downloads().length}>
+          <div class="library-list-actions">
+            <Show when={query().trim() || filter() !== "All"}>
+              <span role="status">{filtered().length} of {downloads().length}</span>
+            </Show>
+            <Button variant="ghost" disabled={!downloads().some((d) => d.state === "completed")}
+              title="Clear completed downloads from the list and keep the files"
+              onClick={() => { setClearing(false); downloadOp("clearCompleted"); }}>Clear completed</Button>
+            <Button variant="ghost" onClick={() => setClearing(!clearing())}>Clear all…</Button>
+          </div>
+          <Show when={clearing()}>
+            <div class="mgr-confirm">
+              <span role="alert">Clear the entire list? This cancels active downloads and keeps downloaded files.</span>
+              <Button variant="ghost" onClick={() => setClearing(false)}>Keep list</Button>
+              <Button variant="danger" onClick={() => {
+                setClearing(false);
+                downloadOp("clearAll");
+                reset();
+              }}>{activeCount() ? "Cancel downloads and clear" : "Clear list"}</Button>
+            </div>
+          </Show>
+        </Show>
+        <For each={[...groups().keys()]} fallback={
+          <div class="library-empty" role="status">
+            <svg class="library-art" viewBox="0 0 196 108" aria-hidden="true">
+              <path class="art-trail" d="M12 65c19-42 70-28 51-44-14-11-21 18 12 17M133 49q36 11 49-18" />
+              <path d="M45 89h108m-119 0h4m122 0h9" opacity=".35" />
+              <path class="art-shade" d="M57 71 69 50h58l12 21v10q0 6-6 6H63q-6 0-6-6Z" />
+              <path class="art-paper" d="M76 63V24q0-6 6-6h32l7 7v38" />
+              <path class="art-accent" d="M114 18v8h7M98 31v23m-9-9 9 9 9-9" />
+              <path class="art-paper" d="M57 69h26l5 7h20l5-7h26v12q0 6-6 6H63q-6 0-6-6Z" />
+              <path class="art-accent" d="M145 23v10m-5-5h10M38 58v6m-3-3h6" />
+            </svg>
+            <Show when={downloads().length} fallback={
+              <>
+                <h2>No downloads yet</h2>
+                <p>Files you download will appear here. You can pause transfers and find finished files in their folder.</p>
+              </>
+            }>
+              <h2>No matching downloads</h2>
+              <Button onClick={reset}>Clear filters</Button>
+            </Show>
+          </div>
+        }>
+          {(day) => (
             <section>
-              <div class="dl-day">{g.label}</div>
-              <For each={g.items}>{(d) => <DownloadRow d={d} />}</For>
+              <h2 class="library-day">{day}</h2>
+              <For each={groups().get(day)}>{(d) => <DownloadRow d={d} />}</For>
             </section>
           )}
         </For>
@@ -417,5 +458,3 @@ export function useDownloadEvents() {
     window.removeEventListener("keydown", onKey, true);
   });
 }
-
-void downloadsDir;

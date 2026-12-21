@@ -232,6 +232,8 @@ mod tests {
                     Err(error) => panic!("localhost server failed: {error}"),
                 }
             };
+            // Windows inherits nonblocking mode from the listener, even before request bytes arrive.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();

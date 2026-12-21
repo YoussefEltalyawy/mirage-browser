@@ -1,6 +1,6 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { act, actTyped, historyOp, nextHistoryRequestId, on, type HistoryHit } from "../ipc";
-import { activeTab, openSettings, peek, requestPeek, state } from "../store";
+import { activeTab, historyAvailable, historyScope, openSettings, peek, requestPeek, state } from "../store";
 import { IconGlobe, IconLock, IconSearch } from "./icons";
 import { OmniboxKeyButton } from "./Passwords";
 
@@ -45,7 +45,7 @@ function looksLikeAddress(q: string): boolean {
     || /^[^\s/.]+\.[^\s/.]{2,}(:\d+)?([/?#]\S*)?$/.test(q);
 }
 
-function searchName(engine: string): string {
+export function searchName(engine: string): string {
   switch (engine) {
     case "bing": return "Bing";
     case "duckduckgo": return "DuckDuckGo";
@@ -102,10 +102,18 @@ export default function Omnibox(p: { adaptive?: boolean }) {
   );
 
   createEffect(() => {
+    historyScope();
+    requestId = 0;
+    autoCompletedValue = null;
+    setValue("");
+    setSelected(0);
+  });
+
+  createEffect(() => {
     const isFocused = focused();
     const query = value().trim();
     const current = currentUrl().trim();
-    if (!isFocused || !query || query === current || dismissed()) {
+    if (!isFocused || !query || query === current || dismissed() || !historyAvailable()) {
       requestId = 0;
       setHistoryHits([]);
       setSearchHits([]);
@@ -121,7 +129,7 @@ export default function Omnibox(p: { adaptive?: boolean }) {
     const timer = window.setTimeout(() => {
       requestId = nextHistoryRequestId();
       requestedQuery = query;
-      historyOp("suggest", { q: query, reqId: requestId, private: !!state.spaces.find((space) => space.id === state.currentSpace)?.private });
+      historyOp("suggest", { q: query, reqId: requestId });
     }, 150);
     onCleanup(() => window.clearTimeout(timer));
   });
@@ -306,6 +314,7 @@ export default function Omnibox(p: { adaptive?: boolean }) {
               if (peek() && !document.querySelector(".sidebar-wrap:hover")) requestPeek(false);
             }}
             onKeyDown={(e) => {
+              if (e.isComposing) return;
               const suggestions = rows();
               if (e.key === "Escape") {
                 if (dropdownOpen()) {

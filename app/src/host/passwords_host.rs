@@ -56,27 +56,30 @@ fn pick_save_csv(hwnd: HWND) -> Option<PathBuf> {
 
 impl Host {
     pub fn emit_passwords(&mut self) {
-        let key = self.pw_key_current();
-        let name = self.state.profile_name(&self.state.current_profile());
-        let vault = self.vault(&key).public_snapshot();
-        self.broadcast(json!({
-            "kind": "passwords",
-            "vault": vault,
-            "profile": key,
-            "profileName": name,
-        }));
+        for w in self.wins.keys().copied().collect::<Vec<_>>() {
+            let Some(space) = self.state.space(self.state.space_of(w)) else { continue };
+            let name = self.state.profile_name(&space.profile);
+            let key = space.profile.clone().unwrap_or_default();
+            let vault = self.vault(&key).public_snapshot();
+            self.send_to(w, json!({
+                "kind": "passwords",
+                "vault": vault,
+                "profile": key,
+                "profileName": name,
+            }));
+        }
     }
 
     pub fn dismiss_autofill(&mut self, w: WindowId) {
-        let Some(tab) = self.visible_tab(w) else { return };
-        self.dismiss_autofill_for_tab(tab);
+        if self.win_mut(w).and_then(|win| win.autofill_tab.take()).is_some() {
+            self.send_to(w, json!({ "kind": "autofill", "open": false }));
+        }
     }
 
     pub fn dismiss_autofill_for_tab(&mut self, tab: TabId) {
         let w = self.win_of_tab(tab);
-        let key = self.pw_key_tab(tab);
-        if self.vault(&key).autofill_rect.take().is_some() {
-            self.send_to(w, json!({ "kind": "autofill", "open": false }));
+        if self.win(w).is_some_and(|win| win.autofill_tab == Some(tab)) {
+            self.dismiss_autofill(w);
         }
     }
 
@@ -134,9 +137,10 @@ impl Host {
                 let input_top = page_y + rect[1];
                 let y = (input_top + rect[3] + 4.0).max(44.0);
                 let width = rect[2].clamp(220.0, 320.0);
-                let item_rows = matches.len() + usize::from(suggest_new);
-                let est_h = (item_rows as f64) * 50.0 + 44.0;
-                self.vault(&key).autofill_rect = Some([x, y, width, est_h]);
+                // The UI reports actual overlay bounds after clamping or flipping the menu.
+                if let Some(win) = self.win_mut(w) {
+                    win.autofill_tab = Some(tab);
+                }
                 self.send_for_tab(tab, json!({
                     "kind": "autofill",
                     "open": true,

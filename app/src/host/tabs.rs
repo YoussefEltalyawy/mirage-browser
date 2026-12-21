@@ -986,6 +986,9 @@ fn configure(v: &View, id: TabId, agent_tab: bool) -> windows::core::Result<()> 
                 wv.Source(&mut p)?;
                 let url = take(p);
                 if !url.is_empty() {
+                    if !same_document {
+                        defer(move |h| { h.dirty_pdfs.remove(&id); });
+                    }
                     sample_core(&wv, id);
                     defer(move |h| {
                         // While the error page is up the webview sits on about:blank;
@@ -1234,7 +1237,7 @@ fn configure(v: &View, id: TabId, agent_tab: bool) -> windows::core::Result<()> 
                 let json = take(p);
                 match host.as_deref() {
                     Some(STORE_HOST) if crate::ext::store_origin(&source) => defer(move |h| h.on_store_message(id, &json)),
-                    Some(super::pdf::PDF_HOST) if super::pdf::is_pdf_editor_url(&source) => defer(move |h| h.on_pdf_message(id, &json)),
+                    Some(super::pdf::PDF_HOST) if super::pdf::is_pdf_editor_url(&source) => defer(move |h| h.on_pdf_message(id, &source, &json)),
                     _ if !super::ui::is_app_url(&source) => {
                         defer(move |h| h.on_page_password_event(id, &source, &json))
                     }

@@ -1,7 +1,8 @@
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { act, send, type Tab } from "../ipc";
 import { activeTab, essentialTabs, pinnedTabs, setSettingsOpen, settingsOpen, splitOf, state, todayTabs, currentSpace, stateHooks } from "../store";
-import { collapse, flipper } from "../motion";
+import { dropTarget, setTarget, TabDropFeedback, target } from "./TabDrop";
+import { collapse, flipper, reduced } from "../motion";
 import { IconClose, IconDownload, IconGear, IconGlobe, IconMuted, IconNewWindow, IconPlus, IconSpeaker } from "./icons";
 import { openMenu, type MenuItem } from "./Menu";
 
@@ -213,87 +214,93 @@ function siblingOffset(tab: Tab): number {
 }
 
 function attachDrag(e: PointerEvent, tab: Tab, el: HTMLElement, axis: "xy" | "y") {
-  if (e.button !== 0 || (e.target as HTMLElement).closest(".tab-close, .tab-audio, .essential-audio")) return;
-  const privateTab = !!state.spaces.find((s) => s.id === tab.space)?.private;
+  if (!e.isPrimary || e.button !== 0 || (e.target as Element).closest(".tab-close, .tab-audio, .essential-audio")) return;
+  const source = currentSpace();
   const start = { x: e.clientX, y: e.clientY };
-  el.setPointerCapture(e.pointerId);
+  const sidebar = el.closest(".sidebar");
+  const pointer = e.pointerId;
+  el.setPointerCapture(pointer);
+
   const move = (ev: PointerEvent) => {
+    if (ev.pointerId !== pointer) return;
+    if (!el.isConnected || state.currentSpace !== source?.id || (ev.type === "pointermove" && !(ev.buttons & 1))) {
+      cancel();
+      return;
+    }
+    const { clientX: x, clientY: y } = ev;
     if (dragging() == null) {
-      if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 5) return;
+      if (Math.hypot(x - start.x, y - start.y) < 5) return;
       setDragging(tab.id);
       el.classList.add("lifted");
     }
-    el.style.transform =
-      axis === "xy"
-        ? `translate(${ev.clientX - start.x}px, ${ev.clientY - start.y}px)`
-        : `translateY(${ev.clientY - start.y}px)`;
-    // Torn out of the sidebar strip (or the window entirely): tear off into a new window.
-    const sb = document.querySelector<HTMLElement>(".sidebar")?.getBoundingClientRect();
-    const torn =
-      !privateTab &&
-      !tab.pinned &&
-      !tab.essential &&
-      ((sb != null && ev.clientX > sb.right + 72) ||
-        ev.clientX < -12 ||
-        ev.clientX > window.innerWidth + 12 ||
-        ev.clientY < -12 ||
-        ev.clientY > window.innerHeight + 12);
-    if (torn) {
-      setTearOff({ tab, x: ev.clientX, y: ev.clientY });
-      setDrop(null);
-    } else {
-      setTearOff(null);
-      setDrop(computeDrop(ev.clientX, ev.clientY, tab.id, listRef));
+    const right = sidebar?.getBoundingClientRect().right ?? 0;
+    const destination = dropTarget(tab, x, y, right);
+    setTarget(destination);
+    const outside = x < -12 || x > window.innerWidth + 12 || y < -12 || y > window.innerHeight + 12;
+    const allowed = !source.agent && !source.profile?.startsWith("agent-") && tab.url !== "mirage://split";
+    const torn = !destination && allowed && !source.private && !tab.pinned && !tab.essential && (outside || x > right + 72);
+    setTearOff(torn ? { tab, x, y } : null);
+
+    const overList = allowed && !destination && !outside && x < right && y >= 0 && y < window.innerHeight
+      && y < (sidebar?.querySelector(".sidebar-foot")?.getBoundingClientRect().top ?? window.innerHeight);
+    const insertion = overList ? computeDrop(x, y, tab.id, listRef) : null;
+    if (insertion && !insertion.essential && (tab.essential || insertion.pinned !== tab.pinned)) {
+      insertion.label = insertion.pinned ? "Pin to space" : "Move to Today";
     }
+    setDrop(insertion?.essential && (source.private || splitOf(tab.id)) ? null : insertion);
+    el.style.transform = !drop() ? "" : axis === "xy"
+      ? `translate(${x - start.x}px, ${y - start.y}px)`
+      : `translateY(${y - start.y}px)`;
   };
-  const keydown = (ev: KeyboardEvent) => {
-    if (ev.key !== "Escape") return;
-    ev.stopPropagation();
-    el.removeEventListener("pointermove", move);
-    el.removeEventListener("pointerup", up);
-    el.removeEventListener("pointercancel", up);
-    el.removeEventListener("lostpointercapture", up);
+
+  const cancel = () => {
+    window.removeEventListener("pointermove", move, true);
+    window.removeEventListener("pointerup", up, true);
+    window.removeEventListener("pointercancel", lost, true);
+    window.removeEventListener("lostpointercapture", lost, true);
     window.removeEventListener("keydown", keydown, true);
+    window.removeEventListener("blur", cancel);
+    if (el.hasPointerCapture(pointer)) el.releasePointerCapture(pointer);
     el.classList.remove("lifted");
     el.style.transform = "";
     setDragging(null);
     setDrop(null);
+    setTarget(null);
     setTearOff(null);
   };
+  const lost = (ev: PointerEvent) => {
+    if (ev.pointerId === pointer) cancel();
+  };
+  const keydown = (ev: KeyboardEvent) => {
+    if (ev.key !== "Escape") return;
+    ev.stopPropagation();
+    cancel();
+  };
   const up = (ev: PointerEvent) => {
-    el.removeEventListener("pointermove", move);
-    el.removeEventListener("pointerup", up);
-    el.removeEventListener("pointercancel", up);
-    el.removeEventListener("lostpointercapture", up);
-    window.removeEventListener("keydown", keydown, true);
-    const torn = tearOff();
-    if (torn && wasTabDragged(dragging(), tab.id)) {
-      // Released outside: the host spawns the new window at the cursor and detaches the tab.
-      el.classList.remove("lifted");
-      el.style.transform = "";
-      setDragging(null);
-      setDrop(null);
-      setTearOff(null);
-      send({ kind: "tearOff", id: tab.id, atCursor: true });
+    if (ev.pointerId !== pointer) return;
+    if (!el.isConnected || state.currentSpace !== source?.id) return cancel();
+    if (dragging() == null) {
+      cancel();
+      setSettingsOpen(false);
+      act({ type: "activate", id: tab.id });
       return;
     }
-    setTearOff(null);
+    // Wheel scrolling and a final quick movement can change the release target.
+    move(ev);
+    const destination = target();
+    const torn = tearOff();
     const d = drop();
-    const wasDragging = dragging() != null;
-    el.classList.remove("lifted");
-    if (!wasDragging) {
-      if (ev.type === "pointerup") {
-        setSettingsOpen(false);
-        act({ type: "activate", id: tab.id });
-      }
-    } else {
-      const prev = el.getBoundingClientRect();
-      el.style.transform = "";
-      if (d && (d.before !== tab.id || d.essential !== tab.essential || d.pinned !== tab.pinned)) {
-        act({ type: "move", id: tab.id, before: d.before, pinned: d.pinned, essential: d.essential });
-      }
-      setDragging(null);
-      setDrop(null);
+    const prev = el.getBoundingClientRect();
+    cancel();
+    if (destination?.kind === "space") {
+      if (!destination.blocked) act({ type: "dropOnSpace", id: tab.id, space: destination.space.id });
+    } else if (destination?.kind === "split") {
+      act({ type: "splitAtEdge", id: tab.id, active: destination.active, left: destination.left });
+    } else if (torn) {
+      send({ kind: "tearOff", id: tab.id, atCursor: true });
+    } else if (d) {
+      act({ type: "move", id: tab.id, before: d.before, pinned: d.pinned, essential: d.essential });
+      if (reduced() || state.settings.reduceMotion) return;
       requestAnimationFrame(() => {
         if (!el.isConnected) return;
         const now = el.getBoundingClientRect();
@@ -306,20 +313,14 @@ function attachDrag(e: PointerEvent, tab: Tab, el: HTMLElement, axis: "xy" | "y"
           });
         }
       });
-      return;
     }
-    setDragging(null);
-    setDrop(null);
   };
-  el.addEventListener("pointermove", move);
-  el.addEventListener("pointerup", up);
-  el.addEventListener("pointercancel", up);
-  el.addEventListener("lostpointercapture", up);
+  window.addEventListener("pointermove", move, true);
+  window.addEventListener("pointerup", up, true);
+  window.addEventListener("pointercancel", lost, true);
+  window.addEventListener("lostpointercapture", lost, true);
   window.addEventListener("keydown", keydown, true);
-}
-
-function wasTabDragged(dragId: number | null, id: number): boolean {
-  return dragId === id;
+  window.addEventListener("blur", cancel);
 }
 
 /** The floating card that follows the cursor while a tab is being torn out. */
@@ -332,23 +333,26 @@ export function TearOffGhost() {
     return { x, y, tab: t.tab };
   };
   return (
-    <Show when={pos()}>
-      {(p) => (
-        <div class="tearoff-ghost" style={{ left: `${p().x}px`, top: `${p().y}px` }}>
-          <span class="tearoff-icon">
-            <Show when={p().tab.favicon} fallback={<IconGlobe />}>
-              <img src={p().tab.favicon!} alt="" width="16" height="16" draggable={false} />
-            </Show>
-          </span>
-          <span class="tearoff-text">
-            <span class="tearoff-title">{p().tab.title || p().tab.url}</span>
-            <span class="tearoff-sub">
-              <IconNewWindow /> Open in new window
+    <>
+      <TabDropFeedback />
+      <Show when={pos()}>
+        {(p) => (
+          <div class="tearoff-ghost" style={{ left: `${p().x}px`, top: `${p().y}px` }}>
+            <span class="tearoff-icon">
+              <Show when={p().tab.favicon} fallback={<IconGlobe />}>
+                <img src={p().tab.favicon!} alt="" width="16" height="16" draggable={false} />
+              </Show>
             </span>
-          </span>
-        </div>
-      )}
-    </Show>
+            <span class="tearoff-text">
+              <span class="tearoff-title">{p().tab.title || p().tab.url}</span>
+              <span class="tearoff-sub">
+                <IconNewWindow /> Open in new window
+              </span>
+            </span>
+          </div>
+        )}
+      </Show>
+    </>
   );
 }
 
@@ -376,6 +380,8 @@ export function EssentialGrid() {
                     dormant: tab.life === "discarded",
                     dragging: dragging() === tab.id,
                     before: drop()?.essential === true && drop()?.before === tab.id,
+                    "drop-end": dropHere() && drop()?.before == null &&
+                      essentialTabs().filter((t) => t.id !== dragging()).at(-1)?.id === tab.id,
                   }}
                   role="tab"
                   data-tab-id={tab.id}
@@ -573,6 +579,8 @@ function TabRow(p: { tab: Tab }) {
 
 export default function TabList() {
   let list!: HTMLDivElement;
+  let pinned!: HTMLDivElement;
+  let today!: HTMLDivElement;
   const flip = flipper(() => list);
   let space = 0;
   let animateSpace = false;
@@ -613,13 +621,18 @@ export default function TabList() {
     placeGlider();
   });
   onCleanup(stateHooks.add({ before: () => {}, after: placeGlider }));
-  queueMicrotask(() => {
-    if (!list) return;
+  onMount(() => {
     listRef = list;
     const mo = new MutationObserver(placeGlider);
     mo.observe(list, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
-    const ro = new ResizeObserver(placeGlider);
+    const ro = new ResizeObserver(() => {
+      // scrollHeight includes the lifted tab, drop marker and settling animations.
+      list.classList.toggle("scrollable", today.offsetTop + today.offsetHeight > list.clientHeight);
+      placeGlider();
+    });
     ro.observe(list);
+    ro.observe(pinned);
+    ro.observe(today);
     onCleanup(() => {
       mo.disconnect();
       ro.disconnect();
@@ -631,7 +644,7 @@ export default function TabList() {
       <Show when={dragging() == null ? glide() : null}>
         {(g) => <div class="tab-glider" style={{ transform: `translateY(${g().top}px)`, height: `${g().height}px` }} />}
       </Show>
-      <div class="section" data-section="pinned" classList={{ empty: pinnedTabs().length === 0 }}>
+      <div ref={pinned} class="section" data-section="pinned" classList={{ empty: pinnedTabs().length === 0 }}>
         <For each={rowsOf(pinnedTabs())}>{(item) => <RowOrPair item={item} />}</For>
       </div>
       <div class="divider" data-flip="divider">
@@ -646,7 +659,7 @@ export default function TabList() {
         <span class="tab-icon"><IconPlus /></span>
         <span class="tab-title">New Tab</span>
       </button>
-      <div class="section" data-section="today">
+      <div ref={today} class="section" data-section="today">
         <For each={rowsOf(todayTabs())}>{(item) => <RowOrPair item={item} />}</For>
       </div>
       <Show when={drop() && !drop()!.essential && drop()!.y !== undefined}>

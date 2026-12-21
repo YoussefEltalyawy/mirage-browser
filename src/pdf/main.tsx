@@ -4,6 +4,7 @@ import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import { BlendMode, degrees, LineCapStyle, PDFDocument, rgb, StandardFonts } from "pdf-lib";
 import "./pdf.css";
+import { trackPosition } from "./position";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -82,6 +83,7 @@ const webview = (window as unknown as {
     webview?: {
       postMessage(m: unknown): void;
       addEventListener(t: "message", f: (e: { data: unknown }) => void): void;
+      removeEventListener(t: "message", f: (e: { data: unknown }) => void): void;
     };
   };
 }).chrome?.webview;
@@ -222,6 +224,117 @@ function ThumbItem(p: { doc: pdfjs.PDFDocumentProxy; meta: PageMeta; current: bo
   );
 }
 
+function TextNote(p: {
+  note: TextAnn;
+  editing?: boolean;
+  zoom: number;
+  erasing: boolean;
+  edit: (note: TextAnn) => void;
+  finish: () => void;
+  commit: (note: TextAnn) => void;
+}) {
+  let box!: HTMLDivElement;
+  const [preview, setPreview] = createSignal<Pt>();
+  const at = () => preview() ?? p.note.at;
+  const remove = () => p.commit({ ...p.note, text: "" });
+
+  const drag = (e: PointerEvent) => {
+    if (e.button !== 0 || !e.isPrimary) return;
+    if (p.erasing) return remove();
+    if (p.editing && !(e.target as Element).closest(".note-grip")) return;
+    e.preventDefault();
+    const page = box.parentElement!.getBoundingClientRect();
+    const rect = box.getBoundingClientRect();
+    const start = p.note.at;
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== e.pointerId) return;
+      const dx = ev.clientX - e.clientX;
+      const dy = ev.clientY - e.clientY;
+      if (!preview() && Math.hypot(dx, dy) < 3) return;
+      setPreview([
+        Math.max(0, Math.min(1 - rect.width / page.width, start[0] + dx / page.width)),
+        Math.max(0, Math.min(1 - rect.height / page.height, start[1] + dy / page.height)),
+      ]);
+    };
+    const end = (ev: PointerEvent) => {
+      if (ev.pointerId !== e.pointerId) return;
+      if (ev.type === "pointerup") move(ev);
+      box.removeEventListener("pointermove", move);
+      box.removeEventListener("pointerup", end);
+      box.removeEventListener("pointercancel", end);
+      box.removeEventListener("lostpointercapture", end);
+      const pos = preview();
+      setPreview(undefined);
+      if (pos && ev.type === "pointerup") {
+        const moved = { ...p.note, at: pos };
+        if (p.editing) p.edit(moved);
+        else p.commit(moved);
+      }
+    };
+    box.setPointerCapture(e.pointerId);
+    box.addEventListener("pointermove", move);
+    box.addEventListener("pointerup", end);
+    box.addEventListener("pointercancel", end);
+    box.addEventListener("lostpointercapture", end);
+  };
+
+  return (
+    <div
+      ref={box}
+      class="pdf-note"
+      classList={{ editing: p.editing, moving: !!preview() }}
+      style={{
+        left: `${at()[0] * 100}%`,
+        top: `${at()[1] * 100}%`,
+        "max-width": `${(1 - at()[0]) * 100}%`,
+        color: p.note.color,
+        "font-size": `${p.note.size * p.zoom}px`,
+      }}
+      onPointerDown={drag}
+      onDblClick={() => !p.editing && !p.erasing && p.edit(p.note)}
+      onFocusOut={e => {
+        if (p.editing && !box.contains(e.relatedTarget as Node | null)) p.finish();
+      }}
+    >
+      <Show when={p.editing} fallback={<span title="Drag to move · Double-click to edit">{p.note.text}</span>}>
+        <textarea
+          rows={1}
+          aria-label="Annotation text"
+          placeholder="Add text…"
+          ref={el => queueMicrotask(() => el.focus())}
+          value={p.note.text}
+          onInput={e => p.edit({ ...p.note, text: e.currentTarget.value })}
+          onKeyDown={e => {
+            if (e.isComposing) return;
+            if (e.key === "Escape" || (e.key === "Enter" && e.ctrlKey)) {
+              e.preventDefault();
+              e.stopPropagation();
+              p.finish();
+            }
+          }}
+        />
+        <div class="note-actions" classList={{ below: at()[1] < 0.1 }} onMouseDown={e => e.preventDefault()}>
+          <span class="note-grip" title="Drag to move">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.5">
+              <path d="M6 3h.1M10 3h.1M6 8h.1M10 8h.1M6 13h.1M10 13h.1" />
+            </svg>
+          </span>
+          <button title="Delete text" onClick={remove}>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+              <path d="M2 4h12M6 4V2h4v2M4 4l.7 10h6.6L12 4M7 6v6M9 6v6" />
+            </svg>
+          </button>
+          <button title="Done (Ctrl+Enter)" onClick={p.finish}>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7">
+              <path d="m2 8 4 4 8-8" />
+            </svg>
+          </button>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
 function PageView(p: {
   doc: pdfjs.PDFDocumentProxy;
   meta: PageMeta;
@@ -234,9 +347,11 @@ function PageView(p: {
   eraserRadius: () => number;
   anns: () => Ann[];
   addAnn: (a: Ann) => void;
-  updateAnn: (id: string, patch: Partial<TextAnn>) => void;
+  editing: () => TextAnn | null;
+  edit: (note: TextAnn) => void;
+  finish: () => void;
+  commit: (note: TextAnn) => void;
   eraseAt: (page: number, pt: Pt, radius: number) => void;
-  onVisible: (num: number) => void;
 }) {
   let wrap!: HTMLDivElement;
   let pdfCv!: HTMLCanvasElement;
@@ -246,7 +361,6 @@ function PageView(p: {
   let hitDiv!: HTMLDivElement;
   const [visible, setVisible] = createSignal(p.meta.num <= 3);
   const [draft, setDraft] = createSignal<Ann | null>(null);
-  const [editingId, setEditingId] = createSignal<string | null>(null);
   const [overText, setOverText] = createSignal(false);
 
   const dims = () => {
@@ -263,7 +377,6 @@ function PageView(p: {
         for (const e of entries) {
           if (e.isIntersecting) {
             setVisible(true);
-            if (e.intersectionRatio > 0.35) p.onVisible(p.meta.num);
           }
         }
       },
@@ -296,7 +409,7 @@ function PageView(p: {
 
       const vpCss = page.getViewport({ scale, rotation: totalRot });
       textDiv.innerHTML = "";
-      textDiv.style.setProperty("--total-scale-factor", String(scale));
+      textDiv.style.setProperty("--total-scale-factor", String(scale * page.userUnit));
       const tc = await page.getTextContent();
       if (cancelled) return;
       textLayerInstance = new pdfjs.TextLayer({
@@ -373,13 +486,16 @@ function PageView(p: {
   const onDown = (e: PointerEvent) => {
     const mode = p.panel();
     if (e.button !== 0 || mode === "none") return;
-    if ((e.target as HTMLElement).closest(".pdf-note")) return;
     const pt = relPt(e);
 
     if (mode === "text") {
-      const id = uid();
-      p.addAnn({ id, page: p.meta.num, kind: "text", color: p.color(), size: p.size(), at: pt, text: "" });
-      setEditingId(id);
+      e.preventDefault();
+      const { w, h } = dims();
+      const at: Pt = [
+        Math.min(pt[0], Math.max(0, 1 - 110 / w)),
+        Math.min(pt[1], Math.max(0, 1 - p.size() * p.zoom() * 1.3 / h)),
+      ];
+      p.edit({ id: uid(), page: p.meta.num, kind: "text", color: p.color(), size: p.size(), at, text: "" });
       return;
     }
 
@@ -479,7 +595,12 @@ function PageView(p: {
     hitDiv.addEventListener("pointercancel", up);
   };
 
-  const textNotes = createMemo(() => p.anns().filter((a): a is TextAnn => a.kind === "text"));
+  const editingId = createMemo(() => {
+    const note = p.editing();
+    return note?.page === p.meta.num ? note.id : undefined;
+  });
+  const textNotes = createMemo(() => p.anns().filter((a): a is TextAnn => a.kind === "text" && a.id !== editingId()));
+  const erasing = () => p.panel() === "draw" && p.drawTool() === "eraser";
   const interactive = () => p.panel() !== "none";
   const cursorClass = () => {
     if (p.panel() === "text") return "cursor-text";
@@ -508,67 +629,41 @@ function PageView(p: {
         onPointerDown={onDown}
       />
       <For each={textNotes()}>
-        {(note) => {
-          const dragNote = (e: PointerEvent) => {
-            if (p.panel() === "draw" && p.drawTool() === "eraser") {
-              e.stopPropagation();
-              p.eraseAt(p.meta.num, note.at, 0.03);
-              return;
-            }
-            if (editingId() === note.id || e.button !== 0) return;
-            e.stopPropagation();
-            const el = e.currentTarget as HTMLElement;
-            const start = { x: e.clientX, y: e.clientY, at: [...note.at] as Pt };
-            const r = wrap.getBoundingClientRect();
-            el.setPointerCapture(e.pointerId);
-            const mv = (ev: PointerEvent) => {
-              p.updateAnn(note.id, {
-                at: [
-                  Math.max(0, Math.min(0.95, start.at[0] + (ev.clientX - start.x) / r.width)),
-                  Math.max(0, Math.min(0.95, start.at[1] + (ev.clientY - start.y) / r.height)),
-                ],
-              });
-            };
-            const up = () => {
-              el.removeEventListener("pointermove", mv);
-              el.removeEventListener("pointerup", up);
-            };
-            el.addEventListener("pointermove", mv);
-            el.addEventListener("pointerup", up);
-          };
-          return (
-            <div
-              class="pdf-note"
-              style={{
-                left: `${note.at[0] * 100}%`,
-                top: `${note.at[1] * 100}%`,
-                color: note.color,
-                "font-size": `${note.size * p.zoom()}px`,
-              }}
-              onPointerDown={dragNote}
-              onDblClick={() => setEditingId(note.id)}
-            >
-              <Show when={editingId() === note.id} fallback={<span>{note.text || "Text"}</span>}>
-                <textarea
-                  value={note.text}
-                  placeholder="Add text…"
-                  ref={(el) => requestAnimationFrame(() => el.focus())}
-                  onInput={(e) => p.updateAnn(note.id, { text: e.currentTarget.value })}
-                  onBlur={(e) => {
-                    setEditingId(null);
-                    if (!e.currentTarget.value.trim()) p.eraseAt(p.meta.num, note.at, 0.03);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") (e.currentTarget as HTMLTextAreaElement).blur();
-                  }}
-                />
-              </Show>
-            </div>
-          );
-        }}
+        {note => <TextNote note={note} zoom={p.zoom()} erasing={erasing()} edit={p.edit} finish={p.finish} commit={p.commit} />}
       </For>
+      <Show when={editingId() ? p.editing() : null}>
+        {note => <TextNote editing note={note()} zoom={p.zoom()} erasing={false} edit={p.edit} finish={p.finish} commit={p.commit} />}
+      </Show>
     </div>
   );
+}
+
+// Wrap at the page edge in document units, independent of the current tab width.
+function wrapNote(note: TextAnn, width: number) {
+  const ctx = document.createElement("canvas").getContext("2d")!;
+  ctx.font = `${note.size}px Arial, sans-serif`;
+  const measure = (s: string) => ctx.measureText(s).width;
+  const lines: string[] = [];
+  for (const paragraph of note.text.split("\n")) {
+    let line = "";
+    for (const word of paragraph.match(/\S+|[^\S\n]+/gu) ?? []) {
+      if (line && word.trim() && measure(line + word) > width) {
+        lines.push(line);
+        line = "";
+      }
+      if (word.trim() && measure(word) > width) {
+        for (const char of word) {
+          if (line && measure(line + char) > width) {
+            lines.push(line);
+            line = "";
+          }
+          line += char;
+        }
+      } else line += word;
+    }
+    lines.push(line);
+  }
+  return lines.join("\n");
 }
 
 async function rasterizeUnicodeText(text: string, color: string, fontSizePt: number): Promise<{ png: Uint8Array; w: number; h: number }> {
@@ -578,11 +673,11 @@ async function rasterizeUnicodeText(text: string, color: string, fontSizePt: num
   const ctx = cv.getContext("2d")!;
   const px = fontSizePt * scale;
   const lh = px * 1.25;
-  ctx.font = `${px}px "Segoe UI", Tahoma, Arial, sans-serif`;
+  ctx.font = `${px}px Arial, sans-serif`;
   const maxW = Math.max(...lines.map((l) => ctx.measureText(l).width), px);
   cv.width = Math.ceil(maxW + px * 0.4);
   cv.height = Math.ceil(lines.length * lh + px * 0.3);
-  ctx.font = `${px}px "Segoe UI", Tahoma, Arial, sans-serif`;
+  ctx.font = `${px}px Arial, sans-serif`;
   ctx.fillStyle = color;
   ctx.textBaseline = "top";
   lines.forEach((l, i) => ctx.fillText(l, 0, i * lh));
@@ -590,7 +685,7 @@ async function rasterizeUnicodeText(text: string, color: string, fontSizePt: num
   return { png: new Uint8Array(await blob.arrayBuffer()), w: cv.width / scale, h: cv.height / scale };
 }
 
-async function exportPdfBytes(rawBytes: Uint8Array, anns: Ann[], extraRotation: number): Promise<Uint8Array> {
+async function exportPdfBytes(rawBytes: Uint8Array, doc: pdfjs.PDFDocumentProxy, anns: Ann[], extraRotation: number): Promise<Uint8Array> {
   const pdf = await PDFDocument.load(rawBytes, { ignoreEncryption: true });
   const pages = pdf.getPages();
   const font = await pdf.embedFont(StandardFonts.Helvetica);
@@ -646,24 +741,32 @@ async function exportPdfBytes(rawBytes: Uint8Array, anns: Ann[], extraRotation: 
         blendMode: isHi ? BlendMode.Multiply : BlendMode.Normal,
       });
     } else if (a.kind === "text" && a.text.trim()) {
-      const ascii = /^[\x09\x0a\x0d\x20-\x7e]*$/.test(a.text);
+      const source = await doc.getPage(a.page);
+      const rotation = (source.rotate + extraRotation) % 360;
+      const vp = source.getViewport({ scale: 1, rotation });
+      const left = a.at[0] * vp.width;
+      const top = a.at[1] * vp.height;
+      const text = wrapNote(a, vp.width - left);
+      const ascii = /^[\x09\x0a\x0d\x20-\x7e]*$/.test(text);
       if (ascii) {
-        page.drawText(a.text, {
-          x: a.at[0] * width + 2,
-          y: (1 - a.at[1]) * height - a.size,
-          size: a.size,
+        const [x, y] = vp.convertToPdfPoint(left, top + a.size);
+        const size = a.size / source.userUnit;
+        page.drawText(text, {
+          x, y, size,
+          rotate: degrees(rotation),
           font,
           color: col,
-          lineHeight: a.size * 1.25,
+          lineHeight: size * 1.25,
         });
       } else {
-        const { png, w, h } = await rasterizeUnicodeText(a.text, a.color, a.size);
+        const { png, w, h } = await rasterizeUnicodeText(text, a.color, a.size);
         const img = await pdf.embedPng(png);
+        const [x, y] = vp.convertToPdfPoint(left, top + h);
         page.drawImage(img, {
-          x: a.at[0] * width,
-          y: (1 - a.at[1]) * height - h,
-          width: w,
-          height: h,
+          x, y,
+          rotate: degrees(rotation),
+          width: w / source.userUnit,
+          height: h / source.userUnit,
         });
       }
     }
@@ -712,18 +815,29 @@ function PdfApp() {
   const [textSizeIdx, setTextSizeIdx] = createSignal(1);
 
   const [zoom, setZoom] = createSignal(1.25);
-  const [fitWidthMode, setFitWidthMode] = createSignal(true);
+  const [fitMode, setFitMode] = createSignal<"width" | "page" | "manual">("width");
   const [rotation, setRotation] = createSignal(0);
   const [curPage, setCurPage] = createSignal(1);
   const [moreOpen, setMoreOpen] = createSignal(false);
 
   const [history, setHistory] = createSignal<Ann[][]>([[]]);
   const [histIdx, setHistIdx] = createSignal(0);
-  const [savedIdx, setSavedIdx] = createSignal(0);
+  const [saved, setSaved] = createSignal({ annotations: history()[0], rotation: 0 });
+  let pendingSave: { revision: string; annotations: Ann[]; rotation: number } | undefined;
   const [saving, setSaving] = createSignal(false);
 
   const anns = () => history()[histIdx()] ?? [];
-  const dirty = () => histIdx() !== savedIdx() || rotation() % 360 !== 0;
+  const [editing, setEditing] = createSignal<TextAnn | null>(null);
+  const changed = (note: TextAnn) => {
+    const old = anns().find(a => a.id === note.id);
+    if (!old || old.kind !== "text") return !!note.text.trim();
+    return old.text !== note.text || old.size !== note.size || old.color !== note.color || old.at !== note.at;
+  };
+  const dirty = createMemo(() => {
+    const note = editing();
+    return anns() !== saved().annotations || rotation() !== saved().rotation || (!!note && changed(note));
+  });
+  createEffect(() => webview?.postMessage({ mirage: "pdf-dirty", dirty: dirty() }));
 
   const pushAnns = (next: Ann[]) => {
     const base = history().slice(0, histIdx() + 1);
@@ -732,13 +846,37 @@ function PdfApp() {
     setHistIdx(base.length - 1);
   };
 
+  // Keep the live textarea out of immutable history until the edit is complete.
+  const commitText = (note: TextAnn) => {
+    setEditing(null);
+    if (!changed(note)) return;
+    if (!note.text.trim()) pushAnns(anns().filter(a => a.id !== note.id));
+    else if (anns().some(a => a.id === note.id)) pushAnns(anns().map(a => a.id === note.id ? note : a));
+    else pushAnns([...anns(), note]);
+  };
+  const finishText = () => {
+    const note = editing();
+    if (note) commitText(note);
+  };
+  const editText = (note: TextAnn) => {
+    if (editing()?.id !== note.id) {
+      finishText();
+      setPanel("text");
+      setTextColor(note.color);
+      setTextSizeIdx(TEXT_SIZES.indexOf(note.size));
+    }
+    setEditing(note);
+  };
+
   const activeColor = () => {
     if (panel() === "text") return textColor();
     return drawTool() === "highlight" ? hiColor() : penColor();
   };
   const setActiveColor = (c: string) => {
-    if (panel() === "text") setTextColor(c);
-    else if (drawTool() === "highlight") setHiColor(c);
+    if (panel() === "text") {
+      setTextColor(c);
+      setEditing(note => note && { ...note, color: c });
+    } else if (drawTool() === "highlight") setHiColor(c);
     else setPenColor(c);
   };
   const activeSize = () => {
@@ -783,32 +921,50 @@ function PdfApp() {
     }
   };
 
-  const toggleFit = () => {
-    const p0 = pages()[0];
-    if (!p0 || !viewport) return;
+  const refit = () => {
+    const p0 = pages()[curPage() - 1] ?? pages()[0];
+    if (!p0 || fitMode() === "manual" || !viewport.clientWidth || !viewport.clientHeight) return;
     const swapped = rotation() % 180 !== 0;
     const pw = swapped ? p0.height : p0.width;
     const ph = swapped ? p0.width : p0.height;
-    if (fitWidthMode()) {
-      const scale = Math.max(0.4, (viewport.clientHeight - 40) / ph);
-      setZoom(Math.round(scale * 100) / 100);
-      setFitWidthMode(false);
-    } else {
-      const scale = Math.min(2.2, Math.max(0.5, (viewport.clientWidth - 56) / pw));
-      setZoom(Math.round(scale * 100) / 100);
-      setFitWidthMode(true);
+    const width = (viewport.clientWidth - 40) / pw;
+    const scale = fitMode() === "page" ? Math.min(width, (viewport.clientHeight - 36) / ph) : width;
+    const next = Math.max(0.05, Math.min(2.2, Math.floor(scale * 100) / 100));
+    if (next === zoom()) return;
+    const page = viewport.querySelector<HTMLElement>(`[data-page="${p0.num}"]`);
+    const top = viewport.getBoundingClientRect().top;
+    const before = page?.getBoundingClientRect();
+    setZoom(next);
+    if (page && before?.height && viewport.scrollTop > 0) {
+      const after = page.getBoundingClientRect();
+      viewport.scrollTop += after.top - top + (top - before.top) * after.height / before.height;
     }
+  };
+
+  const toggleFit = (widthOnly = false) => {
+    setFitMode(!widthOnly && fitMode() === "width" ? "page" : "width");
+    refit();
+  };
+
+  const zoomBy = (delta: number) => {
+    setFitMode("manual");
+    setZoom(z => Math.max(0.05, Math.min(4, Math.round((z + delta) * 100) / 100)));
   };
 
   const save = async (mode: "save" | "save-as") => {
     const bytes = rawBytes();
+    const source = doc();
     if (!bytes || saving()) return;
+    finishText();
     setSaving(true);
     try {
-      const out = await exportPdfBytes(bytes, anns(), rotation());
+      const snapshot = { annotations: anns(), rotation: rotation(), revision: crypto.randomUUID() };
+      const out = source ? await exportPdfBytes(bytes, source, snapshot.annotations, snapshot.rotation) : bytes;
       if (webview) {
+        pendingSave = snapshot;
         webview.postMessage({
           mirage: "pdf-save",
+          revision: snapshot.revision,
           mode,
           src: srcUrl,
           name: mode === "save" ? fileName : fileName.replace(/\.pdf$/i, "-annotated.pdf"),
@@ -820,7 +976,7 @@ function PdfApp() {
         a.href = URL.createObjectURL(blob);
         a.download = fileName;
         a.click();
-        setSavedIdx(histIdx());
+        setSaved(snapshot);
       }
     } finally {
       setSaving(false);
@@ -829,15 +985,31 @@ function PdfApp() {
 
   onMount(async () => {
     document.title = fileName;
-    webview?.addEventListener("message", (e) => {
-      const d = e.data as { saved?: boolean } | null;
-      if (d?.saved) setSavedIdx(histIdx());
+    let resizeTimer: number;
+    const observer = new ResizeObserver(() => {
+      clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(refit, 80);
     });
-
-    const closeMenu = (e: PointerEvent) => {
-      if (moreOpen() && !(e.target as HTMLElement).closest(".tb-right")) setMoreOpen(false);
+    observer.observe(viewport);
+    let reading: ReturnType<typeof trackPosition> | undefined;
+    let disposed = false;
+    const onMessage = (e: { data: unknown }) => {
+      const d = e.data as { saved?: boolean; revision?: string; fitWidth?: boolean; mirage?: string; position?: { page: number; offset: number } } | null;
+      if (d?.mirage === "pdf-resume" && d.position) reading?.resume(d.position);
+      if (d?.fitWidth) toggleFit(true);
+      if (d?.saved && pendingSave && d.revision === pendingSave.revision) {
+        setSaved(pendingSave);
+        pendingSave = undefined;
+      }
     };
-    window.addEventListener("pointerdown", closeMenu);
+    webview?.addEventListener("message", onMessage);
+
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement;
+      if (moreOpen() && !target.closest(".tb-right")) setMoreOpen(false);
+      if (editing() && !target.closest(".pdf-note.editing, .side-panel")) finishText();
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
 
     const onKey = (e: KeyboardEvent) => {
       const tag = (document.activeElement as HTMLElement | null)?.tagName;
@@ -869,8 +1041,13 @@ function PdfApp() {
     };
     window.addEventListener("keydown", onKey);
     onCleanup(() => {
+      disposed = true;
+      observer.disconnect();
+      clearTimeout(resizeTimer);
+      reading?.dispose();
+      webview?.removeEventListener("message", onMessage);
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("pointerdown", closeMenu);
+      window.removeEventListener("pointerdown", onPointerDown, true);
     });
 
     if (!srcUrl) {
@@ -890,12 +1067,10 @@ function PdfApp() {
         const vp = pg.getViewport({ scale: 1 });
         metas.push({ num: i, width: vp.width, height: vp.height });
       }
-      if (metas[0] && viewport) {
-        const fit = Math.min(1.65, Math.max(0.75, (viewport.clientWidth - 72) / metas[0].width));
-        setZoom(Math.round(fit * 100) / 100);
-      }
       setPages(metas);
+      refit();
       setDoc(loaded);
+      if (!disposed) reading = trackPosition(viewport, srcUrl, setCurPage, (message) => webview?.postMessage(message));
     } catch (err) {
       setError(`Couldn't load PDF: ${(err as Error).message}`);
     }
@@ -904,7 +1079,8 @@ function PdfApp() {
   const jumpToPage = (num: number) => {
     const n = Math.max(1, Math.min(pages().length || 1, num));
     setCurPage(n);
-    viewport?.querySelector<HTMLElement>(`[data-page="${n}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
+    viewport?.querySelector<HTMLElement>(`[data-page="${n}"]`)?.scrollIntoView({ behavior, block: "start" });
   };
 
   const swatches = () => (panel() === "draw" && drawTool() === "highlight" ? HI_COLORS : PEN_COLORS);
@@ -925,33 +1101,31 @@ function PdfApp() {
         </div>
 
         <Show when={pages().length > 0}>
+          <div class="page-counter">
+            <input
+              class="dark-box page-in"
+              value={curPage()}
+              aria-label="Page number"
+              onChange={(e) => jumpToPage(Number(e.currentTarget.value) || 1)}
+            />
+            <span>/ {pages().length}</span>
+          </div>
+
           <div class="tb-center">
-            <div class="page-counter">
-              <input
-                class="dark-box page-in"
-                value={curPage()}
-                aria-label="Page number"
-                onChange={(e) => jumpToPage(Number(e.currentTarget.value) || 1)}
-              />
-              <span>/ {pages().length}</span>
-            </div>
-
-            <div class="tb-sep" />
-
-            <button class="ibtn" title="Zoom out" onClick={() => setZoom((z) => Math.max(0.25, Math.round((z - 0.15) * 100) / 100))}>
+            <button class="ibtn" title="Zoom out" onClick={() => zoomBy(-0.15)}>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14" /></svg>
             </button>
             <span class="dark-box zoom-readout">{Math.round(zoom() * 100)}%</span>
-            <button class="ibtn" title="Zoom in" onClick={() => setZoom((z) => Math.min(4, Math.round((z + 0.15) * 100) / 100))}>
+            <button class="ibtn" title="Zoom in" onClick={() => zoomBy(0.15)}>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14" /></svg>
             </button>
 
             <div class="tb-sep" />
 
-            <button class="ibtn" title={fitWidthMode() ? "Fit to page" : "Fit to width"} onClick={toggleFit}>
+            <button class="ibtn" title={fitMode() === "width" ? "Fit to page" : "Fit to width"} onClick={() => toggleFit()}>
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="3" width="16" height="18" rx="2" /><path d="M8 10h8M8 14h8" /></svg>
             </button>
-            <button class="ibtn" title="Rotate counterclockwise" onClick={() => setRotation((r) => (r + 270) % 360)}>
+            <button class="ibtn" title="Rotate counterclockwise" onClick={() => { setRotation((r) => (r + 270) % 360); refit(); }}>
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /></svg>
             </button>
 
@@ -1009,7 +1183,7 @@ function PdfApp() {
                 <span>Open PDF…</span>
                 <span class="more-hint">Ctrl+O</span>
               </button>
-              <button class="more-item" disabled={!rawBytes()} onClick={() => { setMoreOpen(false); void save("save-as"); }}>
+              <button class="more-item" disabled={!rawBytes() || saving()} onClick={() => { setMoreOpen(false); void save("save-as"); }}>
                 <span>Save as…</span>
               </button>
               <Show when={anns().length > 0}>
@@ -1041,7 +1215,7 @@ function PdfApp() {
           onWheel={(e) => {
             if (e.ctrlKey) {
               e.preventDefault();
-              setZoom((z) => Math.max(0.25, Math.min(4, Math.round((z - Math.sign(e.deltaY) * 0.12) * 100) / 100)));
+              zoomBy(-Math.sign(e.deltaY) * 0.12);
             }
           }}
         >
@@ -1073,14 +1247,14 @@ function PdfApp() {
                     eraserRadius={() => ERASER_SIZES[eraserSizeIdx()]}
                     anns={() => anns().filter((a) => a.page === meta.num)}
                     addAnn={(a) => pushAnns([...anns(), a])}
-                    updateAnn={(id, patch) =>
-                      pushAnns(anns().map((a) => (a.id === id && a.kind === "text" ? { ...a, ...patch } : a)))
-                    }
+                    editing={editing}
+                    edit={editText}
+                    finish={finishText}
+                    commit={commitText}
                     eraseAt={(pg, pt, tol) => {
                       const next = anns().filter((a) => a.page !== pg || !hitAnn(a, pt, tol));
                       if (next.length !== anns().length) pushAnns(next);
                     }}
-                    onVisible={setCurPage}
                   />
                 )}
               </For>
@@ -1089,17 +1263,21 @@ function PdfApp() {
         </div>
 
         <Show when={panel() !== "none"}>
-          <aside class="side-panel">
+          <aside class="side-panel" aria-label={panel() === "text" ? "Text tools" : "Drawing tools"}
+            onMouseDown={e => { if (editing()) e.preventDefault(); }}>
             <Show
               when={panel() === "draw"}
               fallback={
                 <>
                   <div class="panel-section">
-                    <p class="panel-label">Size</p>
+                    <p class="panel-label">Text size</p>
                     <div class="text-size-row">
                       <For each={TEXT_SIZES}>
                         {(sz, idx) => (
-                          <button class="text-size-pill" classList={{ active: textSizeIdx() === idx() }} onClick={() => setTextSizeIdx(idx())}>
+                          <button class="text-size-pill" classList={{ active: textSizeIdx() === idx() }} onClick={() => {
+                            setTextSizeIdx(idx());
+                            setEditing(note => note && { ...note, size: sz });
+                          }}>
                             {sz}
                           </button>
                         )}
@@ -1123,6 +1301,7 @@ function PdfApp() {
                       </For>
                     </div>
                   </div>
+                  <p class="text-tip">Click the page to add text. Drag a note to move it, or double-click to edit.</p>
                 </>
               }
             >

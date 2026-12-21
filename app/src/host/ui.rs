@@ -18,7 +18,7 @@ use super::screenshot::thumbnail_any;
 use super::tabs::read_stream;
 use super::view::{self, View};
 use super::{defer, Host, Regions, Target};
-use crate::state::Action;
+use crate::state::{Action, SpaceId, State, WindowId};
 use base64::Engine;
 use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
 
@@ -26,6 +26,17 @@ include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 
 const UI_ORIGIN: &str = "https://mirage.ui";
 const DEV_URL: &str = "http://localhost:1430/";
+
+fn history_scope(state: &State, w: WindowId) -> Option<(SpaceId, String)> {
+    if !state.windows.iter().any(|window| window.id == w) {
+        return None;
+    }
+    let space = state.space(state.space_of(w))?;
+    if space.is_private() || space.is_agent() {
+        return None;
+    }
+    Some((space.id, space.profile.clone().unwrap_or_default()))
+}
 
 fn use_dev_server() -> bool {
     cfg!(debug_assertions) && std::env::var("MIRAGE_UI").map_or(true, |v| v != "embedded")
@@ -179,6 +190,13 @@ impl Host {
                 }
                 Err(e) => eprintln!("[mirage] bad action from UI: {e}"),
             },
+            Some("pdfFitWidth") => {
+                if let Some(tab) = self.visible_tab(w).filter(|id| self.state.tab(*id).is_some_and(|t| super::pdf::is_pdf_editor_url(&t.url))) {
+                    if let Some(view) = self.views.get(&tab) {
+                        unsafe { let _ = view.core.PostWebMessageAsJson(&HSTRING::from(r#"{"fitWidth":true}"#)); }
+                    }
+                }
+            }
             Some("find") => {
                 self.focus_from_window(w);
                 self.on_find_message(w, &msg);
@@ -215,6 +233,11 @@ impl Host {
                 self.send_to(w, json!({ "kind": "fonts", "items": crate::fonts::installed_fonts() }));
             }
             Some("extension") => self.on_extension_message(w, &msg),
+            Some("answerClose") => {
+                if let Some(token) = msg["token"].as_u64() {
+                    self.answer_close(w, token, msg["confirmed"].as_bool() == Some(true));
+                }
+            }
             Some("appUpdate") => self.on_app_update_message(&msg),
             Some("agentPromptResult") => {
                 if let (Some(id), Some(allow)) = (msg["id"].as_u64(), msg["allow"].as_bool()) {
@@ -305,12 +328,18 @@ impl Host {
         }
     }
 
-    fn on_history_message(&mut self, w: crate::state::WindowId, msg: &Value) {
-        let space_id = self.state.space_of(w);
-        let Some(space) = self.state.space(space_id) else { return };
-        let profile = space.profile.clone().unwrap_or_default();
-        let agent_space = space.is_agent();
-        let private_space = space.is_private();
+    fn on_history_message(&mut self, w: WindowId, msg: &Value) {
+        let Some(scope) = history_scope(&self.state, w).filter(|_| msg["private"] != true) else {
+            let req_id = msg["reqId"].as_u64();
+            match msg["op"].as_str() {
+                Some("suggest") => self.send_to(w, json!({ "kind": "suggest", "reqId": req_id, "history": [], "inline": null })),
+                Some("list") => self.send_to(w, json!({ "kind": "historyList", "reqId": req_id, "items": [], "more": false })),
+                _ => {}
+            }
+            return;
+        };
+        let profile = scope.1.clone();
+        let still_current = move |host: &Host| history_scope(&host.state, w).as_ref() == Some(&scope);
         match msg["op"].as_str() {
             Some("suggest") => {
                 let Some(req_id) = msg["reqId"].as_u64() else { return };
@@ -319,21 +348,19 @@ impl Host {
                 let send_search = crate::history::should_send_search_suggestions(
                     &q,
                     self.state.settings.search_suggestions,
-                    agent_space,
+                    false, // Agent Spaces have no history scope.
                     &engine,
                 );
-                if private_space || msg["private"].as_bool().unwrap_or(false) {
-                    self.send_to(w, json!({ "kind": "suggest", "reqId": req_id, "history": [], "inline": null }));
-                } else {
-                    self.history.suggest(profile, q.clone(), 8, move |host, hits| {
-                        let inline = hits.iter().find_map(|hit| hit.inline.clone());
-                        let history = hits
-                            .into_iter()
-                            .map(|hit| json!({ "url": hit.url, "title": hit.title }))
-                            .collect::<Vec<_>>();
-                        host.send_to(w, json!({ "kind": "suggest", "reqId": req_id, "history": history, "inline": inline }));
-                    });
-                }
+                let same_profile = still_current.clone();
+                self.history.suggest(profile, q.clone(), 8, move |host, hits| {
+                    if !same_profile(host) { return; }
+                    let inline = hits.iter().find_map(|hit| hit.inline.clone());
+                    let history = hits
+                        .into_iter()
+                        .map(|hit| json!({ "url": hit.url, "title": hit.title }))
+                        .collect::<Vec<_>>();
+                    host.send_to(w, json!({ "kind": "suggest", "reqId": req_id, "history": history, "inline": inline }));
+                });
                 if send_search {
                     thread::spawn(move || {
                         let search = crate::history::search_suggestion_url(&engine, &q)
@@ -341,6 +368,7 @@ impl Host {
                             .map(|body| crate::history::parse_search_suggestions(&body))
                             .unwrap_or_default();
                         crate::host::post(move |host| {
+                            if !still_current(host) { return; }
                             host.send_to(w, json!({ "kind": "suggest", "reqId": req_id, "search": search }));
                         });
                     });
@@ -351,6 +379,7 @@ impl Host {
                 let q = msg["q"].as_str().unwrap_or_default().to_string();
                 let before = msg["before"].as_i64();
                 self.history.list(profile, q, before, 50, move |host, page| {
+                    if !still_current(host) { return; }
                     let items = page
                         .items
                         .into_iter()
@@ -1114,6 +1143,7 @@ pub fn mime(path: &str) -> &'static str {
         Some("css") => "text/css; charset=utf-8",
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
+        Some("webp") => "image/webp",
         Some("ico") => "image/x-icon",
         Some("woff2") => "font/woff2",
         _ => "application/octet-stream",
@@ -1128,7 +1158,29 @@ pub fn trace(msg: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::split_open_args;
+    use super::{history_scope, split_open_args, State};
+
+    #[test]
+    fn history_replies_require_the_original_regular_space_and_profile() {
+        let mut state = State::default();
+        let w = state.focused_window;
+        let personal = history_scope(&state, w).unwrap();
+        state.spaces[0].profile = Some("work".into());
+        assert_ne!(history_scope(&state, w).unwrap(), personal);
+        state.spaces[0].profile = Some("agent-test".into());
+        assert_eq!(history_scope(&state, w), None);
+        state.spaces[0].profile = None;
+        state.spaces[0].agent = Some(Default::default());
+        assert_eq!(history_scope(&state, w), None);
+        state.spaces[0].agent = None;
+        state.spaces[0].private = true;
+        assert_eq!(history_scope(&state, w), None);
+        state.spaces[0].private = false;
+        state.reduce(super::Action::NewSpace { name: None, profile: None });
+        assert_ne!(history_scope(&state, w).unwrap(), personal);
+        state.windows.clear();
+        assert_eq!(history_scope(&state, w), None);
+    }
 
     #[test]
     fn open_args_new_window_token_precedes_urls() {

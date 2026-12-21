@@ -1,5 +1,4 @@
 use super::{post, Host};
-use crate::state::Action;
 use crate::update::{self, AvailableUpdate};
 use serde_json::{json, Value};
 use std::process::Command;
@@ -203,12 +202,12 @@ impl Host {
         match message["op"].as_str() {
             Some("check") => self.check_app_update(),
             Some("download") => self.download_app_update(),
-            Some("restart") => self.restart_for_app_update(),
+            Some("restart") if !self.warn_before_close(self.state.focused_window, super::close_guard::Request::Restart) => self.restart_for_app_update(),
             _ => {}
         }
     }
 
-    fn restart_for_app_update(&mut self) {
+    pub(super) fn restart_for_app_update(&mut self) {
         let Some(install_dir) = update::installed_dir() else {
             return;
         };
@@ -237,7 +236,7 @@ impl Host {
             self.set_app_update_error(&format!("Could not start the update: {error}"));
             return;
         }
-        self.dispatch(Action::Quit);
+        self.quit();
     }
 
     fn set_app_update_error(&mut self, error: &str) {
