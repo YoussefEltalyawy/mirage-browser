@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mirage browser</title>
+<meta name="claude:search" content="Landing page for Mirage, a free, open source browser for Windows with a tab sidebar and colored Spaces. Visitors can try a small working sketch of the browser, read about its features, and follow links to download it. The background is a live animated sea and sky that goes from sunset to a night of auroras to sunrise as you scroll.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Mirage is a free, open source browser for Windows. Tabs live in a sidebar, every Space has its own color, and the toolbar takes on the color of the site you are visiting.">
+<meta name="theme-color" content="#0d0c2c">
+<meta property="og:title" content="Mirage, a quieter browser for Windows">
+<meta property="og:description" content="Tabs in a sidebar, a color for every Space, and a toolbar that blends into the page. Free and open source.">
+<link rel="icon" href="icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Mona+Sans:wdth,wght@75..125,200..900&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<canvas id="scene" aria-hidden="true"></canvas>
+
+<header class="top">
+  <a class="brand" href="#main"><img src="icon.png" alt="" width="30" height="30">Mirage</a>
+  <nav aria-label="Main">
+    <a class="opt" href="#spaces">Spaces</a>
+    <a class="opt" href="#agents">Agents</a>
+    <a class="opt" href="#included">What's included</a>
+    <a href="https://github.com/YoussefEltalyawy/mirage-browser">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+  <section class="hero">
+    <h1>A quieter browser for Windows</h1>
+    <p>Your tabs sit in a sidebar. The toolbar takes on the color of the page. Everything else keeps out of the way.</p>
+    <div class="cta">
+      <a class="btn" href="https://github.com/YoussefEltalyawy/mirage-browser/releases/latest">Download for Windows</a>
+      <span>Free and open source. Windows 10 and 11, x64.</span>
+    </div>
+  </section>
+
+  <!-- A working sketch of the browser. Filled in by app.js. -->
+  <section class="stage" aria-label="Interactive sketch of Mirage">
+    <div class="win" id="win">
+      <aside class="side" id="side">
+        <div class="side-top">
+          <svg class="mark" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true"><path d="M3 8a6 6 0 0 1 12 0ZM0 10Q3 8.5 9 10.5T18 10v2Q15 14 9 12.5T0 12ZM1 15Q5 12.8 10 14.3T17 15Q14.5 17 10 16T1 16Z"/></svg>
+          <button class="ib" id="b-search" aria-label="Open command bar"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4"/><path d="m10 10 3 3"/></svg></button>
+        </div>
+        <div class="space-name" id="space-name"></div>
+        <div class="tabs" id="pinned"></div>
+        <hr>
+        <button class="tab new" id="b-new"><svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9"/></svg><span>New Tab</span></button>
+        <div class="tabs" id="tabs"></div>
+        <div class="dots" id="dots" role="group" aria-label="Spaces"></div>
+      </aside>
+      <div class="view">
+        <div class="bar" id="bar">
+          <button class="ib" id="b-side" aria-label="Toggle sidebar" aria-pressed="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M6.5 3v10"/></svg></button>
+          <p class="addr"><b id="host"></b> <span id="title"></span></p>
+          <button class="ib" id="b-split" aria-label="Split view" aria-pressed="false"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="5" height="10" rx="1.4"/><rect x="9" y="3" width="5" height="10" rx="1.4"/></svg></button>
+          <span class="caps" aria-hidden="true"><svg viewBox="0 0 10 10"><path d="M0 5h10"/></svg><svg viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9" rx="1"/></svg><svg viewBox="0 0 10 10"><path d="M.5.5l9 9M9.5.5l-9 9"/></svg></span>
+        </div>
+        <div class="panes" id="panes"></div>
+      </div>
+      <div class="cmd" id="cmd" role="dialog" aria-label="Command bar" hidden>
+        <input id="cmd-in" type="text" autocomplete="off" spellcheck="false" placeholder="Search tabs and commands" aria-label="Search tabs and commands" role="combobox" aria-expanded="true" aria-controls="cmd-list">
+        <div id="cmd-list" role="listbox" aria-label="Results"></div>
+      </div>
+    </div>
+    <p class="hint">This one is a sketch running in your browser. Switch tabs, change Space, split the view, or see <a href="https://github.com/YoussefEltalyawy/mirage-browser#showcase">real screenshots</a>.</p>
+  </section>
+
+  <section class="flow" id="flow">
+    <div class="stick">
+      <div class="copy">
+        <h2>The toolbar belongs to the page</h2>
+        <p>Mirage reads each site's color and carries it up to the top of the window. Keep scrolling and watch it change.</p>
+      </div>
+      <div class="frame" id="frame">
+        <div class="bar" id="flow-bar">
+          <p class="addr"><b id="flow-host"></b> <span id="flow-title"></span></p>
+          <span class="caps" aria-hidden="true"><svg viewBox="0 0 10 10"><path d="M0 5h10"/></svg><svg viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9" rx="1"/></svg><svg viewBox="0 0 10 10"><path d="M.5.5l9 9M9.5.5l-9 9"/></svg></span>
+        </div>
+        <div class="slot"><div class="reel" id="reel"></div></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="spaces" id="spaces">
+    <h2>Give each part of your day a color</h2>
+    <p>Spaces keep work, reading and everything else in separate sets of tabs, and the window takes on the hue you choose. Move the sun and the sky follows.</p>
+    <div class="arc">
+      <input type="range" id="hue" min="0" max="359">
+      <svg viewBox="0 0 1000 330" aria-hidden="true">
+        <g id="arc" fill="none" stroke-width="5"></g>
+        <g id="sun"><circle r="58"/><circle r="38"/><circle r="25"/></g>
+      </svg>
+      <div class="read-out">
+        <output id="hue-out" for="hue"></output>
+        <div id="pick" role="group" aria-label="Choose a Space to color"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="keys">
+    <h2>Most of it is one shortcut away</h2>
+    <div class="deck">
+      <div id="combos">
+        <button type="button" data-keys="Ctrl K"><span>Find any tab or command</span><small>Ctrl K</small></button>
+        <button type="button" data-keys="Ctrl \"><span>Put two pages side by side</span><small>Ctrl \</small></button>
+        <button type="button" data-keys="Ctrl S"><span>Hide the sidebar</span><small>Ctrl S</small></button>
+        <button type="button" data-keys="Ctrl D"><span>Pin the tab you are on</span><small>Ctrl D</small></button>
+        <button type="button" data-keys="Ctrl Shift O"><span>See every Space at once</span><small>Ctrl Shift O</small></button>
+        <button type="button" data-keys="Ctrl Shift S"><span>Screenshot part of the page</span><small>Ctrl Shift S</small></button>
+        <button type="button" data-keys="Ctrl Shift C"><span>Copy the page link</span><small>Ctrl Shift C</small></button>
+        <button type="button" data-keys="Ctrl Shift N"><span>Open a private window</span><small>Ctrl Shift N</small></button>
+      </div>
+      <div class="board" id="board" aria-hidden="true"></div>
+    </div>
+  </section>
+
+  <section class="agents" id="agents">
+    <div class="copy">
+      <h2>Your AI agent gets its own Space, and its own logins</h2>
+      <p>Mirage comes with <code>mirage-browser</code>, a command-line tool that lets a coding agent open pages, click and fill in forms. It works in a separate profile with separate cookies. You can watch it, take over, or stop it.</p>
+      <p>If it needs an account you are signed in to, it has to ask.</p>
+    </div>
+    <div class="agent" id="agent" data-step="1" role="img" aria-label="Animation: claude-code asks to use your Personal profile, you allow it, and it renews three library books while a status pill shows what it is doing.">
+      <div class="lib">
+        <b>Your loans</b>
+        <p><span>The Sea Around Us</span><i></i></p>
+        <p><span>Salt: A World History</span><i></i></p>
+        <p><span>The Lighthouse Stevensons</span><i></i></p>
+      </div>
+      <div class="card">
+        <p><b>claude-code</b> wants to use your Personal profile (your logins) for “Renew library books”</p>
+        <div><span>Deny</span><span class="on">Allow</span></div>
+      </div>
+      <div class="pill"><i></i><p><b>Renew library books</b><br><span id="agent-says"></span></p><span class="stop">Stop</span></div>
+      <svg class="cursor" viewBox="0 0 20 20"><path d="M3 2l13 7-5.6 1.7L7.7 16z"/></svg>
+    </div>
+  </section>
+
+  <section class="incl" id="included">
+    <h2>What's included</h2>
+    <dl>
+      <div><dt>Chrome extensions</dt><dd>Install compatible extensions straight from the Chrome Web Store. Mirage checks each package's signature first.</dd></div>
+      <div><dt>Passwords</dt><dd>A built-in vault, encrypted with Windows. Pages see a password only when you choose to fill it.</dd></div>
+      <div><dt>PDF editing</dt><dd>Read, annotate, rotate and save PDFs in a tab. Reopen one and you are back at the same spot.</dd></div>
+      <div><dt>Easy move-in</dt><dd>Import history, passwords and bookmarks from Chrome, Edge or Brave.</dd></div>
+      <div><dt>Saved splits</dt><dd>Name a side-by-side layout and bring it back later.</dd></div>
+      <div><dt>Protected video</dt><dd>Widevine and PlayReady are supported where the streaming service allows it.</dd></div>
+      <div><dt>No telemetry</dt><dd>Mirage has no telemetry system. History, passwords and settings are stored on your PC.</dd></div>
+      <div><dt>Signed updates</dt><dd>Every update is checked against a signature before it installs, and you decide when to restart.</dd></div>
+    </dl>
+  </section>
+
+  <section class="native">
+    <h2>A Windows app, all the way down</h2>
+    <p>The window is written in Rust on Win32 and DirectComposition, with Mica, snap layouts and proper scaling. Pages are drawn by WebView2, the Chromium engine that Windows already keeps up to date. There is no Electron in it.</p>
+    <p>Mirage is young. It is usable every day and changes quickly, and you may hit a rough edge, most likely with less common extensions. <a href="https://github.com/YoussefEltalyawy/mirage-browser/issues">Tell us when you do.</a></p>
+  </section>
+
+  <section class="dawn" id="download">
+    <div class="get">
+      <h2>Get Mirage</h2>
+      <ol>
+        <li>Download the zip, about 40 MB.</li>
+        <li>Extract it anywhere.</li>
+        <li>Run <code>Mirage.exe</code>.</li>
+      </ol>
+      <a class="btn" href="https://github.com/YoussefEltalyawy/mirage-browser/releases/latest">Download for Windows</a>
+      <p>Needs the <a href="https://developer.microsoft.com/en-us/microsoft-edge/webview2/">WebView2 Runtime</a>, which most Windows PCs already have.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <nav aria-label="Project">
+    <a href="https://github.com/YoussefEltalyawy/mirage-browser">Source code</a>
+    <a href="https://github.com/YoussefEltalyawy/mirage-browser/blob/main/CHANGELOG.md">Changelog</a>
+    <a href="https://github.com/YoussefEltalyawy/mirage-browser/blob/main/CONTRIBUTING.md">Contribute</a>
+    <a href="https://github.com/YoussefEltalyawy/mirage-browser/blob/main/SECURITY.md">Report a security issue</a>
+    <a href="https://github.com/YoussefEltalyawy/mirage-browser/blob/main/LICENSE">MIT License</a>
+  </nav>
+  <p>Mirage is an independent project, not affiliated with or endorsed by Microsoft, Google or the Chromium project. Windows, WebView2, Chrome and Chromium are trademarks of their respective owners.</p>
+</footer>
+<script src="scene.js"></script>
+<script src="art.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
