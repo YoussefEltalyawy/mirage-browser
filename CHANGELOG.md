@@ -2,6 +2,13 @@
 
 Notable Mirage releases are documented here. The format is inspired by [Keep a Changelog](https://keepachangelog.com/), and the project uses semantic version numbers.
 
+## [0.15.2] - 2026-12-26
+
+### Changed
+
+- Pages stop drawing while Mirage is minimized, fully covered by other windows or behind the lock screen, which ends most background CPU and GPU use. Pages playing sound and agent tabs keep running.
+- Decorative interface animations pause while Mirage is in the background, and the agent glow no longer repaints the whole page area.
+
 ## [0.15.1] - 2026-12-22
 
 ### Changed
@@ -59,6 +66,7 @@ Notable Mirage releases are documented here. The format is inspired by [Keep a C
 
 Earlier releases were primarily iterated through GitHub release notes and pull-request history.
 
+[0.15.2]: https://github.com/YoussefEltalyawy/mirage-browser/releases/tag/v0.15.2
 [0.15.1]: https://github.com/YoussefEltalyawy/mirage-browser/releases/tag/v0.15.1
 [0.15.0]: https://github.com/YoussefEltalyawy/mirage-browser/releases/tag/v0.15.0
 [0.14.3]: https://github.com/YoussefEltalyawy/mirage-browser/releases/tag/v0.14.3

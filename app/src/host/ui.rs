@@ -732,6 +732,10 @@ impl Host {
             return;
         }
         let Some(space) = self.state.tab(tab).map(|t| t.space) else { return };
+        // A paused page has nothing to capture; keep its last preview.
+        if self.views.get(&tab).is_some_and(|v| v.is_paused()) {
+            return;
+        }
         // Unhide a hidden controller so CapturePreview has a surface to read.
         let rehide = match self.views.get_mut(&tab) {
             Some(v) if !v.visible => {

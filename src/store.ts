@@ -251,7 +251,11 @@ export function initStore() {
     setFullscreen(m.fullscreen);
   });
   on("maxHover", (m) => setMaxHover(m.on));
-  on("active", (m) => setWindowActive(m.on));
+  on("active", (m) => {
+    setWindowActive(m.on);
+    document.documentElement.classList.toggle("inactive", !m.on);
+  });
+  on("covered", (m) => document.documentElement.classList.toggle("covered", m.on));
   on("peek", (m) => setPeek(m.on));
   on("link", (m) => setHoverLink(m.url));
   on("extensions", (m) => {

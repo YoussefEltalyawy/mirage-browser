@@ -29,6 +29,8 @@ pub struct View {
     /// Position in window client coordinates, physical pixels.
     pub rect: RECT,
     pub visible: bool,
+    /// The window is covered or minimized: hidden from Chromium, but still the shown tab.
+    paused: bool,
     /// The DComp visual is detached from the tree while the WebView2 stays
     /// "visible" — background agent pages keep rendering without being seen.
     gpu_hidden: bool,
@@ -94,6 +96,7 @@ impl View {
                 clip,
                 rect: RECT::default(),
                 visible: true,
+                paused: false,
                 gpu_hidden: false,
                 dcomp: dcomp.clone(),
                 slide: None,
@@ -164,9 +167,24 @@ impl View {
     pub fn set_visible(&mut self, visible: bool) {
         if self.visible != visible {
             self.visible = visible;
-            unsafe {
-                let _ = self.ctl.SetIsVisible(visible);
-            }
+            self.apply_visibility();
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        if self.paused != paused {
+            self.paused = paused;
+            self.apply_visibility();
+        }
+    }
+
+    fn apply_visibility(&self) {
+        unsafe {
+            let _ = self.ctl.SetIsVisible(self.visible && !self.paused);
         }
     }
 

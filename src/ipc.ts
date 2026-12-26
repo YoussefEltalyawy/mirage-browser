@@ -356,6 +356,7 @@ export interface HostMessages {
   window: { maximized: boolean; fullscreen: boolean };
   maxHover: { on: boolean };
   active: { on: boolean };
+  covered: { on: boolean };
   peek: { on: boolean };
   link: { url: string };
   extensions: {

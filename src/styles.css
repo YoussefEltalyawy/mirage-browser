@@ -2293,7 +2293,7 @@ kbd {
   transition: opacity 200ms;
 }
 .agent-glow.on {
-  opacity: 1;
+  opacity: 0.8;
   animation: agent-glow-breathe 3.2s ease-in-out infinite;
 }
 .agent-glow::before {
@@ -2314,8 +2314,9 @@ kbd {
   mask-image: radial-gradient(128% 118% at 50% 50%, transparent 74%, #000 93%);
 }
 @keyframes agent-glow-breathe {
-  0%, 100% { filter: brightness(1); }
-  50% { filter: brightness(1.3); }
+  /* Opacity only: a filter here repaints the whole page area on every frame. */
+  0%, 100% { opacity: 0.8; }
+  50% { opacity: 1; }
 }
 
 /* Transparent page-area blocker while an agent owns input. */
@@ -3148,4 +3149,13 @@ kbd {
    sidebar's favicons along with it. */
 .app.acrylic.inactive .sidebar {
   opacity: 0.94;
+}
+
+/* Endless animations keep the GPU drawing the whole window: stop them all when nobody can see it,
+   and the purely decorative ones when another app is in use. */
+:root.covered *,
+:root.covered *::before,
+:root.covered *::after,
+:root.inactive :is(.empty-mark, .tab-audio svg, .agent-glow) {
+  animation-play-state: paused !important;
 }

@@ -13,6 +13,7 @@ pub mod recover;
 pub mod import_host;
 pub mod errorpage;
 pub mod input;
+mod occlusion;
 pub mod passwords_host;
 pub mod pdf;
 pub mod prompts;
@@ -47,6 +48,7 @@ use view::View;
 pub const WM_APP_DRAIN: u32 = WM_APP + 1;
 pub const WM_APP_RUN: u32 = WM_APP + 2;
 const TIMER_SWEEP: usize = 1;
+const TIMER_OCCLUSION: usize = 2;
 const FIRST_ONESHOT_TIMER: usize = 100;
 const AGENT_IDLE_CHECK_MS: u32 = 60_000;
 /// Tab switch cross-fade.
@@ -263,6 +265,7 @@ pub struct Win {
     pub fullscreen: Option<Fullscreen>,
     pub popup: Option<crate::ext::popup::Popup>,
     pub popup_pending: Option<(u64, String)>,
+    occlusion: occlusion::Occlusion,
 }
 
 impl Win {
@@ -295,6 +298,7 @@ impl Win {
                 fullscreen: None,
                 popup: None,
                 popup_pending: None,
+                occlusion: Default::default(),
             })
         }
     }
@@ -501,6 +505,7 @@ impl Host {
                 next_timer: FIRST_ONESHOT_TIMER,
                 sweep,
             };
+            occlusion::start();
             host.schedule_extension_updates();
             host.schedule_app_update_check(2 * 60 * 1000);
             host.schedule_agent_idle_check();
@@ -544,6 +549,9 @@ impl Host {
                 self.emit_state();
             }
             return;
+        }
+        if id == TIMER_OCCLUSION {
+            return self.check_occlusion();
         }
         unsafe {
             let _ = KillTimer(Some(pump_hwnd()), id);
